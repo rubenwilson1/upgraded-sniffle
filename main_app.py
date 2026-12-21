@@ -6664,8 +6664,8 @@ class AudioSettingsDialog(QDialog):
             from processor_preview import ProcessorDialog
             processor_dialog = ProcessorDialog(
                 parent._processor_preview_store(), library, parent=self,
-                preview_enabled=getattr(parent, "_processor_preview_enabled", False),
-                on_preview_toggle=lambda value: setattr(parent, "_processor_preview_enabled", value),
+                preview_enabled=parent.audio_engine.system_settings.get('processor_preview_enabled') is True,
+                embedded=True,
                 master_enabled=parent._processor_master_enabled(),
                 on_master_toggle=parent._processor_set_master,
                 on_live_change=parent._procesor_live_update,
@@ -6674,24 +6674,22 @@ class AudioSettingsDialog(QDialog):
                 sample_rate=parent.audio_engine.master_bus.sample_rate)
             equalizer_page = QWidget()
             equalizer_page.setAccessibleName("Ecualizador")
-            button_box = processor_dialog.findChild(QDialogButtonBox)
-            if button_box is not None and button_box.button(QDialogButtonBox.StandardButton.Close) is not None:
-                button_box.button(QDialogButtonBox.StandardButton.Close).hide()  # En una pestaña no hay diálogo que cerrar.
             equalizer_page.setLayout(processor_dialog.layout())
             self._processor_dialog = processor_dialog
 
             from agc import (read_agc_settings, AGC_START, TARGET_MIN, TARGET_MAX, BOOST_MIN, BOOST_MAX,
                              RESPONSE_MIN, RESPONSE_MAX)
             try:
-                agc_saved = parent.audio_engine.master_bus._agc_live_settings or read_agc_settings(parent._agc_store())
+                agc_disk = read_agc_settings(parent._agc_store())
             except (OSError, ValueError):
-                agc_saved = dict(AGC_START)
+                agc_disk = dict(AGC_START)
+            agc_saved = parent.audio_engine.master_bus._agc_live_settings or agc_disk
             agc_page = QWidget()
             agc_page.setAccessibleName("AGC")
             agc_form = QFormLayout(agc_page)
             agc_intro = QLabel('Nivela el volumen del programa hacia el objetivo, antes del Procesor. '
                                'Se aplica en las salidas, los encoders y la grabación donde marques su casilla. '
-                               'Los cambios se oyen al momento; guarda los ajustes para conservarlos.')
+                               'Los cambios se oyen al momento. Se guardan al aceptar la configuración.')
             agc_intro.setWordWrap(True)
             agc_form.addRow(agc_intro)
             agc_enable = QCheckBox('&Activar AGC')
@@ -6730,20 +6728,26 @@ class AudioSettingsDialog(QDialog):
             agc_form.addRow('Tiempo de respuesta', agc_response)
             agc_preview = QCheckBox('Aplicar AGC a la &preescucha independiente')
             agc_preview.setAccessibleName('Aplicar AGC a la preescucha independiente')
-            agc_preview.setChecked(getattr(parent, "_agc_preview_enabled", False))
-            agc_preview.toggled.connect(lambda value: setattr(parent, "_agc_preview_enabled", value))
+            agc_preview.setChecked(parent.audio_engine.system_settings.get('agc_preview_enabled') is True)
             agc_form.addRow(agc_preview)
             agc_status = QLabel('')
             agc_status.setAccessibleName('Estado de la configuración del AGC')
-            agc_save = QPushButton('&Guardar ajustes de AGC')
+            self._agc_preview_check = agc_preview
+            self._agc_committed = dict(agc_disk)
+            def _agc_values():
+                return dict(enabled=agc_enable.isChecked(),target_db=float(agc_target.value()),
+                            max_boost_db=float(agc_boost.value()),response_seconds=float(agc_response.value()))
             def _save_agc():
-                ok = parent._agc_save({'enabled': agc_enable.isChecked(),
-                                       'target_db': float(agc_target.value()),
-                                       'max_boost_db': float(agc_boost.value()),
-                                       'response_seconds': float(agc_response.value())})
-                agc_status.setText('Ajustes de AGC guardados.' if ok else 'No se pudieron guardar los ajustes de AGC.')
-            agc_save.clicked.connect(_save_agc)
-            agc_form.addRow(agc_save)
+                values = _agc_values()
+                if values == self._agc_committed:
+                    return True
+                if parent._agc_save(values):
+                    agc_status.setText('Ajustes de AGC guardados.')
+                    self._agc_committed = values
+                    return True
+                agc_status.setText('No se pudieron guardar los ajustes de AGC.')
+                return False
+            self._commit_embedded_agc = _save_agc
             agc_form.addRow(agc_status)
 
             processor_tabs = QTabWidget()
@@ -8517,6 +8521,16 @@ class AudioSettingsDialog(QDialog):
         if any(informativo.same_event(ev, old) for ev in pending for old in removed_or_changed):
             QMessageBox.warning(self, "Informativo", "Hay un pase en espera. Deja que termine antes de cambiarlo.")
             return
+        processor = getattr(self, '_processor_dialog', None)
+        preview_choices = {}
+        if processor is not None:
+            if not processor.save_output_if_changed():
+                return False
+            if not self._commit_embedded_agc():
+                QMessageBox.warning(self, 'AGC', 'No se pudieron guardar los ajustes del AGC.')
+                return False
+            preview_choices = {'processor_preview_enabled': processor.preview_toggle.isChecked(),
+                               'agc_preview_enabled': self._agc_preview_check.isChecked()}
         ntp_next = self._ntp_fields()
         if native_clock.AVAILABLE and ntp_next != self._ntp_saved:
             if native_clock.configure(ntp_next):
@@ -8705,9 +8719,16 @@ class AudioSettingsDialog(QDialog):
         old_exclusions = audio_engine.informativo_exclusions
         audio_engine.informativo_exclusions = self._informativo_exclusions
         audio_engine.informativo_events = copy.deepcopy(self._informativo_draft)
+        old_preview = {key:system[key] for key in preview_choices if key in system}
+        system.update(preview_choices)
         if not ConfigManager.save(audio_engine, playlist_items=playlist_items):
             audio_engine.informativo_events = old_bulletins
             audio_engine.informativo_exclusions = old_exclusions
+            for key in preview_choices:
+                if key in old_preview:
+                    system[key] = old_preview[key]
+                else:
+                    system.pop(key,None)
             if old_language[0]:
                 system[LANGUAGE_KEY] = old_language[1]
             else:
@@ -9858,7 +9879,8 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         options = {}
         factories = []
-        if getattr(self, "_agc_preview_enabled", False):
+        preview_settings = getattr(self.audio_engine,'system_settings',{})
+        if getattr(self, '_agc_preview_enabled', preview_settings.get('agc_preview_enabled') is True):
             from agc import read_agc_settings, AgcProcessor
             try:
                 agc_settings = self.audio_engine.master_bus._agc_live_settings or read_agc_settings(self._agc_store())
@@ -9866,7 +9888,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 accessibility.speak_player("No se pudieron leer los ajustes del AGC", interrupt=True)
                 return
             factories.append(lambda rate, conf=agc_settings: AgcProcessor(rate, conf))
-        if getattr(self, "_processor_preview_enabled", False):
+        if getattr(self, '_processor_preview_enabled', preview_settings.get('processor_preview_enabled') is True):
             from processor_preview import read_output_settings
             from processor_preview_engine import BlockProcessor
             library = self._processor_preview_library()

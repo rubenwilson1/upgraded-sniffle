@@ -2,7 +2,11 @@
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QFormLayout, QComboBox,
     QLineEdit, QDoubleSpinBox, QCheckBox, QDialogButtonBox, QLabel, QWidget)
 
-from remote_pcm import PCM_FORMATS, MP3_FORMATS, remote_format_label
+from remote_pcm import PCM_FORMATS, MP3_FORMATS
+
+_MP3_BY_BITRATE_CHANNEL = {(bitrate, channels): (code, rate)
+                            for code, (rate, channels, bitrate) in MP3_FORMATS.items()}
+_MP3_BITRATES = sorted({bitrate for bitrate, _ in _MP3_BY_BITRATE_CHANNEL})
 
 class RemoteEventSilenceFields:
     """A detector override saved with the Planificador event, never the receiver."""
@@ -77,10 +81,13 @@ class RemoteReceptionDialog(QDialog):
         for label, value in (("Automática", "automatic"), ("Directa", "direct"), ("Puente", "bridge")):
             self.mode.addItem(label, value)
         self.bitrate = QComboBox()
-        self.bitrate.setAccessibleName("Formato de audio solicitado")
-        for code in MP3_FORMATS:
-            self.bitrate.addItem(remote_format_label(code), code)
-        self.bitrate.currentIndexChanged.connect(self.update_format_warning)
+        self.bitrate.setPlaceholderText("Selecciona un bitrate MP3")
+        for bitrate in _MP3_BITRATES:
+            self.bitrate.addItem(f"MP3 {bitrate//1000} kbps", bitrate)
+        self.channel = QComboBox()
+        self.channel.setPlaceholderText("Selecciona mono o estéreo")
+        self.channel.addItem("Mono",1)
+        self.channel.addItem("Estéreo",2)
         self.format_warning = QLabel()
         self.format_warning.setWordWrap(True)
         self.bridge_fields = {}
@@ -89,10 +96,11 @@ class RemoteReceptionDialog(QDialog):
         self.volume.setRange(0, 100)
         self.volume.setSuffix(" %")
         for label, widget in (("Nombre", self.name), ("Modo de conexión", self.mode), ("Dirección del servidor", self.address),
-                              ("Usuario", self.username), ("Contraseña", self.token), ("Formato de audio solicitado", self.bitrate), ("Volumen", self.volume)):
+                              ("Usuario", self.username), ("Contraseña", self.token), ("Bitrate MP3 y frecuencia", self.bitrate),
+                              ("Canales de audio", self.channel), ("Volumen", self.volume)):
             widget.setAccessibleName(label)
             form.addRow(label, widget)
-            if widget is self.bitrate:
+            if widget is self.channel:
                 form.addRow(self.format_warning)
         for key, label in (("bridge_host", "IP o nombre DNS del puente"),
                            ("bridge_port", "Puerto del puente"),
@@ -152,6 +160,8 @@ class RemoteReceptionDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self.slot.currentIndexChanged.connect(self.change_slot)
+        self.bitrate.currentIndexChanged.connect(self.update_format_warning)
+        self.channel.currentIndexChanged.connect(self.update_rate_labels)
         self.load_slot()
 
     def update_mode(self, *args):
@@ -160,17 +170,35 @@ class RemoteReceptionDialog(QDialog):
         for field in self.bridge_fields.values():
             self.form.setRowVisible(field, mode != "direct")
 
+    def selected_mp3_code(self):
+        pair = _MP3_BY_BITRATE_CHANNEL.get((self.bitrate.currentData(), self.channel.currentData()))
+        return pair[0] if pair else None
+
+    def update_rate_labels(self, *args):
+        channel = self.channel.currentData()
+        for index in range(self.bitrate.count()):
+            bitrate = self.bitrate.itemData(index)
+            selected = _MP3_BY_BITRATE_CHANNEL.get((bitrate, channel))
+            if selected:
+                rate_label = f" ({selected[1]} Hz)"
+            else:
+                rates = {rate for (b,_),(_,rate) in _MP3_BY_BITRATE_CHANNEL.items() if b == bitrate}
+                rate_label = f" ({next(iter(rates))} Hz)" if len(rates)==1 else ""
+            self.bitrate.setItemText(index,f"MP3 {bitrate//1000} kbps{rate_label}")
+        self.update_format_warning()
+
     def update_format_warning(self, *args):
         data = self.drafts["receivers"][self.index]
-        if self.bitrate.currentIndex() >= 0:
+        if self.selected_mp3_code() is not None:
             message = ""
         elif data.get("bitrate") in PCM_FORMATS:
-            message = "Esta recepción estaba configurada en PCM. Selecciona un formato MP3 para conectarla."
+            message = "Esta recepción estaba configurada en PCM. Selecciona el bitrate MP3 y los canales para conectarla."
         else:
-            message = "Selecciona un formato MP3 para conectarla."
+            message = "Selecciona el bitrate MP3 y los canales para conectarla."
         self.format_warning.setText(message)
         self.format_warning.setVisible(bool(message))
         self.bitrate.setAccessibleDescription(message)
+        self.channel.setAccessibleDescription(message)
 
     def save_slot(self):
         previous = self.drafts["receivers"][self.index]
@@ -183,8 +211,7 @@ class RemoteReceptionDialog(QDialog):
             "username": self.username.text().strip(),
             "fingerprint": self.fingerprint.text().strip(),
             "mode": self.mode.currentData(),
-            "bitrate": (self.bitrate.currentData() if self.bitrate.currentIndex() >= 0
-                        else previous.get("bitrate", 128000)),
+            "bitrate": self.selected_mp3_code() or previous.get("bitrate", 128000),
             "monitor_destinations": [key for key, check in self.monitor_checks.items() if check.isChecked()],
             **{key: field.value() for key, field in self.fade_fields.items()},
             "volume": self.volume.value()/100,
@@ -212,8 +239,10 @@ class RemoteReceptionDialog(QDialog):
         self.fingerprint.hide()
         self.mode.setCurrentIndex(max(0, self.mode.findData(data["mode"])))
         # PCM y Opus quedan guardados para volver a una versión anterior.
-        self.bitrate.setCurrentIndex(self.bitrate.findData(data.get("bitrate", 128000)))
-        self.update_format_warning()
+        saved = MP3_FORMATS.get(data.get("bitrate",128000))
+        self.channel.setCurrentIndex(self.channel.findData(saved[1]) if saved else -1)
+        self.bitrate.setCurrentIndex(self.bitrate.findData(saved[2]) if saved else -1)
+        self.update_rate_labels()
         for key, check in self.monitor_checks.items():
             check.setChecked(key in data.get("monitor_destinations", []))
         self.update_mode()

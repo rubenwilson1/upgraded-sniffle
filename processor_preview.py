@@ -179,7 +179,7 @@ class MultibandPage(QWidget):
 class ProcessorDialog(QDialog):
     def __init__(self, store, library=None, *, parent=None, preview_enabled=None, on_preview_toggle=None,
                  master_enabled=None, on_master_toggle=None, on_live_change=None, ceiling_store=None,
-                 initial_settings=None, sample_rate=44100):
+                 initial_settings=None, sample_rate=44100, embedded=False):
         super().__init__(parent)
         self.store = store
         self.library = library
@@ -195,7 +195,7 @@ class ProcessorDialog(QDialog):
         emphasis.setPointSize(emphasis.pointSize() + 3)
         heading.setFont(emphasis)
         layout.addWidget(heading)
-        intro = QLabel('Una sola configuración. No cambia la emisión ni reproduce audio por sí sola.' if preview_enabled is None else 'Una sola configuración. Se aplica en cada salida donde actives su casilla de Servicios de Radio Procesor; la preescucha independiente tiene su casilla abajo. Los cambios se oyen al momento; guarda los ajustes para conservarlos.')
+        intro = QLabel('Una sola configuración. No cambia la emisión ni reproduce audio por sí sola.' if preview_enabled is None else 'Una sola configuración. Se aplica en cada salida donde actives su casilla de Servicios de Radio Procesor; la preescucha independiente tiene su casilla abajo. Los cambios se oyen al momento. Se guardan al aceptar la configuración.')
         intro.setWordWrap(True)
         layout.addWidget(intro)
         if master_enabled is not None:
@@ -245,25 +245,34 @@ class ProcessorDialog(QDialog):
             self.preview_toggle = QCheckBox('Aplicar Servicios de Radio Procesor a la &preescucha independiente')
             self.preview_toggle.setAccessibleName('Aplicar Servicios de Radio Procesor a la preescucha independiente')
             self.preview_toggle.setChecked(preview_enabled)
-            self.preview_toggle.toggled.connect(on_preview_toggle)
+            if on_preview_toggle is not None:
+                self.preview_toggle.toggled.connect(on_preview_toggle)
             layout.addWidget(self.preview_toggle)
 
         layout.addStretch(1)
         self.status = QLabel('')
         self.status.setAccessibleName('Estado de la configuración')
         layout.addWidget(self.status)
-        close = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Close)
-        self.save_button = close.button(QDialogButtonBox.StandardButton.Save)
-        self.save_button.setText('&Guardar ajustes')
-        self.save_button.clicked.connect(self.save_current)
-        close.button(QDialogButtonBox.StandardButton.Close).setText('&Cerrar')
-        close.rejected.connect(self.reject)
-        layout.addWidget(close)
+        if not embedded:
+            close = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Close)
+            self.save_button = close.button(QDialogButtonBox.StandardButton.Save)
+            self.save_button.setText('&Guardar ajustes')
+            self.save_button.clicked.connect(self.save_current)
+            close.button(QDialogButtonBox.StandardButton.Close).setText('&Cerrar')
+            close.rejected.connect(self.reject)
+            layout.addWidget(close)
         self._loading = True
         self.multiband = MultibandPage(self._change_compression, self)
         self._legacy_protect = PREVIEW_START['protect']
         self._legacy_ceiling = CEILING_DEFAULT
         self.load(initial_settings)
+        self._saved_controls = self.output_control_values()
+        if initial_settings is not None:
+            try:
+                on_disk = read_output_settings(self.store,self._compression_store)
+                self._saved_controls = (*on_disk['bands'],on_disk['gain'])
+            except (OSError,ValueError):
+                pass  # Do not overwrite a damaged file unless a control is changed.
         self.equalizer = EqualizerPage(equalizer_path(self._compression_store), sample_rate,
                                        self._equalizer_changed, self)
         layout.insertWidget(layout.indexOf(settings), self.equalizer)
@@ -331,6 +340,12 @@ class ProcessorDialog(QDialog):
         self._live_change()
         self.multiband.status.setText('Ajuste guardado.' if enabled else 'Compresor desactivado. Guardado.')
 
+    def output_control_values(self):
+        return tuple(ctrl.value() for _,ctrl in self.rows)
+
+    def save_output_if_changed(self):
+        return self.output_control_values() == self._saved_controls or self.save_current()
+
     def save_current(self):
         stream = QSaveFile(str(self.store))
         data = self.settings()
@@ -347,15 +362,17 @@ class ProcessorDialog(QDialog):
         payload = json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8')
         if (not stream.open(QIODevice.OpenModeFlag.WriteOnly)
                 or stream.write(payload) != len(payload) or not stream.commit()):
-            QMessageBox.warning(self, 'No se ha guardado', 'No se pudieron guardar los ajustes de prueba.')
-            return
+            QMessageBox.warning(self.parentWidget() or self, 'No se ha guardado', 'No se pudieron guardar los ajustes del Procesor.')
+            return False
         if self.ceiling_store is not None:
             try:
                 write_ceiling(self.ceiling_store, ceiling, extended_gain, compressor=compressor, compressor_enabled=compressor_enabled)
             except (OSError, ValueError):
-                QMessageBox.warning(self, 'No se ha guardado', 'No se pudieron guardar los datos de compatibilidad del Procesor.')
-                return
-        self.status.setText('Ajustes de prueba guardados.')
+                QMessageBox.warning(self.parentWidget() or self, 'No se ha guardado', 'No se pudieron guardar los datos de compatibilidad del Procesor.')
+                return False
+        self._saved_controls = self.output_control_values()
+        self.status.setText('Ajustes del Procesor guardados.')
+        return True
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)

@@ -65,3 +65,17 @@ class EventRecording(unittest.TestCase):
         self.assertIn('ALT-P-PASS',proc.stdout)
         self.assertIn('ALT-P-PCM',proc.stdout)
         print(proc.stdout.strip(),flush=True)
+
+    def test_preview_eq_agc_ok_persists_and_receiver_has_two_combos(self):
+        root=Path(__file__).resolve().parents[1]
+        script=root/'packaging'/'diagnostics'/'preescucha-guardar-ok.py'
+        for command,marker in (([str(script)],'PREVIEW-OK-PASS'),
+                               (['-m','unittest','-v','tests.test_remote_pcm_format_picker'],'Ran 2 tests')):
+            with self.subTest(case=marker):
+                proc=subprocess.run([sys.executable,'-u',*command],cwd=root,
+                    env=dict(os.environ,QT_QPA_PLATFORM='offscreen'),capture_output=True,
+                    text=True,errors='replace',timeout=35)
+                self.assertEqual(proc.returncode,0,proc.stdout+'\n'+proc.stderr)
+                output=proc.stdout+'\n'+proc.stderr
+                self.assertIn(marker,output)
+                print(output.strip(),flush=True)
