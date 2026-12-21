@@ -1,5 +1,6 @@
 """Verify independent scheduled recording and inert legacy Planner recording flags."""
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -92,3 +93,20 @@ class EventRecording(unittest.TestCase):
                 self.assertEqual(proc.returncode,0,proc.stdout+'\n'+proc.stderr)
                 self.assertIn(marker,proc.stdout)
                 print(proc.stdout.strip(),flush=True)
+
+
+    def test_cold_bulletin_gate_exact_windows_repeated(self):
+        root=Path(__file__).resolve().parents[1]
+        script=root/'packaging'/'diagnostics'/'informativo-hourly-pcm.py'
+        failures=[]
+        for attempt in range(1,9):
+            print(f'COLD-TRIAL {attempt}',flush=True)
+            proc=subprocess.run([sys.executable,'-u',str(script),'--hour-format','12','--directo',
+                     '--retardado','--boletin-frio','--tocks'],cwd=root,
+                     env=dict(os.environ,QT_QPA_PLATFORM='offscreen',SRB_TRACE_COLD_GATE='1'),
+                     capture_output=True,text=True,errors='replace',timeout=25)
+            print(proc.stdout+proc.stderr,flush=True)
+            if proc.returncode or re.search(r'(?m)^COLD-RELEASE-RETURN [0-9.]+ [0-9.]+ 0\.0$', proc.stdout) is None:
+                failures.append(attempt)
+        print(f'COLD-TRIALS failures={failures} total=8',flush=True)
+        self.assertEqual(failures, [], 'A cold bulletin lost the exact PCM boundary')
