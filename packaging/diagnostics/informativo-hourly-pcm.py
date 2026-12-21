@@ -278,6 +278,18 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
                 assert len(shared)==1
                 voice_low,news_low=[np.flatnonzero(bands[:,i]>.06) for i in (0,1)]
                 assert verified_disjoint_handoff(pcm, fs, (317,news_freq), voice_low, news_low, n)
+        if with_toks:
+            prefix=bands[:max(0,voice[-1]-1),1]
+            idx=int(np.argmax(prefix))
+            pip_idx=np.flatnonzero(bands[:voice[0],-1]>.08)
+            def pulse_windows(hits):
+                mask=np.isin(np.arange(int(voice[0])),hits)
+                return (np.flatnonzero(np.diff(np.r_[False,mask,False])).reshape(-1,2)*10).tolist()
+            print('RESIDUE-LOCATION',dict(peak_ms=idx*10,peak=float(prefix[idx]),toque_amplitude=float(bands[idx,-1]),
+                before_voice=bool(idx<voice[0]),voice_first_ms=int(voice[0])*10,
+                pitch_residual_during_voice=float(bands[voice[0]:voice[-1]-1,1].max()),
+                inferred_pcm_news_begin_sample=result['new_start'],
+                pips_above_threshold_intervals_ms=pulse_windows(pip_idx)),flush=True)
         assert np.max(bands[:max(0,voice[-1]-1),1])<.025,(voice,news,bands[:voice[-1]+1,1].max())
     print('PASS transferred hidden M3U:',hour_format, 'Inmediato' if immediate else 'Retardado',
           'hour absent' if missing or exclude_hour else 'hour ends before bulletin',

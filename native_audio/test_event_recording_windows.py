@@ -99,7 +99,7 @@ class EventRecording(unittest.TestCase):
         root=Path(__file__).resolve().parents[1]
         script=root/'packaging'/'diagnostics'/'informativo-hourly-pcm.py'
         failures=[]
-        for attempt in range(1,9):
+        for attempt in range(1,17):
             print(f'COLD-TRIAL {attempt}',flush=True)
             proc=subprocess.run([sys.executable,'-u',str(script),'--hour-format','12','--directo',
                      '--retardado','--boletin-frio','--tocks'],cwd=root,
@@ -108,5 +108,5 @@ class EventRecording(unittest.TestCase):
             print(proc.stdout+proc.stderr,flush=True)
             if proc.returncode or re.search(r'(?m)^COLD-RELEASE-RETURN [0-9.]+ [0-9.]+ 0\.0$', proc.stdout) is None:
                 failures.append(attempt)
-        print(f'COLD-TRIALS failures={failures} total=8',flush=True)
+        print(f'COLD-TRIALS failures={failures} total=16',flush=True)
         self.assertEqual(failures, [], 'A cold bulletin lost the exact PCM boundary')
