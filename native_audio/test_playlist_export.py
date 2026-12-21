@@ -58,6 +58,8 @@ class PlaylistExport(unittest.TestCase):
         button_nodes=[item for item in init.body if ast.unparse(item).startswith('self.btn_playlist_export')]
         exec(compile(ast.Module(body=button_nodes,type_ignores=[]),'export button','exec'),dict(namespace,self=shell))
         button=shell.btn_playlist_export;layout.addWidget(button)
+        tab_nodes=[item for item in init.body if ast.unparse(item).startswith('self.setTabOrder(self.deck_')]
+        exec(compile(ast.Module(body=tab_nodes,type_ignores=[]),'player tab order','exec'),dict(namespace,self=shell))
         bar=next(item for item in klass.body if isinstance(item,ast.FunctionDef) and item.name=='_create_menu_bar')
         action_node=next(item for item in bar.body if isinstance(item,ast.Expr) and "QKeySequence('Ctrl+Shift+E')" in ast.unparse(item))
         sub=shell.menuBar().addMenu('Lista').addMenu('Gestionar listas')
@@ -72,6 +74,17 @@ class PlaylistExport(unittest.TestCase):
         app.processEvents()
         self.assertIs(app.activeWindow(),shell)
         self.assertEqual(QAccessible.queryAccessibleInterface(button).text(QAccessible.Text.Name),'Exportar lista')
+        self.assertEqual(button.focusPolicy(), Qt.NoFocus)
+        principal, jingles, aux = shell.deck_principal_list, shell.deck_sintonias_list, shell.deck_auxiliar_list
+        principal.setFocus(Qt.TabFocusReason)
+        app.processEvents()
+        for wanted in (jingles, aux, principal):
+            QTest.keyClick(app.focusWidget(), Qt.Key_Tab)
+            self.assertIs(app.focusWidget(), wanted)
+        for wanted in (aux, jingles, principal):
+            QTest.keyClick(app.focusWidget(), Qt.Key_Backtab, Qt.ShiftModifier)
+            self.assertIs(app.focusWidget(), wanted)
+        print('PASS recorrido reversible: Principal, Sintonías y Auxiliar, sin Exportar en Tab',flush=True)
         with TemporaryDirectory() as folder:
             work=Path(folder)
             cases=(('txt',shell.deck_sintonias_list,'Sintonías'),('pdf',shell.deck_auxiliar_list,'Auxiliar'),
@@ -84,8 +97,16 @@ class PlaylistExport(unittest.TestCase):
                     self.assertIs(app.focusWidget(),deck)
                     if ext=='txt':
                         QTest.keyClick(deck,Qt.Key_E,Qt.ControlModifier|Qt.ShiftModifier)
+                    elif ext=='pdf':
+                        QTest.mouseClick(button,Qt.LeftButton)
+                        self.assertIs(app.focusWidget(),deck)
                     else:
-                        button.setFocus(Qt.TabFocusReason);QTest.keyClick(button,Qt.Key_Space)
+                        action=sub.actions()[0]
+                        self.assertEqual(action.text(),'Exportar lista…')
+                        sub.popup(shell.mapToGlobal(shell.rect().topLeft()))
+                        app.processEvents()
+                        sub.setActiveAction(action)
+                        QTest.keyClick(sub,Qt.Key_Return)
                     pick.assert_called_once()
                     self.assertIn(title,pick.call_args.args[1])
                     self.assertEqual(pick.call_args.args[3],PLAYLIST_EXPORT_FILTER)
