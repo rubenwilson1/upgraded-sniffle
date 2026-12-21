@@ -37,3 +37,22 @@ class EventRecording(unittest.TestCase):
                 if script == 'recording-schedule.py':
                     self.assertIn('intervalo continuo de 42 horas de reloj', result.stdout)
                 print(result.stdout.strip(), flush=True)
+
+    def test_hourly_real_audio_adheres_to_next_track_lead(self):
+        root=Path(__file__).resolve().parents[1]
+        script=root/'packaging'/'diagnostics'/'latency-event-bridges.py'
+        for case,mode,value,options in (
+                ('informativo', 'hora', '.35', {'SRB_FIXTURE_BULLETIN':'1'}),
+                ('informativo-cero', 'hora', '0', {'SRB_FIXTURE_BULLETIN':'1'}),
+                ('informativo-largo', 'hora', '2', {'SRB_FIXTURE_BULLETIN':'1','SRB_HOUR_BULLETIN_SAME':'1'}),
+                ('planificador-archivo', 'hora', '.35', {}),
+                ('ogg', 'hora-sola', '.35', {'SRB_HOUR_NEXT_EXT':'.ogg'}),
+                ('carpeta', 'hora-sola', '.35', {'SRB_HOUR_NEXT_RANDOM':'1'}),
+                ('rotacion', 'hora-sola', '.35', {'SRB_HOUR_NEXT_ROT':'1'})):
+            with self.subTest(case=case):
+                env=dict(os.environ, QT_QPA_PLATFORM='offscreen', SRB_FIXTURE_LONG_RETURN='1',
+                         SRB_FIXTURE_HOUR_BLEND=value, SRB_HOUR_EXPECT_LEAD=value, **options)
+                proc=subprocess.run([sys.executable,'-u',str(script),mode,'0'],cwd=root,env=env,
+                    capture_output=True,text=True,errors='replace',timeout=30)
+                self.assertEqual(proc.returncode,0,proc.stdout+'\n'+proc.stderr)
+                print('HOURLY-NEXT',case,proc.stdout.splitlines()[-1],flush=True)

@@ -2241,8 +2241,8 @@ SRB_EXPORT void srb_deck_timeline_stop(void* p) {
 }
 
 // -1 indicates cancellation, 1 indicates that the overlay should start.
-SRB_EXPORT int srb_deck_timeline_advance(void* p, std::size_t frames, double overlap,
-    int can_signal, std::size_t* position) {
+static int deck_timeline_advance_impl(void* p, std::size_t frames, double overlap,
+    int can_signal, std::size_t* position, double max_fraction) {
     auto& deck = *static_cast<DeckTimeline*>(p);
     std::unique_lock<std::mutex> lock(deck.mutex);
     if (deck.cancelled) return -1;
@@ -2252,12 +2252,22 @@ SRB_EXPORT int srb_deck_timeline_advance(void* p, std::size_t frames, double ove
     }
     deck.position += frames;
     *position = deck.position;
-    overlap = std::min(std::max(0.0, overlap), deck.total / deck.rate / 2.0);
+    overlap = std::min(std::max(0.0, overlap), deck.total / deck.rate * max_fraction);
     const double remaining = static_cast<double>(deck.total) - static_cast<double>(deck.position);
     if (!can_signal || deck.transition_sent || overlap <= 0 ||
         remaining > (overlap + deck.reserve) * deck.rate) return 0;
     deck.transition_sent = true;
     return 1;
+}
+
+SRB_EXPORT int srb_deck_timeline_advance(void* p, std::size_t frames, double overlap,
+    int can_signal, std::size_t* position) {
+    return deck_timeline_advance_impl(p, frames, overlap, can_signal, position, .5);
+}
+
+SRB_EXPORT int srb_deck_timeline_advance_hourly(void* p, std::size_t frames, double overlap,
+    int can_signal, std::size_t* position) {
+    return deck_timeline_advance_impl(p, frames, overlap, can_signal, position, 1.);
 }
 
 // Acumula un seek relativo (segundos) desde el hilo de interfaz; lo consume el bucle.

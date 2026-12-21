@@ -59,7 +59,7 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
         return armed
     e.master_bus.arm_local_ingress=arm_ingress
     oldname='h02m00.mp3' if hour_capture else 'h02m00.wav' if hourly else 'music-start.wav'
-    media_ext = '.mp3' if os.environ.get('SRB_FIXTURE_NEXT_MP3') == '1' else '.wav'
+    media_ext = os.getenv('SRB_HOUR_NEXT_EXT') or ('.mp3' if os.environ.get('SRB_FIXTURE_NEXT_MP3') == '1' else '.wav')
     eventname, aftername = 'event'+media_ext, 'music-next'+media_ext
     first,event,after=[str(root/name) for name in (oldname,eventname,aftername)]
     voice_root = root
@@ -84,7 +84,18 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
                 target.write(stereo[:count])
                 remaining-=count
     start=time.monotonic()
-    entries=[after] if hourly else [first,after]
+    entry=after
+    rotation=None
+    if hourly and os.getenv('SRB_HOUR_NEXT_RANDOM'):
+        collection=root/'music'; collection.mkdir()
+        dest=collection/Path(after).name
+        os.replace(after,dest); after=str(dest)
+        entry=m.RANDOM_PREFIX+str(collection)
+    if hourly and os.getenv('SRB_HOUR_NEXT_ROT'):
+        rotation=root/'continued.rot'
+        rotation.write_text(after+'\n'+event+'\n',encoding='utf8')
+        entry=str(rotation)
+    entries=[entry] if hourly else [first,after]
     start_at=dt.datetime(2026,12,14,13,59,57)
     m.native_clock.now=lambda:start_at+dt.timedelta(seconds=time.monotonic()-start)
     m.native_clock.offset_us=lambda:0
@@ -121,7 +132,7 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
         assert not m3u
         bulletin=e.scheduled_events.pop()
         bulletin['name']='Boletín de prueba'
-        bulletin['schedules'][0]['time']='14:00:01'
+        bulletin['schedules'][0]['time']='14:00:00' if os.getenv('SRB_HOUR_BULLETIN_SAME') else '14:00:01'
         e.informativo_events=[bulletin]
     list_opens=[]
     if m3u:
@@ -236,6 +247,14 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
         handoff_trace = trace_clock.dump(fs, spans[0][1]*steps, spans[1][0]*steps) if hourly else None
         gaps=[(b[0]-a[1])*10 for a,b in zip(spans,spans[1:])]
         nominal=[(b[0]-a[0])*10-round(d*1000) for a,b,d in zip(spans,spans[1:],durations)]
+        expected_lead = os.getenv('SRB_HOUR_EXPECT_LEAD')
+        if expected_lead is not None:
+            expected_ms=round(float(expected_lead)*1000)
+            assert abs(nominal[0]+expected_ms)<=20,(expected_ms,nominal,plays)
+            assert any(gate_arms),(gate_arms,handoff_trace)
+            assert gaps[0]<=10 if not expected_ms else gaps[0]<0,(gaps,plays)
+            if rotation:
+                assert e.rot_manager.get_position(str(rotation))==2, (e.rot_manager.rot_indices,plays)
         if os.environ.get('SRB_FIXTURE_CHECK') == '1':
             if mode == 'global-capture' and os.environ.get('SRB_FIXTURE_MUSIC_EVENT') == '1':
                 locked = os.environ.get('SRB_FIXTURE_EVENT_BLOCK') == '1'

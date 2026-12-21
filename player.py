@@ -1325,8 +1325,11 @@ class AudioPlayerDeck:
                         on_started()
                     # A protected auto-hour may pre-stage music for exact EOF
                     # without turning a zero overlap into an audio overlap.
-                    signal_lead = max(overlap, 1 / samplerate) if transition_on_tail else overlap
-                    progress = timeline.advance(len(chunk), signal_lead, self.signal_bridge is not None)
+                    signal_lead = max(overlap, .20) if transition_on_tail else overlap
+                    if transition_on_tail:
+                        progress = timeline.advance(len(chunk), signal_lead, self.signal_bridge is not None, hourly=True)
+                    else:
+                        progress = timeline.advance(len(chunk), signal_lead, self.signal_bridge is not None)
                     if progress is None:
                         break
                     pos, transition = progress

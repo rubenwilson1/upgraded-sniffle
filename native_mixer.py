@@ -2921,6 +2921,9 @@ class DeckTimeline:
                     if not getattr(fn, "_srb_signature_ready", False):
                         fn.argtypes, fn.restype = args, restype
                         fn._srb_signature_ready = True
+                hourly = getattr(self.lib, 'srb_deck_timeline_advance_hourly', None)
+                if hourly is not None:
+                    hourly.argtypes, hourly.restype = [p, z, d, i, ctypes.POINTER(z)], i
                 self.handle = self.lib.srb_deck_timeline_create(rate, total, paced, reserve)
             except AttributeError:
                 self.handle = None
@@ -2967,12 +2970,12 @@ class DeckTimeline:
         if self.handle:
             self.lib.srb_deck_timeline_stop(self.handle)
 
-    def advance(self, frames, overlap, can_signal):
+    def advance(self, frames, overlap, can_signal, *, hourly=False):
         if self.handle:
             position = ctypes.c_size_t()
-            result = self.lib.srb_deck_timeline_advance(
-                self.handle, frames, overlap, can_signal, ctypes.byref(position),
-            )
+            fn = (getattr(self.lib, 'srb_deck_timeline_advance_hourly', self.lib.srb_deck_timeline_advance)
+                  if hourly else self.lib.srb_deck_timeline_advance)
+            result = fn(self.handle, frames, overlap, can_signal, ctypes.byref(position))
             return None if result < 0 else (position.value, result == 1)
         if self._stop.is_set():
             return None
@@ -2981,7 +2984,7 @@ class DeckTimeline:
             if self._stop.wait(max(0.0, self._deadline - time.perf_counter())):
                 return None
         self._position += frames
-        overlap = min(max(0.0, overlap), self._total / self._rate / 2)
+        overlap = min(max(0.0, overlap), self._total / self._rate * (1 if hourly else .5))
         transition = (can_signal and not self._transition_sent and overlap > 0
                       and self._total - self._position <= (overlap + self._reserve) * self._rate)
         self._transition_sent |= transition

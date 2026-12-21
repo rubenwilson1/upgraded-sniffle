@@ -10138,10 +10138,13 @@ class RadioAutomationMainWindow(QMainWindow):
         self._prune_priority_queue()
         hourly = getattr(self, "_time_fade_token", None) == (e.player_principal, e.player_principal._play_token)
         if hourly and getattr(self, "_protected_hourly_voice", None) == (e.player_principal, play_token):
+            event_handoff = getattr(self, '_hourly_queued_audio_handoff', None)
+            if event_handoff is not None and event_handoff(deck_num, play_token):
+                return
             handoff = getattr(self, '_hourly_playlist_handoff', None)
             if handoff is not None:
                 handoff(deck_num, play_token)
-            return  # News and other events still wait for the entire hour voice.
+            return  # Non-audio/ineligible events keep the ordinary boundary.
         if (hourly and deck_num == e.player_principal.deck_num and e.player_principal.is_playing
                 and not self._event_lock and not self.relay_live and not getattr(self, "_dtmf_active", False)
                 and self._pending_scheduled_events
@@ -10863,7 +10866,7 @@ class RadioAutomationMainWindow(QMainWindow):
         else:
             self._intro_timer.start(delay)
 
-    def _pending_event_dispatch_blocker(self, ignore_wait=False):
+    def _pending_event_dispatch_blocker(self, ignore_wait=False, hourly_handoff=None):
         """None si el primer evento en cola puede lanzarse ya; si no, el motivo.
 
         La música de la lista y las sintonías NO retienen los eventos en cola:
@@ -10881,7 +10884,9 @@ class RadioAutomationMainWindow(QMainWindow):
         first = self._pending_scheduled_events[0]
         if first.get("_podcast_wait"):
             return "podcast en preparación"
-        if self._protected_hourly_in_progress():
+        if self._protected_hourly_in_progress() and not (hourly_handoff is not None
+                and getattr(self, '_protected_hourly_voice', None) == hourly_handoff
+                and getattr(self, '_deferred_hourly_announcement', None) is None):
             return "locución horaria prioritaria sonando o pendiente de toks"
         ad_state = getattr(getattr(self, "_publicidad_runtime", None), "state", None)
         if first.get("_informativo_due") and ad_state and ad_state.get("presenter_turn") is not None:
@@ -10909,6 +10914,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 logging.getLogger("programme").warning(
                     "Evento %s: se descarta la espera de pistas que ya no suenan; quedan %s",
                     first.get("name"), live)
+            if hourly_handoff is not None:
+                live = [pair for pair in live if pair != (hourly_handoff[0].deck_num, hourly_handoff[1])]
             if live:
                 return "esperando el fin de otra pista"
         if self._dtmf_active:
@@ -10920,7 +10927,7 @@ class RadioAutomationMainWindow(QMainWindow):
         time_state = getattr(self, "_automatic_time_playback", None)
         if time_state is not None:
             deck, token = time_state
-            if deck.is_playing and deck._play_token == token:
+            if deck.is_playing and deck._play_token == token and time_state != hourly_handoff:
                 # La locución horaria y los toks son inevitables: suenan siempre
                 # y el evento sale justo después, pegado a su fin (Rubén, dic 2026).
                 return "locución horaria o toks sonando"
@@ -11342,15 +11349,80 @@ class RadioAutomationMainWindow(QMainWindow):
             encoder_manager.update_music_metadata(os.path.splitext(os.path.basename(track_text))[0])
         self._refresh_playlist_schedule()
 
-    def _offer_playlist_audio(self, path, *, allow_mp3=False, streaming=False):
+    def _offer_playlist_audio(self, path, *, allow_mp3=False, streaming=False, formats=None):
         from scheduled_audio_prep import ScheduledAudioPrep, safe_local_audio
-        if not safe_local_audio(path, allow_mp3=allow_mp3):
+        if not safe_local_audio(path, allow_mp3=allow_mp3, formats=formats):
             return False
         cache = getattr(self, '_playlist_audio_prep', None)
         if cache is None:
             cache = self._playlist_audio_prep = ScheduledAudioPrep()
-        cache.offer(path, allow_mp3=allow_mp3, streaming=streaming)
+        cache.offer(path, allow_mp3=allow_mp3, streaming=streaming, formats=formats)
         return True
+
+    def _hourly_pcm_release(self, voice, token, spare, overlap):
+        e = self.audio_engine
+        played_at, duration = voice.first_submit_at, voice.duration_seconds
+        if played_at is None or duration <= 0:
+            return None
+        anchor = threading.Event()
+        times = []
+        period = e.master_bus.block_size / e.master_bus.sample_rate
+        def tail_arrival(at, offset):
+            arm = getattr(e.master_bus,'arm_local_ingress',None)
+            if arm is not None and arm(voice.source_id,spare.source_id,max(0.,offset)):
+                times.append(0.)  # The mixer, not the producer's clock, starts the samples.
+            else:
+                times.append(at - period / 2 if overlap > 0 else at + period)
+            anchor.set()
+        if not voice.schedule_tail_anchor(token, overlap, tail_arrival):
+            return None
+        def release_song():
+            anchor.wait(.30)
+            if times:
+                return times[0]
+            return played_at + duration + period  # A missed anchor never cuts the voice.
+        return release_song
+
+    @staticmethod
+    def _local_hourly_next_file(path):
+        return (isinstance(path, str) and os.path.isabs(path)
+                and not path.startswith(('//', chr(92)*2)) and '://' not in path
+                and os.path.splitext(path)[1].lower() in VALID_AUDIO_EXTENSIONS - {'.rot'}
+                and os.path.isfile(path))
+
+    def _hourly_queued_audio_handoff(self, deck_num, token):
+        """Stage an already-due audio file; its first sample follows the configured lead."""
+        e = self.audio_engine
+        voice = e.player_principal
+        state = (voice, token)
+        pending = self._pending_scheduled_events
+        if (not pending or not voice.is_playing or voice.deck_num != deck_num or voice._play_token != token
+                or getattr(self, '_protected_hourly_voice', None) != state
+                or getattr(self, '_stop_after_track', None) == (deck_num, token)
+                or any(d is not voice and d.is_playing for d in e.principal_decks)
+                or self._pending_event_dispatch_blocker(hourly_handoff=state) is not None):
+            return False
+        event = pending[0]
+        path = event.get('param')
+        if (event.get('kind', 'Normal') != 'Normal' or event.get('disabled')
+                or event.get('action') != 'Reproducir Archivo de Audio...'
+                or any(event.get(k) for k in ('_publicidad','_promo_quantity','_enlatado_show','_manual_dispatch'))
+                or self._event_wait_expired(event) or not self._local_hourly_next_file(path)):
+            return False
+        spare = next((other for other in e.principal_decks if other is not voice), None)
+        overlap = max(0., min(float(e.time_fades.get('overlap', 0)),voice.duration_seconds))
+        if spare is None or (overlap <= 0 and getattr(e.master_bus,'_ndriver',None) is None):
+            return False
+        release = self._hourly_pcm_release(voice, token, spare, overlap)
+        if release is None:
+            return False
+        self._crossfading = True
+        try:
+            self._execute_scheduled_event(dict(pending.popleft(), _crossfade_dispatch=True,
+                _immediate_dispatch=True, _earliest_event_pcm_at=release))
+        finally:
+            self._crossfading = False
+        return e.player_principal is not voice
 
     def _hourly_playlist_handoff(self, deck_num, token):
         """Open the ordinary next song against the voice's existing timeline.
@@ -11358,7 +11430,6 @@ class RadioAutomationMainWindow(QMainWindow):
         The voice stays on its own deck, with its complete tail and configured
         envelope. Keep full priority over any waiting news or scheduled event.
         """
-        from scheduled_audio_prep import safe_local_audio
         e = self.audio_engine
         voice = e.player_principal
         state = (voice, token)
@@ -11378,7 +11449,7 @@ class RadioAutomationMainWindow(QMainWindow):
         spare = next((d for d in e.principal_decks if d is not voice),None)
         if spare is None:
             return False
-        overlap = max(0., min(float(e.time_fades.get('overlap', 0)),duration/2))
+        overlap = max(0., min(float(e.time_fades.get('overlap', 0)),duration))
         if overlap <= 0 and getattr(e.master_bus,'_ndriver',None) is None:
             return False  # Do not approximate a zero crossover against a wall clock.
         if self._event_due_soon(overlap + 2) or self._hourly_due_soon(overlap + 2):
@@ -11387,25 +11458,15 @@ class RadioAutomationMainWindow(QMainWindow):
         row = (current+1) % self.list_tracks.count() if current >= 0 else 0
         item = self.list_tracks.item(row)
         raw = self.list_tracks.get_item_path(item)
-        if (item.data(self.EVENT_ENTRY_ROLE) or not safe_local_audio(raw, allow_mp3=True)
-                or not self._ordinary_overlap_track(raw) or e.track_type(raw) != "Música"):
+        if item.data(self.EVENT_ENTRY_ROLE):
             return False
-        anchor = threading.Event()
-        times = []
-        period = e.master_bus.block_size / e.master_bus.sample_rate
-        def tail_arrival(at, offset):
-            arm = getattr(e.master_bus,'arm_local_ingress',None)
-            if arm is not None and arm(voice.source_id,spare.source_id,offset):
-                times.append(0.)  # The mixer, not the producer's clock, starts the samples.
-            else:
-                times.append(at - period / 2 if overlap > 0 else at + period)
-            anchor.set()
-        if not voice.schedule_tail_anchor(token, overlap, tail_arrival):
+        path = self._preload_playlist_item(item, raw) or raw
+        if not self._local_hourly_next_file(path):
             return False
-        def release_song():
-            anchor.wait(.30)
-            return times[0] if times else played_at + duration + period
-        self._principal_song_handoff_at = (raw, release_song)
+        release_song = self._hourly_pcm_release(voice, token, spare, overlap)
+        if release_song is None:
+            return False
+        self._principal_song_handoff_at = (path, release_song)
         self._crossfading = True
         self._hidden_event_playback = None
         self._automatic_time_playback = None
@@ -11438,7 +11499,14 @@ class RadioAutomationMainWindow(QMainWindow):
         if count:
             current = self._playing_row if self._playing_row >= 0 else self.list_tracks.currentRow()
             next_row = (current+1) % count if current >= 0 else 0
-            self._offer_playlist_audio(self.list_tracks.get_item_path(self.list_tracks.item(next_row)), allow_mp3=True, streaming=stream_playlist)
+            item = self.list_tracks.item(next_row)
+        raw = self.list_tracks.get_item_path(item)
+        if stream_playlist:
+            raw = self._preload_playlist_item(item, raw) or raw
+        if stream_playlist:
+            self._offer_playlist_audio(raw, allow_mp3=True, streaming=True, formats=VALID_AUDIO_EXTENSIONS - {'.rot'})
+        else:
+            self._offer_playlist_audio(raw, allow_mp3=True)
 
     def _refresh_queue_pcm(self):
         deck = getattr(self, '_programme_deck', 1)
@@ -12645,13 +12713,14 @@ class RadioAutomationMainWindow(QMainWindow):
                         continue
                     candidates = entry[0]
                     path = candidates[0] if candidates else None
-                if not safe_local_audio(path, allow_mp3=True):
+                formats = VALID_AUDIO_EXTENSIONS - {'.rot'} if cache_name=='_informativo_audio_prep' else None
+                if not safe_local_audio(path, allow_mp3=True, formats=formats):
                     continue
                 prep = getattr(self, cache_name, None)
                 if prep is None:
                     prep = ScheduledAudioPrep(detached_stream=cache_name=='_informativo_audio_prep')
                     setattr(self, cache_name, prep)
-                prep.offer(path, allow_mp3=True, streaming=True)
+                prep.offer(path, allow_mp3=True, streaming=True, formats=formats)
                 return
 
         prepare((pending_news, *due_news) if pending_news is not None else due_news, '_informativo_audio_prep')
@@ -13297,6 +13366,11 @@ class RadioAutomationMainWindow(QMainWindow):
         if not deck.is_playing or deck._play_token != token:
             return False
         fade_in, fade_out, overlap = deck.fade_parameters
+        next_file = getattr(self, '_local_hourly_next_file', None)
+        head = self._pending_scheduled_events[0]
+        if (overlap > 0 and next_file is not None and head.get('kind', 'Normal') == 'Normal'
+                and head.get('action') == 'Reproducir Archivo de Audio...' and next_file(head.get('param'))):
+            return False
         if not fade_out:
             return False
         deck.fade_parameters = without_fade_out(deck.fade_parameters)

@@ -11,9 +11,9 @@ def playback_cache_key(path):
     return (os.path.normcase(os.path.abspath(path)), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
-def safe_local_audio(path, *, allow_mp3=False):
-    extensions = ('.wav', '.mp3') if allow_mp3 else ('.wav',)
-    return (isinstance(path, str) and os.path.isabs(path) and path.lower().endswith(extensions)
+def safe_local_audio(path, *, allow_mp3=False, formats=None):
+    extensions = formats if formats is not None else ('.wav', '.mp3') if allow_mp3 else ('.wav',)
+    return (isinstance(path, str) and os.path.isabs(path) and os.path.splitext(path)[1].lower() in extensions
             and not path.startswith(('//', chr(92)*2)) and '://' not in path)
 
 
@@ -134,8 +134,8 @@ class ScheduledAudioPrep:
                     pass
         return None
 
-    def offer(self, path, *, allow_mp3=False, streaming=False):
-        if not safe_local_audio(path, allow_mp3=allow_mp3):
+    def offer(self, path, *, allow_mp3=False, streaming=False, formats=None):
+        if not safe_local_audio(path, allow_mp3=allow_mp3, formats=formats):
             return False
         job = (path, streaming)
         with self._lock:
