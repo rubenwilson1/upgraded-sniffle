@@ -35,6 +35,23 @@ class EventRecording(unittest.TestCase):
                     self.assertIn('AUDIT-PCM-METADATA',log)
         print('PASS strict measurement negative controls',flush=True)
 
+    def test_restore_after_start_with_programme_pcm(self):
+        root=Path(__file__).resolve().parents[1]
+        fixture=root/'packaging'/'diagnostics'/'tray-610-restore-audit.py'
+        options=(('reposo',()),('bandeja',()),('bandeja',('--first-show',)),('reposo',('--first-show',)),
+                 ('bandeja-max',('--first-show','--dense-list','--carga')),
+                 ('reposo',('--first-show','--dense-list','--carga')))
+        for passn in (1,2):
+            for case,extra in (options if passn==1 else reversed(options)):
+                with self.subTest(case=case,controls=extra,passn=passn):
+                    cmd=[sys.executable,'-u',str(fixture),case,'--mmcss','--procesor','--restore-method','action',*extra]
+                    r=subprocess.run(cmd,cwd=root,env=dict(os.environ,QT_QPA_PLATFORM='windows'),
+                                     capture_output=True,text=True,errors='replace',timeout=45)
+                    print('RESTORE-CONTROL',passn,case,extra,r.returncode,flush=True)
+                    print(r.stdout+r.stderr,flush=True)
+                    self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+                    self.assertIn('SRB-UI-PCM ',r.stdout)
+
     def test_recording_window_rules(self):
         root = Path(__file__).resolve().parents[1]
         proof = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_recording_schedule.py', '-v'],
