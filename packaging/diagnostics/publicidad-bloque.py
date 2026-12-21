@@ -20,7 +20,8 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 p = ArgumentParser()
-p.add_argument('scenario', choices=('bloque', 'desactivada', 'atajo', 'tono', 'duracion-sin-tono', 'duracion-primera-cuna', 'fundidos-archivo', 'jingles-tonos-prioridad', 'inmediato-vencido'))
+p.add_argument('scenario', choices=('bloque', 'desactivada', 'atajo', 'tono', 'duracion-sin-tono', 'duracion-primera-cuna', 'fundidos-archivo', 'jingles-tonos-prioridad', 'inmediato-vencido','fundidos-jingle-cuna','fundidos-cuna-jingle'))
+p.add_argument('--observe-missing-cross',action='store_true')
 a = p.parse_args()
 with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
     root = Path(tmp)
@@ -109,6 +110,12 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                                         wait_minutes=2, immediate=False))
             config['spots'][0]['scheduled_slots']['minutes'] = [0,1]
             fake_now = fake_now.replace(hour=11, minute=59, second=59)
+        if a.scenario in ('fundidos-jingle-cuna','fundidos-cuna-jingle'):
+            jfolder=root/'jingles';jfolder.mkdir()
+            sf.write(spot,tone(317,.85),fs)
+            jingle=jfolder/'jingle.wav';sf.write(jingle,tone(683,.85),fs)
+            config['block'].update(jingles=[dict(name='Jingle',file=str(jingle),anchor='opening' if a.scenario=='fundidos-jingle-cuna' else 'after-last-spot')],actions=[])
+            config['fillers']=[]
         data = Path(m.DATA_DIR); data.mkdir(parents=True, exist_ok=True)
         (data / 'publicidad-borrador.json').write_text(json.dumps(config), encoding='utf-8')
         e.system_settings['publicidad_enabled'] = a.scenario != 'desactivada'
@@ -118,6 +125,21 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                                    overlap=0, **{'in':.12,'out':.15}),
                               dict(folder=str(folder),recursive=False,enabled=True,type='Publicidad',curve='linear',
                                    overlap=0, **{'in':.08,'out':.22})]
+        calls=[]
+        if a.scenario in ('fundidos-jingle-cuna','fundidos-cuna-jingle'):
+            first_jingle = a.scenario=='fundidos-jingle-cuna'
+            e.fade_settings.update(enabled=True,overlap=.50,**{'in':.25,'out':.31})
+            e.folder_fades=[dict(folder=str(jfolder),recursive=False,enabled=True,type='Indicativo',curve='linear',overlap=.26 if first_jingle else 0.,**{'in':.11,'out':.22}),
+                dict(folder=str(root),recursive=False,enabled=True,type='Publicidad',curve='linear',overlap=0. if first_jingle else .18,**{'in':.19,'out':.33})]
+            proof=root/'perfil-fundidos-propios.json'
+            assert m.ConfigManager.save(e,playlist_items=[],path=str(proof))
+            e.folder_fades=[];m.ConfigManager.load(e,path=str(proof))
+            assert [r['overlap'] for r in e.folder_fades]==([.26,0.] if first_jingle else [0.,.18])
+            for deck in e.principal_decks:
+                def trace(*args, original=deck.play_track, deck_number=deck.deck_num, **kw):
+                    calls.append((Path(args[0]).name,deck_number,kw.get('fade_in',0),kw.get('fade_out',0),kw.get('overlap',0)))
+                    return original(*args, **kw)
+                deck.play_track=trace
         # Do not start a timing assertion while the new Qt window and mixer are
         # still handling initial queued setup. This does not alter the ad timer.
         warm = time.monotonic() + 1.5
@@ -242,6 +264,22 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                 assert all(b > a for a, b in zip(onsets, onsets[1:])), onsets
                 assert len(closes) == 1 and closes[0] >= 1., closes
                 print('PASS Publicidad: orden ascendente, jingles y tonos en posiciones y cierre natural', onsets, flush=True)
+            elif a.scenario in ('fundidos-jingle-cuna','fundidos-cuna-jingle'):
+                jh=np.flatnonzero(filler_a>.018); ch=np.flatnonzero(spot_a>.018)
+                both=np.flatnonzero((filler_a>.035)&(spot_a>.035));
+                print('FUNDIDOS-DISTINTOS',dict(calls=calls,both_ms=len(both)*20,
+                    jingle_ms=[int(jh[0])*20,int(jh[-1]+1)*20],cuna_ms=[int(ch[0])*20,int(ch[-1]+1)*20]),flush=True)
+                assert len(jh)>=27 and len(ch)>=27 and not len(dtmf_on)
+                tracks=[('jingle.wav',.11,.22),('cuna.wav',.19,.33)]
+                if not first_jingle: tracks.reverse()
+                assert [(r[0],r[2],r[3]) for r in calls]==tracks,calls
+                wanted=.26 if first_jingle else .18
+                assert calls[1][-1]==0.,calls
+                if a.observe_missing_cross:
+                    assert calls[0][-1]==0 and not len(both),(calls,both)
+                else:
+                    assert calls[0][-1]==wanted and calls[0][1]!=calls[1][1] and 60<=len(both)*20<=wanted*1000,(calls,both)
+                print('PASS Publicidad: rutas y fundidos personalizados distintos',flush=True)
             elif a.scenario == 'fundidos-archivo':
                 peaks = []
                 for values in (spot_a,filler_a):

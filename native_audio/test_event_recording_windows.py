@@ -35,6 +35,18 @@ class EventRecording(unittest.TestCase):
                     self.assertIn('AUDIT-PCM-METADATA',log)
         print('PASS strict measurement negative controls',flush=True)
 
+    def test_publicidad_personal_fades_pair(self):
+        root=Path(__file__).resolve().parents[1]
+        script=root/'packaging'/'diagnostics'/'publicidad-bloque.py'
+        for scenario in ('fundidos-jingle-cuna','fundidos-cuna-jingle','fundidos-archivo',
+                         'jingles-tonos-prioridad','duracion-primera-cuna','inmediato-vencido'):
+            with self.subTest(scenario=scenario):
+                r=subprocess.run([sys.executable,'-u',str(script),scenario],cwd=root,
+                    env=dict(os.environ,QT_QPA_PLATFORM='offscreen'),capture_output=True,text=True,errors='replace',timeout=40)
+                print(r.stdout+r.stderr,flush=True)
+                self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+                self.assertIn('PASS escenario',r.stdout)
+
     def test_recording_window_rules(self):
         root = Path(__file__).resolve().parents[1]
         proof = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_recording_schedule.py', '-v'],

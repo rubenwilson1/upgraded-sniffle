@@ -10140,8 +10140,11 @@ class RadioAutomationMainWindow(QMainWindow):
         runtime = getattr(self, "_publicidad_runtime", None)
         if (runtime is not None and play_token is not None and runtime.current is not None
                 and runtime.current[0] == play_token and deck is getattr(self, "_publicidad_playing_deck", None)):
+            if getattr(self, '_publicidad_custom_fade_deck', None) == (deck, play_token):
+                self._publicidad_try_cross(runtime, deck, play_token)
+                return  # A customized track reaches its natural end if there is no valid cross.
             if runtime.state.get("presenter_turn") is not None and not runtime.sequence and not runtime.actions:
-                return  # Do not release the closing item at its fade marker.
+                return
             runtime.finished(play_token, native_clock.now())
             if runtime.state is not None or self._finish_publicidad_manual_relay_break():
                 return
@@ -10972,6 +10975,10 @@ class RadioAutomationMainWindow(QMainWindow):
         return None
 
     def _on_deck_track_finished(self, deck_num, play_token=None):
+        ad_retiring = getattr(self, '_publicidad_retiring', None)
+        if ad_retiring is not None and (ad_retiring[0].deck_num,ad_retiring[1]) == (deck_num,play_token):
+            self._publicidad_retiring = None
+            return  # A retiring ad deck never advances the programme or the block.
         if deck_num == 6:
             if play_token is not None and play_token == getattr(self, "_pause_return_token", None):
                 self._pause_return_token = None
@@ -17312,7 +17319,39 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         log.warning("Presentador: terminó el bloque %s a las %s; vuelta pendiente antes de la música",
                     block.get("name", ""), now.strftime("%H:%M:%S"))
 
-    def _publicidad_play(self, path, duration_cap=None):
+    def _publicidad_try_cross(self, runtime, deck, token):
+        candidate = runtime.cross_candidate(token)
+        prep = getattr(self, '_publicidad_cross_prep', None)
+        if (candidate is None or prep is None or runtime.state.get('actual_start') is None
+                or self.relay_live or self._protected_hourly_in_progress()):
+            return False
+        e = self.audio_engine
+        bus = e.master_bus
+        spare = next((d for d in e.principal_decks if d is not deck), None)
+        first_pcm = getattr(deck, 'first_submit_at', None)
+        if spare is None or spare.is_playing or first_pcm is None or getattr(bus, '_ndriver', None) is None:
+            return False
+        payload = prep.take(candidate[1])
+        if not isinstance(payload, tuple):
+            return False  # Late, changed or unsupported target: let the next normal pass choose it.
+        samples, rate = payload
+        overlap = min(deck.fade_parameters[2], deck.duration_seconds / 2, len(samples) / (2 * rate))
+        if overlap < .01:
+            return False
+        bus.reserve_local_source(spare.source_id)
+        def play_next(path, remaining):
+            if remaining is not None and remaining <= overlap + bus.block_size / bus.sample_rate:
+                return None  # Leave the actual-start closure timer in charge.
+            release = self._hourly_pcm_release(deck, token, spare, overlap)
+            if release is None:
+                return None
+            self._publicidad_retiring = (deck, token)
+            e.player_principal = spare
+            return self._publicidad_play(path, remaining, prepared=payload, earliest=release)
+        return runtime.cross_next(token, candidate, play_next)
+
+    def _publicidad_play(self, path, duration_cap=None, *, prepared=None, earliest=None):
+        from scheduled_audio_prep import ScheduledAudioPrep, safe_local_audio
         e = self.audio_engine
         voice = getattr(self, "_presenter_voice_for_advertising", None)
         at_ad_limit = e.player_intro._play_token == getattr(self, "_presenter_ad_notice_token", None)
@@ -17328,20 +17367,43 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         self._publicidad_playing_deck = deck
         generated_tone = (os.path.normcase(os.path.dirname(path)) == os.path.normcase(os.path.join(DATA_DIR, 'tonos_dtmf'))
                           and os.path.basename(path).startswith('publicidad_'))
+        personal = None if generated_tone else e.folder_rule(path)
+        customized = bool(personal and personal.get("enabled"))
         fades = {} if generated_tone else e.playback_fade_options(path)
+        runtime = getattr(self, '_publicidad_runtime', None)
+        next_audio = runtime.sequence[0] if runtime is not None and runtime.sequence else None
         if fades:
-            # This change is for the envelope, not a new trim or overlap policy.
             fades['trim_silence'] = False
+            configured = e.fades_for(path)
+            if (customized and next_audio is not None and next_audio[0] in runtime.cross_kinds
+                    and safe_local_audio(path, allow_mp3=True) and safe_local_audio(next_audio[1], allow_mp3=True)
+                    and configured.get('enabled') and configured.get('overlap', 0) > 0):
+                fades['overlap'] = configured['overlap']
+                prep = getattr(self, '_publicidad_cross_prep', None)
+                if prep is None:
+                    prep = self._publicidad_cross_prep = ScheduledAudioPrep()
+                prep.offer(next_audio[1], allow_mp3=True)
+        if earliest is not None:
+            fades['earliest_pcm_at'] = earliest
+        if prepared is not None:
+            fades['prepared_audio'] = lambda candidate: prepared if candidate == path else None
         deck.play_track(path, -2, audio_config.principal_volume, engine=e,
                         use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config,
                         duration_cap=duration_cap, cut_fade=not generated_tone,
+                        drain_on_natural_end=customized,
                         on_first_pcm=lambda token, at, deck=deck: self.publicidad_first_pcm.emit(deck, token, at),
                         **fades)
+        self._publicidad_custom_fade_deck = (deck, deck._play_token) if customized else None
         self._mark_hidden_event()
         return deck._play_token
 
     def _publicidad_interrupt(self, token):
         deck = getattr(self, "_publicidad_playing_deck", None)
+        retiring = getattr(self, '_publicidad_retiring', None)
+        self._publicidad_retiring = None
+        if retiring is not None and retiring[0]._play_token == retiring[1]:
+            retiring[0].stop()
+            self.audio_engine.master_bus.clear_source(retiring[0].source_id)
         if deck is not None and deck._play_token == token and deck.is_playing:
             deck.stop()
 
