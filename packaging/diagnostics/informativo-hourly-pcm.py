@@ -96,20 +96,22 @@ chunks=[]; full_chunks=[]; dispatched=[]; lk=threading.Lock()
 fixture_full_enabled = with_toks and cold_news
 sample_offset=0
 
+def write_fixture_capture(tag,reason,signal):
+    import base64
+    import hashlib
+    import zlib
+    raw=np.asarray(signal,dtype='<f4').tobytes()
+    packed=base64.b64encode(zlib.compress(raw,9)).decode('ascii')
+    print('FULL-PCM-EVIDENCE-METADATA',dict(tag=tag,reason=reason,rate=fs,dtype='<f4',samples=len(raw)//4,
+          original_crop_sample=sample_offset,sha256=hashlib.sha256(raw).hexdigest(),
+          encoding='base64/zlib little-endian float32 mono generated fixture'),flush=True)
+    for i in range(0,len(packed),24576):
+        print(f'FULL-PCM-EVIDENCE-B64 {tag} {i//24576:04d} {packed[i:i+24576]}',flush=True)
+
 def save_failed_fixture(exc_type, exc, tb):
     if fixture_full_enabled and full_chunks:
-        import base64
-        import hashlib
-        import zlib
-        with lk:
-            failed_pcm=np.concatenate(full_chunks).astype('<f4',copy=False)
-        raw=failed_pcm.tobytes()
-        packed=base64.b64encode(zlib.compress(raw,9)).decode('ascii')
-        print('FULL-PCM-FAIL-METADATA',dict(rate=fs,dtype='<f4',samples=len(failed_pcm),
-              original_crop_sample=sample_offset,sha256=hashlib.sha256(raw).hexdigest(),
-              encoding='base64/zlib little-endian float32 mono generated fixture'),flush=True)
-        for i in range(0,len(packed),24576):
-            print(f'FULL-PCM-FAIL-B64 {i//24576:04d} {packed[i:i+24576]}',flush=True)
+        with lk: failed_pcm=np.concatenate(full_chunks)
+        write_fixture_capture('mix','original check failed',failed_pcm)
     sys.__excepthook__(exc_type,exc,tb)
 sys.excepthook=save_failed_fixture
 class Sink:
@@ -137,6 +139,24 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             y=add_fixture_marker(y,fs,outgoing=p==hour)
         sf.write(p,np.column_stack((y,y)),fs)
     traces=capture_input_pcm(e,(hour,bulletin),fs) if renewed_news or with_toks else None
+    pip_submitted=[]; pip_clear=[]; src_ids={}
+    if fixture_full_enabled:
+        original_sample_submit=e.master_bus.submit_audio
+        original_source_clear=e.master_bus.clear_source
+        pip_decks={d.source_id:d for d in e.principal_decks}
+        def trace_pip_submit(source_id,pcm,source_rate=44100,**kw):
+            deck=pip_decks.get(source_id)
+            if deck is not None and str(deck.current_track).startswith('[SRB-PIPS:') and source_rate==fs:
+                src_ids[source_id]=deck._play_token
+                pip_submitted.append(pcm[:,0].copy())
+            return original_sample_submit(source_id,pcm,source_rate,**kw)
+        def trace_pip_clear(source_id):
+            if source_id in src_ids:
+                pip_clear.append((trace_clock.now(),source_id,e.master_bus.source_buffer_frames(source_id)))
+            return original_source_clear(source_id)
+        e.master_bus.submit_audio=trace_pip_submit
+        e.master_bus.clear_source=trace_pip_clear
+
     m3u.write_text(bulletin.name+'\n',encoding='utf-8')
     original=dict(name='Informativo aislado',action='Reproducir Archivo de Audio...',param=str(m3u),kind='Normal',
                  schedules=[dict(time='14:00:00',days=[0])],immediate=immediate)
@@ -247,6 +267,14 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         spans=tracks(tone>.12)
         print('FULL-TICKS',dict(rate=fs,original_crop_sample=sample_offset,window_ms=1000*win/fs,
              spans_samples=(spans*win).tolist(),duration_ms=np.round(np.diff(spans)[:,0]*win*1000/fs,2).tolist()),flush=True)
+        if pip_submitted:
+            pip_input=np.concatenate(pip_submitted)
+            print('PIP-INPUT-CLEAR-EVIDENCE',dict(input_samples=len(pip_input),expected_samples=round(5.5*fs),
+                     buffer_frames_at_clear=pip_clear),flush=True)
+            if len(spans)!=6 or (spans[-1,1]-spans[-1,0])*win<.490*fs:
+                write_fixture_capture('mix','full-capture pip width differs',full_pcm)
+                write_fixture_capture('pip-input','full-capture pip width differs',pip_input)
+
     n=round(fs*.01);t=np.arange(n)/fs
     windows=pcm[:len(pcm)//n*n].reshape(-1,n)
     diag_basis=np.array([fn(2*np.pi*f*t) for f in (317,news_freq) for fn in (np.sin,np.cos)]).T
