@@ -229,6 +229,13 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         sys.exit(0)
     if with_promos:
         assert len(promos)>=38 and verified_disjoint_handoff(pcm, fs, (news_freq,761), news, promos, n), (promos, news)
+        # The 700 ms synthetic bulletin must retain its tail before the promo
+        # reuses the event deck. Allow only the two boundary windows of the
+        # 10 ms frequency estimator, not a shorter bulletin.
+        exact_dispatches = dispatched.count(e.informativo_events[0]['_informativo_transfer'])
+        assert len(news)>=68 and exact_dispatches==1, (len(news), exact_dispatches, news, promos)
+        print('PASS BULLETIN-TAIL-THEN-PROMO', dict(bulletin_ms=len(news)*10, dispatched=exact_dispatches,
+              promo_ms=[int(10*promos[0]),int(10*(promos[-1]+1))]), flush=True)
         print('PASS Promo después de locución e informativo; promo_ms', [int(10*promos[0]),int(10*(promos[-1]+1))],flush=True)
     assert len(news)>=62 and dispatched.count(e.informativo_events[0]['_informativo_transfer'])==1
     assert w.list_tracks.count()==0

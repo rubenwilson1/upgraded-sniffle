@@ -14707,7 +14707,11 @@ class RadioAutomationMainWindow(QMainWindow):
                     send_to_broadcast=True, config=audio_config,
                     on_opened=marks["opened"], on_started=marks["started"],
                     earliest_pcm_at=ev.get('_earliest_event_pcm_at'),
-                    **({'drain_on_natural_end': True} if enlatado else {}),
+                    # The aligned bulletin can finish decoding with its tail
+                    # still in the mixer. Do not let the next event reuse its
+                    # deck and clear that tail before the natural end is heard.
+                    drain_on_natural_end=(enlatado or bool(ev.get('_informativo_due')
+                        and callable(ev.get('_earliest_event_pcm_at')))),
                     **prepared_audio,
                     # Los eventos suenan con los fundidos globales (+ la regla de su
                     # carpeta), igual que la lista de reproducción (Rubén, dic 2026).
