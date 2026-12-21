@@ -24,6 +24,21 @@ import accessibility_manager
 with patch.object(accessibility_manager.AccessibilityManager, '_init_speech', lambda self: None):
     import main_app as m
 sys.excepthook = sys.__excepthook__
+
+# Collect reproducible synthetic PCM, leaving all original assertions intact.
+def save_pcm_evidence(reason, pcm, fs):
+    import base64,hashlib,zlib
+    raw=np.asarray(pcm,dtype='<f4').tobytes()
+    b64=base64.b64encode(zlib.compress(raw,9)).decode('ascii')
+    print('AUDIT-PCM-METADATA',dict(reason=reason,rate=fs,length=len(raw)//4,sha256=hashlib.sha256(raw).hexdigest()),flush=True)
+    for start in range(0,len(b64),24576):
+        print(f'AUDIT-PCM-B64 {start//24576:04d} {b64[start:start+24576]}',flush=True)
+
+def _save_failure(tp, obj, tb):
+    if 'pcm' in globals(): save_pcm_evidence('original or independent diagnostic assertion failed',pcm,fs)
+    sys.__excepthook__(tp,obj,tb)
+sys.excepthook=_save_failure
+
 for key in ('_startup_services', '_start_configured_remote_server', '_start_remote_services', '_check_updates'):
     setattr(m.RadioAutomationMainWindow, key, lambda *_, **__: None)
 from stream_encoder import encoder_manager
@@ -71,6 +86,12 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         sf.write(p,np.column_stack((y,y)),fs)
     traces=capture_input_pcm(e,(hour,bulletin),fs) if mp3_hour and not invalid_hour else None
     if invalid_hour:
+        old_duration=m.get_audio_duration_seconds
+        def measure_rejection(path,*a,**kw):
+            ret=old_duration(path,*a,**kw)
+            if str(path)==str(hour): trace_clock.mark('probe.duration',ret)
+            return ret
+        m.get_audio_duration_seconds=measure_rejection
         hour.write_bytes(b'Not playable audio')
         original_open = sf.SoundFile
         def slow_bad_file(file, *args, **kwargs):
@@ -103,7 +124,12 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     if exclude_news:
         from programme_exclusions import make_config
         e.informativo_exclusions=make_config({},[dict(annual_dates=['12-14'],hours=None)])
-    w._on_clock_tick();stamp[0]=dt.datetime(2026,12,14,14);w._on_clock_tick()
+    if '--calibrate-preroll' in arguments:
+        until=time.monotonic()+.55
+        while time.monotonic()<until: trace_clock.poll_ui(app);time.sleep(.005)
+    w._on_clock_tick();stamp[0]=dt.datetime(2026,12,14,14)
+    with lk: origin_frames=sum(map(len,chunks))
+    trigger=trace_clock.now(); w._on_clock_tick()
     if not (expected_absent or exclude_hour or exclude_news):
         assert w._protected_hourly_in_progress()
         assert len(w._pending_scheduled_events)==(3 if '--posiciones' in arguments else 1)+int(with_promos) and not dispatched
@@ -119,7 +145,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     diag_level=np.linalg.norm((windows@np.linalg.pinv(diag_basis).T).reshape(-1,2,2),axis=2)
     diag_voice=np.flatnonzero(diag_level[:,0]>.044)
     diag_next=np.flatnonzero(diag_level[:,1]>.044)
-    trace_clock.dump(fs,int(diag_voice[-1]+1)*n if len(diag_voice) else None,
+    audited=trace_clock.dump(fs,int(diag_voice[-1]+1)*n if len(diag_voice) else None,
                      int(diag_next[0])*n if len(diag_next) else None)
     # Fit the frequencies jointly to remove spectral leakage from finite windows.
     basis=np.array([fn(2*np.pi*f*t) for f in (317,1031,761) for fn in (np.sin,np.cos)]).T
@@ -135,6 +161,13 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         assert len(promos)>=38 and verified_disjoint_handoff(pcm, fs, (1031,761), news, promos, n), (promos, news)
         print('PASS Promo después de locución e informativo; promo_ms', [int(10*promos[0]),int(10*(promos[-1]+1))],flush=True)
     if expected_absent:
+        first=audited['edge_monotonic_ms'][1]
+        rejected=next((row[0] for row in trace_clock.events if row[1]=='probe.duration' and not row[2]),None)
+        print('AUDIO-MP3-REJECTION',dict(sound_from_trigger_wall_ms=round(first-trigger,2) if first is not None else None,
+                first_from_rejection_wall_ms=round(first-rejected,2) if first is not None and rejected is not None else None,
+                capture_origin_ms=round(origin_frames*1000/fs,2),absolute_capture_first_ms=int(news[0])*10 if len(news) else None,
+                bulletin_duration_ms=int(len(news))*10, times_released=dispatched.count(e.informativo_events[0]['_informativo_transfer']),
+                trigger=trigger,rejected=rejected, first_audible_mark_ms=first),flush=True)
         print('Missing/invalid hour latency:', int(news[0])*10 if len(news) else None, 'ms, dispatches:',len(dispatched),flush=True)
     assert len(news)>=62 and dispatched.count(e.informativo_events[0]['_informativo_transfer'])==1
     assert w.list_tracks.count()==0
