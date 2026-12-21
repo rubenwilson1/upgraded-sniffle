@@ -4,7 +4,7 @@ import builtins
 import datetime as dt
 import io
 from pcm_handoff_fit import handoff_fit, verified_disjoint_handoff
-from pcm_reference_boundary import add_fixture_marker, capture_input_pcm, verified_decoded_cut
+from pcm_reference_boundary import add_fixture_marker, capture_input_pcm, decoded_boundary, verified_decoded_cut
 import os
 from unittest.mock import patch
 from pathlib import Path
@@ -29,6 +29,10 @@ sys.excepthook = sys.__excepthook__
 for key in ('_startup_services', '_start_configured_remote_server', '_start_remote_services', '_check_updates'):
     setattr(m.RadioAutomationMainWindow, key, lambda *_, **__: None)
 from stream_encoder import encoder_manager
+if sys.platform!='win32':
+    from native_mixer import _lib
+    if _lib is not None:
+        m.NativeBusQueue.open=classmethod(lambda cls,frames,cap:cls(_lib,frames,cap))
 
 hour_format = int(arguments[arguments.index('--hour-format')+1]) if '--hour-format' in arguments else 24
 immediate = '--retardado' not in arguments
@@ -71,10 +75,10 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     for p,f,length in ((hour,317,1.0),(bulletin,1031 if renewed_news else news_freq,70. if long_renewed_news else .7)):
         if p==hour and missing:continue
         t=np.arange(round(fs*length))/fs;y=.26*np.sin(2*np.pi*f*t)
-        if renewed_news and p==hour:
-            y=add_fixture_marker(y,fs,outgoing=True)
+        if with_toks or (renewed_news and p==hour):
+            y=add_fixture_marker(y,fs,outgoing=p==hour)
         sf.write(p,np.column_stack((y,y)),fs)
-    traces=capture_input_pcm(e,(hour,bulletin),fs) if renewed_news else None
+    traces=capture_input_pcm(e,(hour,bulletin),fs) if renewed_news or with_toks else None
     m3u.write_text(bulletin.name+'\n',encoding='utf-8')
     original=dict(name='Informativo aislado',action='Reproducir Archivo de Audio...',param=str(m3u),kind='Normal',
                  schedules=[dict(time='14:00:00',days=[0])],immediate=immediate)
@@ -196,19 +200,33 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         if exclude_hour:
             print('PASS exclusión anual de la locución deja salir el informativo',flush=True)
     else:
-        if len(voice) and len(news) and news[0] <= voice[-1]:
+        if not with_toks and len(voice) and len(news) and news[0] <= voice[-1]:
             print('HANDOFF voice/news', handoff_fit(pcm, fs, (317,news_freq), voice, news, n), flush=True)
         if cold_news:
             gap_ms = int(news[0]-voice[-1]-1)*10
             print('Boletín frío: PCM entre fin de voz y primer boletín',gap_ms,'ms',flush=True)
             assert gap_ms <= 80, gap_ms
         assert len(voice)>=92 and news[0]-voice[-1]<=15,(voice,news)
-        if renewed_news:
+        if renewed_news or with_toks:
             actual_voice,actual_news=[np.concatenate(traces[str(path)]) for path in (hour,bulletin)]
             assert len(actual_voice)>=round(fs*.95) and len(actual_news)>=round(fs*.64)
             result=verified_decoded_cut(pcm,fs,actual_voice,actual_news,int(voice[-1]+1)*n,int(news[0])*n)
             assert result['gap_samples']>=0 and 'shared' not in result,result
-            print('PASS boletín renovado tras voz: frontera sobre PCM entregado',result,flush=True)
+            if with_toks:
+                # A periodic sine fit can assign the same error to several adjacent
+                # boundaries. Require a uniquely located witness from the actual
+                # decoded signals, and prove it would detect a one-sample error.
+                for delta in (-1,0,1):
+                    w_start = len(actual_voice) + delta
+                    witness = np.zeros(w_start+len(actual_news),dtype=np.float32)
+                    witness[:len(actual_voice)] += actual_voice
+                    witness[w_start:] += actual_news
+                    measured = decoded_boundary(witness,fs,actual_voice,actual_news,len(actual_voice),w_start)
+                    assert measured['gap_samples']==delta,(delta,measured)
+                assert result['gap_samples']==0,result
+                print('PASS tocks y voz antes del boletín: empalme sin una sola muestra de hueco o solape',result,flush=True)
+            else:
+                print('PASS boletín renovado tras voz: frontera sobre PCM entregado',result,flush=True)
         else:
             assert verified_disjoint_handoff(pcm, fs, (317,news_freq), voice, news, n), (voice,news)
             shared = np.flatnonzero((bands[:,0]>.06)&(bands[:,1]>.06))
