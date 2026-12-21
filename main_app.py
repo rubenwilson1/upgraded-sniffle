@@ -204,7 +204,55 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import QTimer, Qt, QDate, QTime, QObject, Signal, QEvent, QRect, QSize
 from PySide6.QtGui import QAction, QKeySequence, QShortcut, QFont, QPainter, QTextCursor, QAccessible, QAccessibleEvent
-from PySide6.QtWidgets import QStyleOptionButton, QProgressBar, QSystemTrayIcon
+from PySide6.QtWidgets import QAccessibleWidget, QStyleOptionButton, QProgressBar, QSystemTrayIcon
+
+
+class _MouseOnlyPendingAccessible(QAccessibleWidget):
+    """Mouse target only: omit it from Qt traversal and accessibility hit-tests."""
+
+    def __init__(self, button):
+        super().__init__(button, QAccessible.Role.NoRole)
+
+    def state(self):
+        state = super().state()
+        state.invisible = state.offscreen = True
+        state.focusable = state.focused = False
+        return state
+
+    def text(self, _kind):
+        return ""
+
+    def rect(self):
+        return QRect()
+
+    def actionNames(self):
+        return []
+
+    def doAction(self, _name):
+        pass
+
+
+def _pending_mouse_accessible_factory(_name, obj):
+    if isinstance(obj, QPushButton) and obj.property('srb_pending_mouse_only'):
+        return _MouseOnlyPendingAccessible(obj)
+    return None
+
+
+_pending_mouse_factory_installed = False
+
+
+def _pending_mouse_button(label, callback):
+    global _pending_mouse_factory_installed
+    if not _pending_mouse_factory_installed:
+        QAccessible.installFactory(_pending_mouse_accessible_factory)
+        _pending_mouse_factory_installed = True
+    button = QPushButton()
+    # Mark before text, parent or display can cause Qt to cache the normal interface.
+    button.setProperty('srb_pending_mouse_only', True)
+    button.setFocusPolicy(Qt.NoFocus)
+    button.setText(label)
+    button.clicked.connect(callback)
+    return button
 
 class EventClipboardVisualButtons(QWidget):
     """Mouse-only painted controls; keyboard commands remain separate QShortcuts."""
@@ -9221,13 +9269,19 @@ class RadioAutomationMainWindow(QMainWindow):
         self._refresh_mouse_cart()
         event_group = QGroupBox("Planificador de eventos")
         event_controls = QHBoxLayout(event_group)
-        for label, callback in (("Abrir planificador", self._toggle_scheduler), ("Reproducir eventos pendientes", lambda: self._run_first_pending(require_focus=False)), ("Desactivar planificador", self._toggle_scheduler_pause)):
-            button = QPushButton(label)
+        open_planner = QPushButton("Abrir planificador")
+        open_planner.clicked.connect(self._toggle_scheduler)
+        pending_events = QPushButton("Reproducir eventos pendientes")
+        pending_events.clicked.connect(lambda: self._run_first_pending(require_focus=False))
+        self._mouse_pending_enlatados = _pending_mouse_button("Lanzar enlatado pendiente",
+            lambda: self._run_first_pending(require_focus=False, only_enlatados=True))
+        self._mouse_pending_publicidad = _pending_mouse_button("Reproducir publicidad pendiente",
+            lambda: self._run_first_pending(require_focus=False, only_publicidad=True))
+        self._mouse_scheduler_pause = QPushButton("Desactivar planificador")
+        self._mouse_scheduler_pause.clicked.connect(self._toggle_scheduler_pause)
+        for button in (open_planner, pending_events, self._mouse_pending_enlatados, self._mouse_pending_publicidad, self._mouse_scheduler_pause):
             button.setFocusPolicy(Qt.NoFocus)
-            button.clicked.connect(callback)
             event_controls.addWidget(button)
-            if label == "Desactivar planificador":
-                self._mouse_scheduler_pause = button
         self._refresh_mouse_scheduler()
         main_layout.addWidget(event_group)
         self._refresh_input_mouse_buttons()
@@ -9700,6 +9754,7 @@ class RadioAutomationMainWindow(QMainWindow):
                               ("P", self._play_focused_deck),
                               ("Ctrl+Shift+P", lambda: self._run_first_pending(require_focus=False)),
                               ("Ctrl+Alt+P", lambda: self._run_first_pending(require_focus=False, only_publicidad=True)),
+                              ("Alt+P", lambda: self._run_first_pending(require_focus=False, only_enlatados=True)),
                               ("Shift+P", self._toggle_playlist_preview),
                               ("Shift+T", self._announce_current_track),
                               ("S", self._stop_focused_deck),
@@ -9715,8 +9770,8 @@ class RadioAutomationMainWindow(QMainWindow):
                               ("Ctrl+Delete", self._clear_focused_playlist),
                               ("Delete", self._delete_focused_track)):
             sc = QShortcut(QKeySequence(key), self)
-            sc.setContext(Qt.WindowShortcut if key in ("Ctrl+C", "Ctrl+X", "Ctrl+V", "Ctrl+Delete", "Q", "Shift+Q") else Qt.ApplicationShortcut)
-            if key in ("Q", "Shift+Q", "Ctrl+Alt+P"):
+            sc.setContext(Qt.WindowShortcut if key in ("Ctrl+C", "Ctrl+X", "Ctrl+V", "Ctrl+Delete", "Q", "Shift+Q", "Alt+P") else Qt.ApplicationShortcut)
+            if key in ("Q", "Shift+Q", "Ctrl+Alt+P", "Alt+P"):
                 sc.setAutoRepeat(False)
             sc.activated.connect(lambda cb=callback: self._run_if_main_active_and_not_typing(cb))
             self._shortcuts.append(sc)
@@ -16268,13 +16323,6 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_config.addAction(QAction(ui_text('Ajustes de Audio, Dispositivos y Encoders...'), self, shortcut=QKeySequence("Ctrl+O"), triggered=self._open_settings))
 
         menu_tools = menu_bar.addMenu("&Herramientas")
-        play_enlatado = QAction("Lanzar programa enlatado en cola", self)
-        play_enlatado.setShortcut(QKeySequence("Alt+P"))
-        play_enlatado.setShortcutContext(Qt.WindowShortcut)
-        play_enlatado.setAutoRepeat(False)
-        play_enlatado.triggered.connect(lambda: self._run_if_main_active_and_not_typing(
-            lambda: self._run_first_pending(require_focus=False, only_enlatados=True)))
-        menu_tools.addAction(play_enlatado)
         menu_tools.addAction(QAction("Recepciones de audio remoto...", self, triggered=self._manage_remote_receptions))
         menu_tools.addAction(QAction("Fuentes del servidor de audio remoto...", self, triggered=self._manage_remote_sources))
         menu_tools.addAction(QAction("Datos del servidor de audio remoto...", self, triggered=self._show_remote_server_identity))

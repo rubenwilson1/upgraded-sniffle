@@ -1,5 +1,7 @@
 """Isolated Alt+P Qt keyboard fixture, no production settings or outputs."""
 import os
+import base64
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -9,8 +11,11 @@ import math
 import wave
 from array import array
 from PySide6.QtCore import QTimer,Qt
+from PySide6.QtGui import QAction,QAccessible
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication,QComboBox,QDialogButtonBox,QInputDialog,QLineEdit
+
+native_uia = '--windows-uia' in sys.argv
 
 with tempfile.TemporaryDirectory(prefix='srb-enlatado-alt-p-',ignore_cleanup_errors=True) as tmp:
     sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
@@ -58,8 +63,76 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatado-alt-p-',ignore_cleanup_err
     def assert_no_dialog():
         assert app.activeModalWidget() is None
     try:
-        w.show();w.activateWindow();w.deck_principal_list.setFocus();QTest.qWait(30)
+        w.show();w.activateWindow();QApplication.setActiveWindow(w);w.deck_principal_list.setFocus();QTest.qWait(30)
         assert w.isActiveWindow()
+        enlatado, publicidad = w._mouse_pending_enlatados, w._mouse_pending_publicidad
+        event_group = enlatado.parentWidget()
+        row = [event_group.layout().itemAt(i).widget() for i in range(event_group.layout().count())]
+        assert row[1].text() == 'Reproducir eventos pendientes' and row[2:4] == [enlatado, publicidad]
+        assert all(b.isVisible() and b.isEnabled() and b.focusPolicy() == Qt.NoFocus for b in (enlatado, publicidad))
+        assert all(not a.text().startswith('Lanzar programa enlatado en cola') for a in w.findChildren(QAction))
+        parent_interface = QAccessible.queryAccessibleInterface(event_group)
+        for control in (enlatado, publicidad):
+            accessible = QAccessible.queryAccessibleInterface(control)
+            assert accessible.state().invisible and accessible.state().offscreen and not accessible.state().focusable
+            assert accessible.role()==QAccessible.Role.NoRole and not accessible.text(QAccessible.Text.Name)
+            assert accessible.rect().isEmpty() and not accessible.actionInterface().actionNames()
+            at = control.mapToGlobal(control.rect().center())
+            hit = parent_interface.childAt(at.x(), at.y())
+            assert hit is None or hit.object() is not control
+        visible = [parent_interface.child(i).text(QAccessible.Text.Name) for i in range(parent_interface.childCount())
+                   if not parent_interface.child(i).state().invisible]
+        assert 'Reproducir eventos pendientes' in visible and all(control.text() not in visible for control in (enlatado, publicidad)),visible
+        principal, jingles, aux = w.deck_principal_list, w.deck_sintonias_list, w.deck_auxiliar_list
+        for key, modifier, sequence in ((Qt.Key_Tab, Qt.NoModifier, (jingles, aux, principal)),
+                                        (Qt.Key_Backtab, Qt.ShiftModifier, (aux, jingles, principal))):
+            for next_deck in sequence:
+                QTest.keyClick(app.focusWidget(), key, modifier)
+                assert app.focusWidget() is next_deck
+        if native_uia:
+            assert sys.platform == 'win32' and app.platformName() == 'windows'
+            hwnd = int(w.winId())
+            code = f"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
+$window = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]{hwnd})
+if ($null -eq $window) {{ throw 'No Qt window via native UI Automation' }}
+$siblings = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+$names = @($siblings | ForEach-Object {{ $_.Current.Name }})
+if ('Reproducir eventos pendientes' -notin $names) {{ throw 'Native UIA could not find positive control' }}
+if ('Lanzar enlatado pendiente' -in $names -or 'Reproducir publicidad pendiente' -in $names) {{ throw 'Mouse-only action leaked into native UIA' }}
+Write-Output 'PENDING-UIA-PASS: native Windows tree omits both mouse-only controls'
+"""
+            encoded = base64.b64encode(code.encode('utf-16le')).decode('ascii')
+            uia = subprocess.Popen(['powershell.exe','-NoProfile','-NonInteractive','-EncodedCommand',encoded],
+                                   stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+            until = time.monotonic()+17
+            while uia.poll() is None and time.monotonic() < until:
+                app.processEvents();time.sleep(.01)
+            if uia.poll() is None:
+                uia.kill()
+            out, err = uia.communicate(timeout=4)
+            assert uia.returncode == 0 and b'PENDING-UIA-PASS' in out,(out,err)
+            print(out.decode('ascii',errors='replace').strip(),flush=True)
+        screenshot = os.environ.get('SRB_PENDING_CONTROLS_SCREENSHOT')
+        if screenshot:
+            assert w.grab().save(screenshot)
+        gestures=[]
+        original_pending=w._run_first_pending
+        try:
+            w._run_first_pending=lambda **options: gestures.append(options)
+            QTest.mouseClick(enlatado,Qt.LeftButton)
+            QTest.mouseClick(publicidad,Qt.LeftButton)
+            shortcut(principal)
+            QTest.keyClick(principal,Qt.Key_P,Qt.ControlModifier | Qt.AltModifier)
+            QTest.keyClick(principal,Qt.Key_P,Qt.ControlModifier | Qt.ShiftModifier)
+            app.processEvents()
+        finally:
+            w._run_first_pending=original_pending
+        assert gestures == [dict(require_focus=False,only_enlatados=True), dict(require_focus=False,only_publicidad=True),
+                            dict(require_focus=False,only_enlatados=True), dict(require_focus=False,only_publicidad=True),
+                            dict(require_focus=False)],gestures
+        print('PENDING-MOUSE-PASS beside pending events, outside Tab and accessible roles; Alt+P, Ctrl+Alt+P and Ctrl+Shift+P preserved',flush=True)
         shortcut(w.deck_principal_list);assert_no_dialog()
         assert len(sent)==1 and sent[0]['name']=='Primero' and sent[0]['_manual_dispatch'],sent
         assert list(w._pending_scheduled_events)==[unrelated,newer] and not w._dtmf_events

@@ -7,7 +7,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted Windows runner only' }
 # Keep the timezone/PCM proof independent of installation and rollback.
-$official = $env:GITHUB_REF_NAME -eq 'validar-oficial-1.71-tab'
+$official = $env:GITHUB_REF_NAME -eq 'validar-oficial-1.71-controles'
 $transportFile = (Resolve-Path -LiteralPath $Candidate).Path
 if ($official) {
     $Candidate = & (Join-Path $PSScriptRoot 'official-1.71-prepare.ps1')
@@ -72,7 +72,7 @@ function Install-Srb($path, $version, $commit = $null) {
         if ($official -and (Get-Content -LiteralPath (Join-Path $bin 'version.txt') -Raw).Trim() -ne $version) {
             throw 'Installed updater version.txt differs from the real build'
         }
-        if ($official -and $version -eq '1.71.0' -and ($info.product_source -ne 'a46269935611445930f049dc8a8b4811cd809a19' -or $info.product_adjustment -ne 'export-tab-focus')) {
+        if ($official -and $version -eq '1.71.0' -and ($info.product_source -ne 'a46269935611445930f049dc8a8b4811cd809a19' -or $info.product_adjustment -ne 'export-tab-focus+pending-mouse-controls')) {
             throw 'Official installer does not report the audited 600-dev product source'
         }
         Write-Host "PASS INSTALL $($info.version) from $($info.commit)"
