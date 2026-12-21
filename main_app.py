@@ -410,6 +410,32 @@ class PhysicalOutputMuteKeys(QObject):
         return True
 
 
+class PhysicalOutputVolumeKeys(QObject):
+    """Only the active main window consumes dedicated output gain keys."""
+
+    bindings = {
+        (Qt.Key.Key_Plus, Qt.KeyboardModifier.NoModifier): ("principal", 1),
+        (Qt.Key.Key_Minus, Qt.KeyboardModifier.NoModifier): ("principal", -1),
+        (Qt.Key.Key_Plus, Qt.KeyboardModifier.ControlModifier): ("monitor", 1),
+        (Qt.Key.Key_Minus, Qt.KeyboardModifier.ControlModifier): ("monitor", -1),
+    }
+
+    def eventFilter(self, _obj, event):
+        if event.type() not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
+            return False
+        modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        adjustment = self.bindings.get((event.key(), modifiers))
+        window = self.parent()
+        if (adjustment is None or QApplication.activeWindow() is not window
+                or QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None
+                or window._is_typing_in_input()):
+            return False
+        event.accept()
+        if event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat():
+            window._adjust_keyboard_output_volume(*adjustment)
+        return True
+
+
 class AccessibleForms(QObject):
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Type.Show and isinstance(obj, (QDialog, QMainWindow)):
@@ -6416,12 +6442,19 @@ class AudioSettingsDialog(QDialog):
             combo.setAccessibleName("Dispositivo de audio de " + label)
             form.addRow(chk)
             form.addRow("Dispositivo:", combo)
-            slider = QSlider(Qt.Horizontal)
-            slider.setRange(0, 100)
-            slider.setValue(audio_config.output_volumes[name])
-            slider.setAccessibleName("Volumen de " + label + " en porcentaje")
-            self.output_volume_sliders[name] = slider
-            form.addRow("Volumen (%):", slider)
+            if name in ("principal", "monitor"):
+                keys = "más y menos" if name == "principal" else "Control con más o menos"
+                help_volume = QLabel(f"Volumen de {label}: {audio_config.output_volumes[name]} %. "
+                                     f"Se ajusta desde la ventana principal con {keys}.")
+                help_volume.setWordWrap(True)
+                form.addRow(help_volume)
+            else:
+                slider = QSlider(Qt.Horizontal)
+                slider.setRange(0, 100)
+                slider.setValue(audio_config.output_volumes[name])
+                slider.setAccessibleName("Volumen de " + label + " en porcentaje")
+                self.output_volume_sliders[name] = slider
+                form.addRow("Volumen (%):", slider)
             if name in audio_config.mute_on_mic:
                 mute = QCheckBox("Silenciar al abrir el micrófono")
                 mute.setAccessibleName(label + ": Silenciar al abrir el micrófono")
@@ -9305,6 +9338,8 @@ class RadioAutomationMainWindow(QMainWindow):
         self._setup_global_actions()
         self._physical_output_mute_keys = PhysicalOutputMuteKeys(self)
         QApplication.instance().installEventFilter(self._physical_output_mute_keys)
+        self._physical_output_volume_keys = PhysicalOutputVolumeKeys(self)
+        QApplication.instance().installEventFilter(self._physical_output_volume_keys)
         self._refresh_playlist_schedule()
 
         self._restore_playlist_session()
@@ -9609,6 +9644,20 @@ class RadioAutomationMainWindow(QMainWindow):
             self.list_tracks.get_item_path(self.list_tracks.item(i))
             for i in range(self.list_tracks.count())
         ]
+
+    def _adjust_keyboard_output_volume(self, route, delta):
+        """Use the same hot destination gain as the existing Audio sliders."""
+        labels = {"monitor": "Monitor 1", "principal": "Master 1"}
+        label = labels.get(route)
+        if label is None or type(delta) is not int or delta == 0:
+            return None
+        levels = audio_config.output_volumes
+        current = int(levels[route])
+        value = max(0, min(100, current + delta))
+        if value != current:
+            levels[route] = value
+        accessibility.speak_player(f"{label}, {value} por ciento", interrupt=True)
+        return value
 
     def _is_typing_in_input(self) -> bool:
         fw = QApplication.focusWidget()
