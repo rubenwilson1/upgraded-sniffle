@@ -1,5 +1,6 @@
 """Verifies the actual programme mix and the accessible settings on an isolated profile."""
 from datetime import datetime
+import logging
 import os
 from pathlib import Path
 import sys
@@ -202,4 +203,8 @@ with tempfile.TemporaryDirectory(prefix='srb-presenter-media-') as tmp:
         print('PRESENTER-MEDIA-PASS audio, dos casillas accesibles independientes, OK, Cancelar y perfil recargado', flush=True)
     finally:
         encoder_manager.encoders = []
-        e.shutdown()
+        try:
+            e.shutdown()
+        finally:
+            # A Windows FileHandler must close before deleting the temporary profile.
+            logging.shutdown()
