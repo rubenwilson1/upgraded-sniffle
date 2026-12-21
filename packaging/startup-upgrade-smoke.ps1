@@ -93,8 +93,8 @@ $state = @{
         } }); content_defaults = @{ sections = @{ songs = @{ own_folders = @($backupPath) } } } }); pisadores = @() };
     playlist = @('[SILENCIO: 7]');
     folder_fades = @(
-        @{ folder = "$root/fixtures/jingles"; type = 'Indicativo'; recursive = $false; enabled = $true; in = 0.11; out = 0.22; overlap = 0.26; curve = 'linear' },
-        @{ folder = "$root/fixtures/cunas"; type = 'Publicidad'; recursive = $false; enabled = $true; in = 0.19; out = 0.33; overlap = 0; curve = 'linear' }
+        @{ folder = "$root/fixtures/jingles"; type = 'Indicativo'; recursive = $false; enabled = $true; 'in' = 0.11; 'out' = 0.22; overlap = 0.26; curve = 'linear' },
+        @{ folder = "$root/fixtures/cunas"; type = 'Publicidad'; recursive = $false; enabled = $true; 'in' = 0.19; 'out' = 0.33; overlap = 0; curve = 'linear' }
     );
     remote_audio = @{ receivers = @(@{ name = 'Receptor MP3 de prueba'; bitrate = 2001282 }, @{ name = 'Receptor PCM anterior de prueba'; bitrate = 1536000 }) };
     system = @{ playlist_autoplay = $false; development_updates = $false; seek_seconds = 17; promos = @{ enabled = $false; items = @(); schedules = @(); exclusions = $scopedExclusions } };

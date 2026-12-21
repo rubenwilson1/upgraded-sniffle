@@ -149,6 +149,7 @@ class GreetingOrder(unittest.TestCase):
         self.intro.is_playing = True
         self.intro.stop = lambda: self.presented.append('stop')
         self.engine.player_principal = NS(_play_token=123, play_track=lambda *a, **kw: self.presented.append('ad'))
+        self.engine.folder_rule = lambda path: None
         self.engine.playback_fade_options = lambda path: {}
         self.app._mark_hidden_event = lambda: None
         for tracked, expected in (((1, True), ['stop', 'ad']), ((1, False), ['ad']), ((99, True), ['ad'])):
