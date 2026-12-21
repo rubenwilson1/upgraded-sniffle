@@ -11462,7 +11462,11 @@ class RadioAutomationMainWindow(QMainWindow):
         if not voice.schedule_tail_anchor(token, overlap, tail_arrival):
             return None
         def release_song():
-            anchor.wait(.30)
+            # transition_ready is sent when PCM is buffered, not when it is
+            # heard. A fixed 300 ms wait can expire before the outgoing deck
+            # submits its anchor, even with the incoming file already open.
+            deadline = played_at + duration - overlap + 2 * period
+            anchor.wait(max(0., deadline - time.monotonic()))
             if times:
                 return times[0]
             return played_at + duration + period  # A missed anchor never cuts the voice.
