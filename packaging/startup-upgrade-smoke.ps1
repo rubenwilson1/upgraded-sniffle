@@ -31,7 +31,8 @@ $baselines = @(
     @{ Version = '1.70.588-dev'; Sha256 = '3d1cc424290da24e18750139c74cb4a9d9f5ece4ae4275498bf29c30ea5e3910' },
     @{ Version = '1.70.589-dev'; Sha256 = 'f3253054bc3af6a5236389540723cde7aa86957609615753ab55859994499442' },
     @{ Version = '1.70.593-dev'; Sha256 = 'ef13dab3b4136405e9444672f20a3e70ae9d82def7c605d796eb4c7d69b43037' },
-    @{ Version = '1.70.597-dev'; Sha256 = '6208ce074734a8be77579a1c7d4e54d453381d01a859aeb0415e0aa9d9f16e74' }
+    @{ Version = '1.70.597-dev'; Sha256 = '6208ce074734a8be77579a1c7d4e54d453381d01a859aeb0415e0aa9d9f16e74' },
+    @{ Version = '1.70.600-dev'; Sha256 = '9cb383dfb48e4b4cf0c175a65f163732c2ad1248e24d39f4e4e43efeb275e6aa' }
 )
 $nextFile = (Resolve-Path -LiteralPath $Candidate).Path
 & (Join-Path $PSScriptRoot 'diagnostics/startup-packaged-ab.ps1') -Candidate $nextFile -CandidateVersion $CandidateVersion
@@ -194,7 +195,7 @@ try {
             }
         }
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $baseFile).Hash -ine $entry.Sha256) { throw "Wrong installer bytes: $baselineVersion" }
-        if ($baselineVersion -in @('1.70.572-dev','1.70.583-dev','1.70.585-dev','1.70.588-dev','1.70.589-dev','1.70.593-dev','1.70.597-dev')) {
+        if ($baselineVersion -in @('1.70.572-dev','1.70.583-dev','1.70.585-dev','1.70.588-dev','1.70.589-dev','1.70.593-dev','1.70.597-dev','1.70.600-dev')) {
             $encoderProfile = Join-Path $data 'encoders_config.json'
             $serverProfile = Join-Path $data 'server_config.json'
             [System.IO.File]::WriteAllText($encoderProfile, '[{"id":"synthetic-encoder-1","name":"Disposable encoder","server_type":"Icecast Externo","host":"127.0.0.1","port":61999,"mount":"/proof","sc_listen_port":true,"auto_connect":false,"processed":false,"procesor":true,"agc":true}]')
@@ -204,7 +205,7 @@ try {
         }
         Install-Srb $baseFile $baselineVersion
         Start-VerifySrb "$baselineVersion with disposable existing presenter profile"
-        if ($baselineVersion -in @('1.70.572-dev','1.70.583-dev','1.70.585-dev','1.70.588-dev','1.70.589-dev','1.70.593-dev','1.70.597-dev')) { Verify-AudioProfiles "before $baselineVersion upgrade" }
+        if ($baselineVersion -in @('1.70.572-dev','1.70.583-dev','1.70.585-dev','1.70.588-dev','1.70.589-dev','1.70.593-dev','1.70.597-dev','1.70.600-dev')) { Verify-AudioProfiles "before $baselineVersion upgrade" }
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw "$baselineVersion changed synthetic profile before upgrade" }
         Install-Srb $nextFile $CandidateVersion
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate installer changed synthetic profile' }
@@ -231,7 +232,7 @@ try {
         Start-VerifySrb "$baselineVersion after rollback"
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Rollback changed synthetic profile' }
         Verify-AudioProfiles "after rollback to $baselineVersion"
-        if ($baselineVersion -in @('1.70.572-dev','1.70.583-dev','1.70.585-dev','1.70.588-dev','1.70.589-dev','1.70.593-dev','1.70.597-dev')) {
+        if ($baselineVersion -in @('1.70.572-dev','1.70.583-dev','1.70.585-dev','1.70.588-dev','1.70.589-dev','1.70.593-dev','1.70.597-dev','1.70.600-dev')) {
             Write-Host "PASS ENCODER PROFILE: $baselineVersion upgrade and rollback kept both encoder and server configuration files byte-for-byte; autoconnect stayed disabled."
         }
         Write-Host "PASS UPGRADE/ROLLBACK $baselineVersion -> $CandidateVersion -> $baselineVersion`: synthetic profile preserved byte-for-byte."
