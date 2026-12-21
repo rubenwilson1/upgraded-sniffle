@@ -37,13 +37,3 @@ class EventRecording(unittest.TestCase):
                 if script == 'recording-schedule.py':
                     self.assertIn('intervalo continuo de 42 horas de reloj', result.stdout)
                 print(result.stdout.strip(), flush=True)
-
-    def test_exact_read_only_tray_log_command_in_windows_powershell(self):
-        root=Path(__file__).resolve().parents[1]
-        scripts=root/'packaging'/'diagnostics'
-        result=subprocess.run(['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File',
-            str(scripts/'check-tray-audio-log-windows.ps1'),str(scripts/'copy-tray-audio-log.txt')],
-            cwd=root,capture_output=True,text=True,errors='replace',timeout=30)
-        self.assertEqual(result.returncode,0,result.stdout+'\n'+result.stderr)
-        self.assertIn('SRB-TRAY-LOG PASS PowerShell 5.1',result.stdout)
-        print(result.stdout.strip(),flush=True)

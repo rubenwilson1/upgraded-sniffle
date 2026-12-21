@@ -494,5 +494,21 @@ class ProgrammeTests(unittest.TestCase):
         self.assertTrue(cfg.line2_active)
         self.assertEqual(inputs["line_2"].rms, .1)
 
+class TrayLogExportFixture(unittest.TestCase):
+    def test_exact_copy_in_disposable_windows_powershell(self):
+        import os
+        import subprocess
+        import sys
+        if sys.platform != 'win32' or os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted':
+            self.skipTest('Disposable Windows CI only')
+        root=Path(__file__).resolve().parents[1]
+        scripts=root/'packaging'/'diagnostics'
+        result=subprocess.run(['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File',
+            str(scripts/'check-tray-audio-log-windows.ps1'),str(scripts/'copy-tray-audio-log.txt')],
+            cwd=root,capture_output=True,text=True,errors='replace',timeout=30)
+        self.assertEqual(result.returncode,0,result.stdout+'\n'+result.stderr)
+        self.assertIn('SRB-TRAY-LOG PASS PowerShell 5.1',result.stdout)
+        print(result.stdout.strip(),flush=True)
+
 if __name__ == "__main__":
     unittest.main()
