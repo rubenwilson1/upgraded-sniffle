@@ -2777,8 +2777,10 @@ class BroadcastMasterBus:
         toks_engine = getattr(self,'_native_toks_engine',None)
         if toks_engine is not None:
             overlay_clock = self._native_toks_overlay
+            source_fx = getattr(toks_engine, 'dsp', None)
+            real_source_hook = callable(getattr(source_fx, 'process_master', None))
             overlay_clock.sync(toks_engine.toks_settings, bool(audio_config.emision_use_dsp and
-                               getattr(getattr(toks_engine,'dsp',None),'enabled',False)))
+                               getattr(source_fx, 'enabled', False) and real_source_hook))
             if overlay_clock.fade_is_for_owned_overlay(self.toks_fade_deadline):
                 # A pending ordinary fade must not outlive a switch to overlay.
                 self.toks_fade_deadline = 0.0

@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QApplication
 
 case=sys.argv[1]
 legacy="--legacy" in sys.argv[2:]
-assert case in ('overlay','effect','excluded','volume-edit','normal','rebuild','hourly-voice','source-dsp','normal-to-overlay','agc','procesor','programme-slider','programme-outputs')
+assert case in ('overlay','effect','excluded','volume-edit','normal','rebuild','hourly-voice','source-dsp','source-legacy-flag','normal-to-overlay','agc','procesor','programme-slider','programme-outputs')
 with tempfile.TemporaryDirectory(prefix='srb-native-toks-app-',ignore_cleanup_errors=True) as tmp:
     os.environ.update(LOCALAPPDATA=tmp,APPDATA=tmp,SRB_MAIN_DATA_DIR=tmp,SRB_LAB_NATIVE_HOURLY_OVERLAY='1')
     sys.argv[:]=[sys.argv[0],'--profile','NativeToksAppLab']
@@ -51,9 +51,13 @@ with tempfile.TemporaryDirectory(prefix='srb-native-toks-app-',ignore_cleanup_er
         effect_input.append(float(np.max(np.abs(pcm))))
         return pcm*np.float32(.8)
     if case=='effect':bus.vst_chain.process=effect
-    if case=='source-dsp':
+    if case in {'source-dsp','source-legacy-flag'}:
         m.audio_config.emision_use_dsp=True
         e.dsp.enabled=True
+        if case=='source-dsp':
+            e.dsp.process_master=lambda pcm,**_:pcm*np.float32(.7)
+        else:
+            assert not hasattr(e.dsp,'process_master')
     fs=bus.sample_rate; frames=bus.block_size
     e.system_settings['publicidad_enabled']=False;e.informativo_events=[];e.scheduled_events=[]
     e.time_announcement_enabled=case=='hourly-voice';e.automatic_time_minutes=[0]
@@ -128,7 +132,7 @@ with tempfile.TemporaryDirectory(prefix='srb-native-toks-app-',ignore_cleanup_er
     try:
         pump(target-890_000)
         assert bus._npumped_driver is not None and bus._npumped_driver.pump_running(), (bus._npump, bus._npump_broken)
-        if not legacy and case in {'overlay','effect','excluded','volume-edit','rebuild','hourly-voice','agc','procesor','programme-slider','programme-outputs'}:
+        if not legacy and case in {'overlay','effect','excluded','volume-edit','rebuild','hourly-voice','agc','procesor','programme-slider','programme-outputs','source-legacy-flag'}:
             assert owner.state(target)[0]==1,(case,owner.state(target))
         if case=='excluded':
             e.toks_settings=dict(e.toks_settings,exclusions=[rule,disabled])
@@ -180,6 +184,7 @@ with tempfile.TemporaryDirectory(prefix='srb-native-toks-app-',ignore_cleanup_er
                 if case=='agc':assert bus._agc_engines['encoder:fixture']['enabled']
             elif case=='source-dsp':
                 assert token_finished==0 and len(gui_calls)==1 and delta>500, (gui_calls,delta)
+                assert abs(float(np.max(pips[heard]))-.14)<.015
             else:
                 assert not gui_calls and token_finished==3
                 if case not in {'agc','procesor','programme-slider','programme-outputs'}: assert abs(levels[0]-levels[1])<.012
@@ -193,6 +198,7 @@ with tempfile.TemporaryDirectory(prefix='srb-native-toks-app-',ignore_cleanup_er
                 assert -10<=delta<=120,(case,delta)  # 10 ms spectral bins and queue delivery, not device clock
                 if case=='effect':
                     assert len(effect_input)>50 and abs(levels[1]-.26*.8)<.012
+                if case=='source-legacy-flag':assert abs(float(np.max(pips[heard]))-.20)<.015
                 if case=='volume-edit':assert np.max(pips[heard])>.36
                 if case=='hourly-voice':
                     first_voice=int(np.flatnonzero(voice>.06)[0]); assert first_voice>=runs[-1,1]-1,(first_voice,runs)

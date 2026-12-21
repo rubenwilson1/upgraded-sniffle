@@ -13,7 +13,7 @@ class IntegratedProgrammePips(unittest.TestCase):
         root=Path(__file__).resolve().parents[1]
         fixture=root/'packaging'/'diagnostics'/'toks-integrated-clock-pcm.py'
         cases=[(x,) for x in ('overlay','effect','excluded','volume-edit','normal','rebuild',
-                              'hourly-voice','source-dsp','normal-to-overlay','agc','procesor','programme-slider','programme-outputs')]
+                              'hourly-voice','source-dsp','source-legacy-flag','normal-to-overlay','agc','procesor','programme-slider','programme-outputs')]
         cases.extend((x,'--legacy') for x in ('agc','procesor'))
         for args in cases:
             with self.subTest(args=args):
