@@ -1318,6 +1318,24 @@ SRB_EXPORT std::size_t srb_portaudio_output_render(void* p, float* dst, std::siz
     return q.render(dst, frames);
 }
 
+SRB_EXPORT void srb_lab_capture_playback_clock(void* p, std::size_t frames, double rate,
+        std::size_t ticks, std::size_t* copied, float* peaks, double* times) {
+    if (!p || !frames || frames>8192 || !std::isfinite(rate) || rate<8000 || ticks>5000 || !copied || !peaks || !times) return;
+    std::vector<float> samples(2*frames);
+    using clock=std::chrono::steady_clock;
+    auto deadline=clock::now();
+    const auto tick=std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(frames/rate));
+    for (std::size_t i=0; i<ticks; ++i) {
+        deadline+=tick;
+        std::this_thread::sleep_until(deadline);
+        times[i]=std::chrono::duration<double>(clock::now().time_since_epoch()).count();
+        copied[i]=srb_portaudio_output_render(p,samples.data(),frames);
+        float peak=0.f;
+        for (const auto x:samples) peak=std::max(peak,std::abs(x));
+        peaks[i]=peak;
+    }
+}
+
 SRB_EXPORT std::size_t srb_portaudio_output_take_diag(void* p, SrbAudioDiagEvent* out,
     std::size_t max, std::size_t* lost) {
     return static_cast<PlaybackQueue*>(p)->diag.take(out, max, lost);
