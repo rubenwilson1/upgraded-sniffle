@@ -84,10 +84,13 @@ class TrayConsumerPriority(unittest.TestCase):
     def test_native_playback_distinguishes_transport_gap_from_shared_hook_stall(self):
         root=Path(__file__).resolve().parents[1]
         script=root/'packaging'/'diagnostics'/'tray-native-playback-pause.py'
-        for case in ('remote-gap','native-freeze','python-hook-freeze'):
+        for case in ('remote-gap','native-freeze','python-hook-freeze',
+                     'python-procesor-freeze','native-procesor-freeze'):
             with self.subTest(case=case):
                 proc=subprocess.run([sys.executable,'-u',str(script),case,'--mmcss'],cwd=root,
                     capture_output=True,text=True,errors='replace',timeout=36)
                 self.assertEqual(proc.returncode,0,proc.stdout+'\n'+proc.stderr)
                 self.assertEqual(proc.stdout.count('SRB-TRAY-PAUSE'),3)
+                if case=='native-procesor-freeze':
+                    self.assertIn('pcm_bitwise_equal_frames=32768',proc.stdout)
                 print(proc.stdout.strip(),flush=True)

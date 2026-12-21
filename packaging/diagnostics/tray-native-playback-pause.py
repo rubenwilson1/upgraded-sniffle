@@ -13,10 +13,11 @@ import time
 import numpy as np
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
-from native_cycle import KIND_PHYSICAL, NativeCycleDriver
+from native_cycle import KIND_PHYSICAL, NativeCycleDriver, _HOOK
 from native_engine import NativeEngine
 from native_mixer import NativeAudioQueue, NativeBusQueue, NativePipe, NativePlaybackQueue, _lib
 from remote_audio import RemoteAudioRouter
+from processor_preview_engine import BlockProcessor
 
 RATE=44100
 BLOCK=1024
@@ -44,6 +45,40 @@ def tone(duration,value=.15):
 def longest_missing(sizes,frames):
     gaps=np.flatnonzero(np.diff(np.r_[False,sizes<frames,False]))
     return int(max(gaps[1::2]-gaps[::2],default=0))
+
+
+def attach_processor(drv, pure_native, callback_times):
+    # Independent, synthetic settings. Compare the same DSP at the same point,
+    # changing only how the pump enters it and where scratch space is owned.
+    settings=dict(shape='Dance', bands=[3,2,1.5,2], gain=3.5)
+    proc=BlockProcessor(_lib,RATE,settings)
+    if not pure_native:
+        def python_effect(pcm):
+            callback_times.append(time.monotonic())
+            return proc.process(pcm)
+        drv.set_hook('principal',python_effect)
+        return proc.close
+    create=_lib.srb_mb_lab_hook_create;create.argtypes=[c.c_void_p,c.c_size_t];create.restype=c.c_void_p
+    destroy=_lib.srb_mb_lab_hook_destroy;destroy.argtypes=[c.c_void_p];destroy.restype=None
+    hook=c.cast(_lib.srb_mb_lab_hook_run,_HOOK)
+    a=BlockProcessor(_lib,RATE,settings);b=BlockProcessor(_lib,RATE,settings)
+    ref=create(a.handle,BLOCK);instance=create(proc.handle,BLOCK)
+    assert ref and instance
+    try:
+        rng=np.random.default_rng(597)
+        for _ in range(32):
+            source=rng.uniform(-.8,.8,(BLOCK,2)).astype(np.float32)
+            got=source.copy()
+            hook(ref,got.ctypes.data_as(c.POINTER(c.c_float)),BLOCK)
+            np.testing.assert_array_equal(got,b.process(source))
+    finally:
+        destroy(ref);a.close();b.close()
+    drv._l.srb_cyc_set_hook(drv._h,drv._dests['principal'],hook,instance)
+    print('SRB-TRAY-PROCESSOR pcm_bitwise_equal_frames=32768',flush=True)
+    def close():
+        destroy(instance)
+        proc.close()
+    return close
 
 
 def test(scenario, priorities):
@@ -74,6 +109,9 @@ def test(scenario, priorities):
         drv.add_source(src,NativeEngine._flags(src,(),(),None))
         source.append(tone(5.5));drv.attach_queue(src,source)
     visited=[]
+    cleanup_effect=lambda:None
+    if scenario in ('python-procesor-freeze','native-procesor-freeze'):
+        cleanup_effect=attach_processor(drv,scenario=='native-procesor-freeze',visited)
     if scenario=='python-hook-freeze':
         def python_effect(pcm):
             visited.append(time.monotonic())
@@ -108,16 +146,17 @@ def test(scenario, priorities):
             print('SRB-TRAY-PAUSE',row,flush=True)
             assert row['peak_before']>.1 and row['peak_after']>.1,row
             if scenario=='remote-gap':assert quiet_but_full>RATE/frames and worst<350,row
-            if scenario=='native-freeze':assert worst<350 and quiet_but_full<15,row
-            if scenario=='python-hook-freeze':assert full>RATE*1.4/frames and worst>=1600,row
-        if scenario=='python-hook-freeze':assert max(np.diff(visited))>1.6
+            if scenario in ('native-freeze','native-procesor-freeze'):assert worst<350 and quiet_but_full<15,row
+            if scenario in ('python-hook-freeze','python-procesor-freeze'):assert full>RATE*1.4/frames and worst>=1600,row
+        if scenario in ('python-hook-freeze','python-procesor-freeze'):assert max(np.diff(visited))>1.6
     finally:
         drv.close()
+        cleanup_effect()
         for bus,_,pipe,*_ in outputs.values():pipe.close();bus.close()
 
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('case',choices=('remote-gap','native-freeze','python-hook-freeze'))
+    p.add_argument('case',choices=('remote-gap','native-freeze','python-hook-freeze','python-procesor-freeze','native-procesor-freeze'))
     p.add_argument('--mmcss',action='store_true')
     a=p.parse_args();test(a.case,a.mmcss)

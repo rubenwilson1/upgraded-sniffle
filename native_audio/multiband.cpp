@@ -9,6 +9,8 @@
 #include <cmath>
 #include <cstddef>
 #include <new>
+#include <limits>
+#include <vector>
 
 namespace {
 
@@ -62,6 +64,13 @@ struct Motor {
 double coef_suavizado(double ms, int rate) {
     return 1.0 - std::exp(-1.0 / (ms * 0.001 * rate));
 }
+
+// Test adapter: same Motor and destination location, but no interpreter in the
+// per-block callback. Scratch is allocated outside the audio thread.
+struct LabMbHook {
+    void* motor;
+    std::vector<float> scratch;
+};
 
 }  // namespace
 
@@ -231,6 +240,26 @@ SRB_MB_EXPORT void srb_mb_process(void* ptr, const float* entrada, float* salida
         }
     }
     motor->eq_transition = false;
+}
+
+SRB_MB_EXPORT void* srb_mb_lab_hook_create(void* motor, std::size_t frames) {
+    if (!motor || frames == 0 || frames > std::size_t(std::numeric_limits<int>::max() / 2)) return nullptr;
+    try { return new LabMbHook{motor, std::vector<float>(frames * 2)}; }
+    catch (...) { return nullptr; }
+}
+
+SRB_MB_EXPORT void srb_mb_lab_hook_destroy(void* handle) {
+    delete static_cast<LabMbHook*>(handle);
+}
+
+SRB_MB_EXPORT void srb_mb_lab_hook_run(void* handle, float* stereo, std::size_t frames) {
+    auto* h = static_cast<LabMbHook*>(handle);
+    if (!h || !stereo || !frames || frames > h->scratch.size() / 2) return;
+    srb_mb_process(h->motor, stereo, h->scratch.data(), static_cast<int>(frames));
+    const auto first = h->scratch.begin();
+    const auto last = first + frames * 2;
+    if (std::all_of(first, last, [](float x) { return std::isfinite(x); }))
+        std::copy(first, last, stereo);
 }
 
 }  // extern "C"
