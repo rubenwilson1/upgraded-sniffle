@@ -26,7 +26,7 @@ class WindowCommandsTests(unittest.TestCase):
         tree = ast.parse(source.read_text(encoding="utf-8"))
         cls = next(node for node in tree.body if isinstance(node, ast.ClassDef)
                    and node.name == "RadioAutomationMainWindow")
-        names = {"_setup_window_actions", "_show_at_startup", "_startup_to_tray", "_ensure_windows_start_minimized", "_show_from_hide",
+        names = {"_setup_window_shortcuts", "_show_at_startup", "_startup_to_tray", "_ensure_windows_start_minimized", "_show_from_hide",
                  "_reassert_startup_minimized",
                  "_setup_show_server", "_serve_show_requests", "_exit_application", "_focus_principal_list",
                  "_minimize_main_window", "_system_tray_available", "_show_minimized_tray_icon",
@@ -70,9 +70,9 @@ class WindowCommandsTests(unittest.TestCase):
         self.lock = QtCore.QLockFile(str(Path(self.profile) / 'instance.lock'))
         self.assertTrue(self.lock.tryLock(0))
         self.addCleanup(self.lock.unlock)
-        menu = self.window.menuBar().addMenu("Lista")
-        self.window._setup_window_actions(menu)
-        self.minimize_action, self.exit_action = menu.actions()
+        self.lista = self.window.menuBar().addMenu("Lista")
+        self.native_flags = self.window.windowFlags()
+        self.window._setup_window_shortcuts()
         self.timer = QtCore.QTimer(self.window)
         self.timer.timeout.connect(lambda: self.frames.append(1))
         self.timer.start(5)
@@ -86,6 +86,15 @@ class WindowCommandsTests(unittest.TestCase):
         self.app.setActiveWindow(widget)
         self.app.processEvents()
         self.assertIs(self.app.activeWindow(), widget)
+
+    def test_window_shortcuts_without_duplicate_menu_controls_preserve_native_flags(self):
+        self.assertEqual(self.lista.actions(), [])
+        self.assertEqual(self.window.windowFlags(), self.native_flags)
+        self.assertFalse(self.native_flags & QtCore.Qt.WindowType.FramelessWindowHint)
+        self.assertEqual([obj.key().toString() for obj in self.window._window_shortcuts], ['Alt+F4', 'Ctrl+Alt+F4'])
+        self.assertTrue(all(obj.context() == QtCore.Qt.WindowShortcut and not obj.autoRepeat()
+                            for obj in self.window._window_shortcuts))
+        print('WINDOW-KEYS-PASS no duplicate entries; native window flags and shortcuts unchanged', flush=True)
 
     def test_minimize_restore_and_deliberate_close_are_distinct(self):
         QtTest.QTest.keyClick(self.window, QtCore.Qt.Key_F4, QtCore.Qt.AltModifier)

@@ -16309,7 +16309,7 @@ class RadioAutomationMainWindow(QMainWindow):
         files_menu.addAction(QAction('Exportar lista…', self, shortcut=QKeySequence('Ctrl+Shift+E'),
                                      shortcutContext=Qt.WindowShortcut, triggered=self._playlist_export))
         menu_lista.addSeparator()
-        self._setup_window_actions(menu_lista)
+        self._setup_window_shortcuts()
 
         menu_lista.addAction(QAction("1. Añadir Archivos de Audio al Reproductor Seleccionado...", self, shortcut=QKeySequence("O"), shortcutContext=Qt.WindowShortcut, triggered=lambda: self._run_if_main_active_and_not_typing(self._menu_add_files)))
         menu_lista.addAction(QAction("Abrir URL de audio...\tU", self, triggered=lambda: self._run_if_main_active_and_not_typing(self._menu_add_audio_url)))
@@ -18030,16 +18030,15 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         QTimer.singleShot(0, self._focus_principal_list)
         QTimer.singleShot(250, self._focus_principal_list)
 
-    def _setup_window_actions(self, menu):
-        for label, shortcut, callback in (
-            ("Minimizar a la bandeja del sistema", "Alt+F4", self._minimize_main_window),
-            ("Cerrar el programa", "Ctrl+Alt+F4", self._exit_application),
-        ):
-            action = QAction(label, self, triggered=callback)
-            action.setShortcut(QKeySequence(shortcut))
-            action.setShortcutContext(Qt.WindowShortcut)
-            action.setAutoRepeat(False)
-            menu.addAction(action)
+    def _setup_window_shortcuts(self):
+        # The native Windows title bar already shows its own controls.
+        self._window_shortcuts = []
+        for keys, callback in (("Alt+F4", self._minimize_main_window), ("Ctrl+Alt+F4", self._exit_application)):
+            shortcut = QShortcut(QKeySequence(keys), self)
+            shortcut.setContext(Qt.WindowShortcut)
+            shortcut.setAutoRepeat(False)
+            shortcut.activated.connect(callback)
+            self._window_shortcuts.append(shortcut)
 
     def nativeEvent(self, event_type, message):
         if (sys.platform == "win32" and bytes(event_type) == b"windows_generic_MSG"
