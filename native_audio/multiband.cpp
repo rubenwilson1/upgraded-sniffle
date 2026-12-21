@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <new>
 #include <limits>
+#include <mutex>
 #include <vector>
 
 namespace {
@@ -70,6 +71,26 @@ double coef_suavizado(double ms, int rate) {
 struct LabMbHook {
     void* motor;
     std::vector<float> scratch;
+};
+
+// Experimental mailbox. Writers prepare all coefficients away from the pump.
+// The pump only tries the lock and retains its previous state if it is busy.
+struct LabMbControls {
+    std::array<BandParams,kBandas> bands;
+    Equalizer eq;
+    std::array<double,kEqBands> frequencies{}, gains{};
+    int eq_count = 0;
+    double drive = 0., output_db = 0.;
+    bool enabled = true;
+};
+struct LabMbLive {
+    Motor* motor;
+    int rate;
+    std::vector<float> scratch;
+    std::mutex mutex;
+    LabMbControls pending, current;
+    bool ready = false, has_current = false;
+    LabMbLive(Motor* m, int sample_rate, std::size_t frames): motor(m), rate(sample_rate), scratch(frames*2) {}
 };
 
 }  // namespace
@@ -260,6 +281,78 @@ SRB_MB_EXPORT void srb_mb_lab_hook_run(void* handle, float* stereo, std::size_t 
     const auto last = first + frames * 2;
     if (std::all_of(first, last, [](float x) { return std::isfinite(x); }))
         std::copy(first, last, stereo);
+}
+
+SRB_MB_EXPORT void* srb_mb_lab_live_create(int rate, std::size_t frames) {
+    if (frames == 0 || frames > 16384) return nullptr;
+    auto* motor = static_cast<Motor*>(srb_mb_create(rate));
+    if (!motor) return nullptr;
+    srb_mb_set_limiter_enabled(motor, 0);
+    try { return new LabMbLive(motor, rate, frames); }
+    catch (...) { srb_mb_destroy(motor); return nullptr; }
+}
+
+SRB_MB_EXPORT void srb_mb_lab_live_destroy(void* ptr) {
+    if (!ptr) return;
+    auto* h = static_cast<LabMbLive*>(ptr);
+    srb_mb_destroy(h->motor);
+    delete h;
+}
+
+SRB_MB_EXPORT int srb_mb_lab_live_publish(void* ptr, int enabled, const double* bands,
+    const double* frequencies, const double* gains, int count, double drive, double output_db) {
+    auto* h = static_cast<LabMbLive*>(ptr);
+    if (!h || !bands || !std::isfinite(drive) || drive < 0 || !std::isfinite(output_db)) return 0;
+    LabMbControls snapshot;
+    Motor coefficients{};
+    coefficients.rate = h->rate;
+    if (!srb_mb_set_equalizer(&coefficients, frequencies, gains, count)) return 0;
+    snapshot.eq = coefficients.eq;
+    snapshot.eq_count = count;
+    for (int i=0; i<count; ++i) { snapshot.frequencies[i] = frequencies[i]; snapshot.gains[i] = gains[i]; }
+    snapshot.enabled = enabled != 0;
+    snapshot.output_db = std::clamp(output_db, -36.0, 36.0);
+    snapshot.drive = drive;
+    for (int i=0; i<kBandas; ++i) {
+        const auto* v = bands + i*5;
+        if (!std::all_of(v, v+5, [](double x) { return std::isfinite(x); }) ||
+            v[1] < 1. || v[2] <= 0. || v[3] <= 0.) return 0;
+        snapshot.bands[i] = {v[0], v[1], v[2], v[3], v[4]};
+    }
+    std::lock_guard<std::mutex> lock(h->mutex);
+    h->pending = snapshot;
+    h->ready = true;
+    return 1;
+}
+
+SRB_MB_EXPORT void srb_mb_lab_live_run(void* ptr, float* stereo, std::size_t frames) {
+    auto* h = static_cast<LabMbLive*>(ptr);
+    if (!h || !stereo || !frames || frames > h->scratch.size()/2) return;
+    {
+        std::unique_lock<std::mutex> lock(h->mutex, std::try_to_lock);
+        if (lock.owns_lock() && h->ready) {
+            const auto& next = h->pending;
+            auto& current = h->current;
+            if (next.enabled) {
+                auto& motor = *h->motor;
+                if (next.eq_count != current.eq_count || next.frequencies != current.frequencies || next.gains != current.gains) {
+                    motor.previous_eq = motor.eq;
+                    motor.eq = next.eq;
+                    motor.eq_transition = motor.eq.count > 0 || motor.previous_eq.count > 0;
+                }
+                std::copy(next.bands.begin(), next.bands.end(), motor.bandas);
+                motor.drive = next.drive;
+                motor.ganancia_salida_db = next.output_db;
+                current = next;
+            } else current.enabled = false;
+            h->has_current = true;
+            h->ready = false;
+        }
+    }
+    if (!h->has_current || !h->current.enabled) return;
+    srb_mb_process(h->motor, stereo, h->scratch.data(), static_cast<int>(frames));
+    const auto first=h->scratch.begin(), last=first+frames*2;
+    if (std::all_of(first,last,[](float x) { return std::isfinite(x); })) std::copy(first,last,stereo);
 }
 
 }  // extern "C"
