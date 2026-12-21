@@ -414,16 +414,16 @@ class PhysicalOutputVolumeKeys(QObject):
     """Only the active main window consumes dedicated output gain keys."""
 
     bindings = {
-        (Qt.Key.Key_Plus, Qt.KeyboardModifier.NoModifier): ("principal", 1),
-        (Qt.Key.Key_Minus, Qt.KeyboardModifier.NoModifier): ("principal", -1),
-        (Qt.Key.Key_Plus, Qt.KeyboardModifier.ControlModifier): ("monitor", 1),
-        (Qt.Key.Key_Minus, Qt.KeyboardModifier.ControlModifier): ("monitor", -1),
+        (Qt.Key.Key_F7, Qt.KeyboardModifier.NoModifier): ("principal", 1),
+        (Qt.Key.Key_F8, Qt.KeyboardModifier.NoModifier): ("principal", -1),
+        (Qt.Key.Key_F7, Qt.KeyboardModifier.ControlModifier): ("monitor", 1),
+        (Qt.Key.Key_F8, Qt.KeyboardModifier.ControlModifier): ("monitor", -1),
     }
 
     def eventFilter(self, _obj, event):
         if event.type() not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
             return False
-        modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        modifiers = event.modifiers()
         adjustment = self.bindings.get((event.key(), modifiers))
         window = self.parent()
         if (adjustment is None or QApplication.activeWindow() is not window
@@ -6443,7 +6443,8 @@ class AudioSettingsDialog(QDialog):
             form.addRow(chk)
             form.addRow("Dispositivo:", combo)
             if name in ("principal", "monitor"):
-                keys = "más y menos" if name == "principal" else "Control con más o menos"
+                keys = ("F7 para subir y F8 para bajar" if name == "principal" else
+                        "Control+F7 para subir y Control+F8 para bajar")
                 help_volume = QLabel(f"Volumen de {label}: {audio_config.output_volumes[name]} %. "
                                      f"Se ajusta desde la ventana principal con {keys}.")
                 help_volume.setWordWrap(True)

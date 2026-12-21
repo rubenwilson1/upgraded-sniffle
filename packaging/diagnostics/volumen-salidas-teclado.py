@@ -1,6 +1,4 @@
 """Real Qt key routing, output settings and native PCM; isolated disposable profile."""
-import ctypes
-from ctypes import wintypes
 import json
 import logging
 import os
@@ -11,6 +9,7 @@ from unittest.mock import patch
 
 import numpy as np
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QAction, QShortcut
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit
 
@@ -41,33 +40,40 @@ with tempfile.TemporaryDirectory(prefix='srb-output-volume-', ignore_cleanup_err
     m.audio_config.output_volumes.update(initial)
     drv = None
     try:
-        if sys.platform == 'win32':
-            api = ctypes.WinDLL('user32', use_last_error=True)
-            load = api.LoadKeyboardLayoutW
-            load.argtypes, load.restype = (wintypes.LPCWSTR, wintypes.UINT), wintypes.HANDLE
-            scan = api.VkKeyScanExW
-            scan.argtypes, scan.restype = (wintypes.WCHAR, wintypes.HANDLE), ctypes.c_short
-            spanish = load('0000040A', 0)  # Spanish ISO, read mapping without activating it.
-            assert spanish, ctypes.get_last_error()
-            decoded = {key: scan(key, spanish) for key in ('+', '-')}
-            assert all(value not in (-1, 0) and (value >> 8) == 0 for value in decoded.values()), decoded
-            print('VOLUME-LAYOUT-PASS Spanish (Spain) has both characters unmodified', flush=True)
         w.show(); w.activateWindow(); QApplication.setActiveWindow(w)
         principal = w.deck_principal_list
         principal.setFocus(Qt.TabFocusReason)
         app.processEvents()
         assert app.activeWindow() is w and app.focusWidget() is principal
-        for mods in (Qt.NoModifier, Qt.KeypadModifier):
-            QTest.keyClick(principal, Qt.Key_Plus, mods)
-            QTest.keyClick(principal, Qt.Key_Minus, mods | Qt.ControlModifier)
-        expected = dict(initial, principal=74, monitor=38)
+        desired = {'F7', 'F8', 'Ctrl+F7', 'Ctrl+F8'}
+        existing = {seq.toString() for obj in w.findChildren(QAction) for seq in obj.shortcuts()}
+        existing |= {seq.toString() for obj in w.findChildren(QShortcut) for seq in obj.keys()}
+        assert not desired.intersection(existing), desired.intersection(existing)
+        print('VOLUME-COLLISIONS-PASS F7, F8, Ctrl+F7 and Ctrl+F8 not bound by an existing main-window action', flush=True)
+        for key, mods in ((Qt.Key_F7, Qt.NoModifier), (Qt.Key_F8, Qt.NoModifier),
+                          (Qt.Key_F7, Qt.ControlModifier), (Qt.Key_F8, Qt.ControlModifier)):
+            QTest.keyClick(principal, key, mods)
+        expected = dict(initial)
         assert m.audio_config.output_volumes == expected
-        assert [x for x in words if 'por ciento' in x] == ['Master 1, 73 por ciento', 'Monitor 1, 39 por ciento',
-                                                           'Master 1, 74 por ciento', 'Monitor 1, 38 por ciento']
+        assert [x for x in words if 'por ciento' in x] == ['Master 1, 73 por ciento', 'Master 1, 72 por ciento',
+                                                           'Monitor 1, 41 por ciento', 'Monitor 1, 40 por ciento']
+        for deck in (principal, w.deck_sintonias_list, w.deck_auxiliar_list):
+            deck.set_tracks([('one', 'Pista uno'), ('two', 'Pista dos'), ('three', 'Pista tres')])
+            deck.setFocus(); app.processEvents()
+            for mods in (Qt.NoModifier, Qt.ControlModifier):
+                deck.setCurrentRow(1)
+                QTest.keyClick(deck, Qt.Key_Up, mods)
+                assert deck.currentRow() == 0
+                QTest.keyClick(deck, Qt.Key_Down, mods)
+                assert deck.currentRow() == 1
+                for key in (Qt.Key_Plus, Qt.Key_Minus):
+                    QTest.keyClick(deck, key, mods)
+                assert m.audio_config.output_volumes == expected
+        print('VOLUME-NAVIGATION-PASS arrows and Ctrl arrows still navigate all three decks; former gain keys do nothing', flush=True)
         other = QLineEdit()
         other.show(); other.activateWindow(); QApplication.setActiveWindow(other); other.setFocus()
         app.processEvents()
-        QTest.keyClick(other, Qt.Key_Plus)
+        QTest.keyClick(other, Qt.Key_F7)
         assert m.audio_config.output_volumes == expected
         other.close()
         app.setActiveWindow(w)
@@ -99,14 +105,14 @@ with tempfile.TemporaryDirectory(prefix='srb-output-volume-', ignore_cleanup_err
             return {n: float(np.max(np.abs(out[n]))) for n in names[:4]}
         before_peaks = peaks()
         w.show(); w.activateWindow(); QApplication.setActiveWindow(w); principal.setFocus(); app.processEvents()
-        QTest.keyClick(principal, Qt.Key_Minus)
-        QTest.keyClick(principal, Qt.Key_Plus, Qt.ControlModifier)
+        QTest.keyClick(principal, Qt.Key_F8)
+        QTest.keyClick(principal, Qt.Key_F7, Qt.ControlModifier)
         after_peaks = peaks()
-        for got, gain in ((before_peaks, expected), (after_peaks, dict(expected, principal=73, monitor=39))):
+        for got, gain in ((before_peaks, expected), (after_peaks, dict(expected, principal=71, monitor=41))):
             for n, peak in got.items():
                 assert abs(peak-.4*gain[n]/100)<1e-6, (n, peak, gain[n])
         assert drv._h == before and before_peaks['master2'] == after_peaks['master2'] and before_peaks['monitor2'] == after_peaks['monitor2']
-        print('VOLUME-KEYS-PASS main-only, normal and numeric keys, Master 1 and Monitor 1, three unrelated sliders, profile, PCM without rebuild', flush=True)
+        print('VOLUME-KEYS-PASS main-only, F7 and F8 with or without Control, Master 1 and Monitor 1, three unrelated sliders, profile, PCM without rebuild', flush=True)
     finally:
         if drv is not None:
             drv.close()

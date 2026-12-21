@@ -43,7 +43,7 @@ class KeyboardOutputVolume(unittest.TestCase):
 
 
 class KeyboardOutputBindings(unittest.TestCase):
-    def test_master_and_monitor_plus_minus_with_keypad_and_foreground_guards(self):
+    def test_master_and_monitor_f7_f8_and_foreground_guards(self):
         source = (Path(__file__).resolve().parents[1] / 'main_app.py').read_text(encoding='utf-8')
         tree = ast.parse(source)
         node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'PhysicalOutputVolumeKeys')
@@ -66,24 +66,24 @@ class KeyboardOutputBindings(unittest.TestCase):
         Qt = QtCore.Qt
         typ = QtCore.QEvent.Type
         def press(key, modifiers=Qt.NoModifier, kind=typ.KeyPress, repeated=False):
-            event = QtGui.QKeyEvent(kind, key, modifiers, '+' if key == Qt.Key_Plus else '-', repeated)
+            event = QtGui.QKeyEvent(kind, key, modifiers, '', repeated)
             return adapter.eventFilter(parent, event)
-        self.assertTrue(press(Qt.Key_Plus, kind=typ.ShortcutOverride))
-        for mods in (Qt.NoModifier, Qt.KeypadModifier):
-            self.assertTrue(press(Qt.Key_Plus, mods))
-            self.assertTrue(press(Qt.Key_Minus, mods))
-            self.assertTrue(press(Qt.Key_Plus, mods | Qt.ControlModifier))
-            self.assertTrue(press(Qt.Key_Minus, mods | Qt.ControlModifier))
-        self.assertTrue(press(Qt.Key_Plus, repeated=True))
+        self.assertTrue(press(Qt.Key_F7, kind=typ.ShortcutOverride))
+        for mod in (Qt.NoModifier, Qt.ControlModifier):
+            self.assertTrue(press(Qt.Key_F7, mod))
+            self.assertTrue(press(Qt.Key_F8, mod))
+            for key in (Qt.Key_Up, Qt.Key_Down, Qt.Key_Plus, Qt.Key_Minus):
+                self.assertFalse(press(key, mod))
+        self.assertTrue(press(Qt.Key_F7, repeated=True))
         for mod in (Qt.AltModifier, Qt.ControlModifier | Qt.AltModifier, Qt.ShiftModifier):
-            self.assertFalse(press(Qt.Key_Plus, mod))
+            self.assertFalse(press(Qt.Key_F7, mod))
         self.assertFalse(press(Qt.Key_M, Qt.ControlModifier))
         self.assertFalse(press(Qt.Key_U, Qt.ControlModifier))
         for attr, value in (('typing', True), ('modal', object()), ('popup', object()), ('window', None)):
             previous = getattr(active, attr)
             setattr(active, attr, value)
             try:
-                self.assertFalse(press(Qt.Key_Minus))
+                self.assertFalse(press(Qt.Key_F8))
             finally:
                 setattr(active, attr, previous)
-        self.assertEqual(events,[('principal',1),('principal',-1),('monitor',1),('monitor',-1)]*2)
+        self.assertEqual(events,[('principal',1),('principal',-1),('monitor',1),('monitor',-1)])

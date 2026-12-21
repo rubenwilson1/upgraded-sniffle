@@ -83,10 +83,12 @@ class EventRecording(unittest.TestCase):
     def test_main_window_volume_keys_independent_physical_destinations(self):
         root = Path(__file__).resolve().parents[1]
         script = root / 'packaging' / 'diagnostics' / 'volumen-salidas-teclado.py'
-        run = subprocess.run([sys.executable, '-u', str(script)], cwd=root,
-                             env=dict(os.environ, QT_QPA_PLATFORM='offscreen'), capture_output=True,
-                             text=True, errors='replace', timeout=35)
-        self.assertEqual(run.returncode, 0, run.stdout+'\n'+run.stderr)
-        self.assertIn('VOLUME-KEYS-PASS', run.stdout)
-        self.assertIn('VOLUME-LAYOUT-PASS', run.stdout)
-        print(run.stdout.strip(), flush=True)
+        for qt_platform in ('offscreen', 'windows'):
+            with self.subTest(qt_platform=qt_platform):
+                run = subprocess.run([sys.executable, '-u', str(script)], cwd=root,
+                                     env=dict(os.environ, QT_QPA_PLATFORM=qt_platform), capture_output=True,
+                                     text=True, errors='replace', timeout=35)
+                self.assertEqual(run.returncode, 0, run.stdout+'\n'+run.stderr)
+                for marker in ('VOLUME-KEYS-PASS', 'VOLUME-COLLISIONS-PASS', 'VOLUME-NAVIGATION-PASS'):
+                    self.assertIn(marker, run.stdout)
+                print(f'{qt_platform}: {run.stdout.strip()}', flush=True)
