@@ -25,6 +25,7 @@ p.add_argument('--consumer-mmcss',action='store_true')
 p.add_argument('--dense-list',action='store_true')
 p.add_argument('--real-sinks',action='store_true')
 p.add_argument('--os-speech',action='store_true')
+p.add_argument('--isolate-focus',choices=('unchanged','suppress','focus-only'),default='unchanged')
 p.add_argument('--first-show',action='store_true')
 p.add_argument('--restore-method',choices=('tray','action','direct'),default='tray')
 a=p.parse_args()
@@ -106,7 +107,15 @@ with tempfile.TemporaryDirectory(prefix='srb-ui-audio-',ignore_cleanup_errors=Tr
         until=time.perf_counter()+seconds
         while time.perf_counter()<until:
             app.processEvents();time.sleep(.003)
-    phases={};first=[];focus_events=[]
+    phases={};first=[];focus_events=[]; measured_focus=[]
+    lived_focus=w._focus_principal_list
+    def measured_principal_focus():
+        t0=time.perf_counter()
+        try:
+            if a.isolate_focus!='suppress': return lived_focus()
+        finally:
+            measured_focus.append((t0,round((time.perf_counter()-t0)*1000,3)))
+    w._focus_principal_list=measured_principal_focus
     class MeasureShow(QObject):
         def eventFilter(self,obj,event):
             if event.type()==QEvent.Show:
@@ -213,6 +222,10 @@ while time.monotonic()<end:
             assert user.IsWindowVisible(ctypes.c_void_p(hwnd))
             assert w.isMaximized()==(a.case=='bandeja-max')
             phases['tray_ready_ms']=round((first[0]-begin)*1000,3)
+        elif a.isolate_focus=='focus-only':
+            assert w.isVisible() and not w.isMinimized()
+            next((x for x in w.findChildren(type(w.deck_principal_list)) if x is not w.deck_principal_list),w).setFocus()
+            begin=time.perf_counter();w._focus_principal_list();ended=time.perf_counter()
         elif a.case=='control-qt':
             begin=time.perf_counter();time.sleep(.30);ended=time.perf_counter()
         elif a.case=='control-python':
@@ -229,6 +242,7 @@ while time.monotonic()<end:
         if sys.platform=='win32':
             assert bus._npumped_driver.pump_mmcss_state()==int(a.mmcss)
         phases['principal_focus_ms']=[round((t-begin)*1000,2) for t in focus_events if t>=begin]
+        phases['focus_call_ms']=[(round((t-begin)*1000,2),d) for t,d in measured_focus if t>=begin]
         stats={}
         for name in capture:
             with lock: rows=[(ts,b) for ts,b in capture[name] if begin-.12<=ts<=ended+.45]
@@ -252,7 +266,7 @@ while time.monotonic()<end:
             stats[name]=dict(blocks=len(rows),max_delivery_ms=round(float(max(gaps)),3),
                              late_intervals=int(np.count_nonzero(gaps>1.75*1000*frames/fs)),
                              silence_at_ms=silence_at_ms,delay_at_ms=delay_at_ms,phase_discontinuities=phase_gaps)
-        print('SRB-UI-PCM',a.case,dict(started_hidden=a.first_show,gesture_ms=round((ended-begin)*1000,3),phases=phases,outputs=stats,
+        print('SRB-UI-PCM',a.case,dict(isolate_focus=a.isolate_focus,started_hidden=a.first_show,gesture_ms=round((ended-begin)*1000,3),phases=phases,outputs=stats,
               pump_continuous=bus._npumped_driver is not None,procesor=a.procesor,mmcss_state=bus._npumped_driver.pump_mmcss_state(),cpu_pressure=pressure,queue_drops={n:v-before.get(n,0) for n,v in bus._physical_queue_drops.items() if v>before.get(n,0)},ui_real=a.case.startswith('bandeja'),consumer_mmcss=a.consumer_mmcss,registrations=registrations,dense_list=a.dense_list,
               real_sinks=bool(real),restore_method=a.restore_method,speech_backend=speech_backend),flush=True)
         if real:
