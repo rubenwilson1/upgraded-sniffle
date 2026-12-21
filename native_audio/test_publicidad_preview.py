@@ -59,6 +59,8 @@ class PublicidadPreview(unittest.TestCase):
         dialog = publicidad_ui.PublicidadPanel(None, draft, lambda: None, "rellenos")
         tabs = dialog.findChildren(QTabWidget)[0]
         self.assertEqual([tabs.tabText(i) for i in range(tabs.count())], ["Rellenos", "Sincronización con horarios", "Relleno general"])
+        self.assertEqual(dialog.sync.count(),0)  # do not prepare an unvisited tab
+        tabs.setCurrentIndex(1)
         lines = [dialog.sync.item(i).text() for i in range(dialog.sync.count())]
         self.assertEqual(len(lines), 2)
         self.assertIn("lunes 10:00:00: relleno Mañana", lines[0])
@@ -68,6 +70,8 @@ class PublicidadPreview(unittest.TestCase):
         draft = {"spots": [], "block": {"actions": []}, "fillers": [],
                  "times": [{"name": "Bloque 10", "days": "1", "time": "10:00:00"}]}
         dialog = publicidad_ui.PublicidadPanel(None, draft, lambda: None, "rellenos")
+        self.assertEqual(dialog.sync.count(),0)
+        dialog._sync_tabs.setCurrentWidget(dialog._sync_page)
         self.assertEqual(dialog.sync.item(0).text(), "Bloque 10, lunes 10:00:00: sin relleno activo")
         dialog.general_field.setText("C:/Musica/general")
         self.assertEqual(dialog.draft["general"], ["C:/Musica/general"])

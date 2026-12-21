@@ -2305,7 +2305,7 @@ class NativeMixerTests(unittest.TestCase):
         tree = ast.parse((Path(__file__).resolve().parents[1] / "main_app.py").read_text(encoding="utf-8"))
         method = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
                       and n.name == "_fast_one_pole_lowpass")
-        ns = dict(np=np, HAS_SCIPY=False, one_pole_lowpass=native_mixer.one_pole_lowpass)
+        ns = dict(np=np, get_lfilter=lambda:None, one_pole_lowpass=native_mixer.one_pole_lowpass)
         exec(compile(ast.Module(body=[method], type_ignores=[]), "main_app.py", "exec"), ns)
         filt = ns[method.name]
         rng = np.random.default_rng(42)
@@ -2362,7 +2362,7 @@ class NativeMixerTests(unittest.TestCase):
         tree = ast.parse(Path("rever.py").read_text(encoding="utf-8"))
         classes = [n for n in tree.body if isinstance(n, ast.ClassDef)
                    and n.name in ("AllPassFilter", "CombFilter", "StereoReverbEffect")]
-        ns = dict(np=np, _HAS_SCIPY=False)
+        ns = dict(np=np, get_lfilter=lambda:None)
         for name in ("reverb_allpass_into", "reverb_comb_into", "reverb_comb_accumulate",
                      "reverb_predelay", "reverb_mix", "process_reverb"):
             ns[name] = getattr(native_mixer,name)

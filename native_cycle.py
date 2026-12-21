@@ -98,6 +98,15 @@ class NativeCycleDriver:
 
     def __init__(self, lib, block, rate):
         self._l, self.block, self.rate = lib, block, rate
+        self._pump_mmcss_request = None
+        self._pump_mmcss_set = getattr(lib, 'srb_cyc_pump_set_mmcss', None)
+        self._pump_mmcss_state = getattr(lib, 'srb_cyc_pump_mmcss_state', None)
+        if self._pump_mmcss_set is not None:
+            self._pump_mmcss_set.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            self._pump_mmcss_set.restype = None
+        if self._pump_mmcss_state is not None:
+            self._pump_mmcss_state.argtypes = [ctypes.c_void_p]
+            self._pump_mmcss_state.restype = ctypes.c_int
         self._h = lib.srb_cyc_create(block, float(rate))
         if not self._h:
             raise RuntimeError("no se pudo crear el motor de ciclo nativo")
@@ -403,6 +412,16 @@ class NativeCycleDriver:
             raise TypeError("attach_server necesita una NativeBusQueue")
         if not self._l.srb_cyc_attach_server(self._h, handle):
             raise ValueError("driver invalido")
+
+    def set_pump_mmcss(self, enabled):
+        """Apply the existing Windows preference on the audio thread, without a restart."""
+        enabled = bool(enabled)
+        if self._pump_mmcss_set is not None and enabled != self._pump_mmcss_request:
+            self._pump_mmcss_set(self._h, enabled)
+            self._pump_mmcss_request = enabled
+
+    def pump_mmcss_state(self):
+        return int(self._pump_mmcss_state(self._h)) if self._pump_mmcss_state is not None else None
 
     def pump_start(self):
         """Arranca la bomba nativa (hilo C++ con reloj propio). True si corre."""
