@@ -1,5 +1,6 @@
 """Verify independent scheduled recording and inert legacy Planner recording flags."""
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -10,6 +11,22 @@ import unittest
                      and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted',
                      'Disposable Windows CI only')
 class EventRecording(unittest.TestCase):
+    def test_cold_bulletin_gate_exact_windows_repeated(self):
+        root=Path(__file__).resolve().parents[1]
+        script=root/'packaging'/'diagnostics'/'informativo-hourly-pcm.py'
+        failures=[]
+        for attempt in range(1,17):
+            print(f'COLD-TRIAL {attempt}',flush=True)
+            proc=subprocess.run([sys.executable,'-u',str(script),'--hour-format','12','--directo',
+                     '--retardado','--boletin-frio','--tocks'],cwd=root,
+                     env=dict(os.environ,QT_QPA_PLATFORM='offscreen',SRB_TRACE_COLD_GATE='1'),
+                     capture_output=True,text=True,errors='replace',timeout=25)
+            print(proc.stdout+proc.stderr,flush=True)
+            if proc.returncode or re.search(r'(?m)^COLD-RELEASE-RETURN [0-9.]+ [0-9.]+ 0\.0$', proc.stdout) is None:
+                failures.append(attempt)
+        print(f'COLD-TRIALS failures={failures} total=16',flush=True)
+        self.assertEqual(failures, [], 'A cold bulletin lost the exact PCM boundary')
+
     def test_recording_window_rules(self):
         root = Path(__file__).resolve().parents[1]
         proof = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_recording_schedule.py', '-v'],

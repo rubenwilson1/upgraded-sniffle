@@ -50,18 +50,78 @@ trace_clock = VoiceHandoffTrace(arguments[1:])
 trace_clock.install(m)
 app=QApplication([]); w=m.RadioAutomationMainWindow(); e=w.audio_engine
 w._presenter_timer.stop(); w.clock_timer.stop(); w._tone_timer.stop()
+if os.getenv('SRB_TRACE_COLD_GATE') == '1':
+    bus=e.master_bus
+    original_arm=bus.arm_local_ingress
+    original_submit=bus.submit_audio
+    original_release=w._hourly_pcm_release
+    release_participants=set()
+    first_at={}
+    notes=[]
+    def state(source):
+        q=bus._sources.get(source)
+        if q is None: return None
+        return {'frames':q.frames,'write':q.write_cursor() if hasattr(q,'write_cursor') else None}
+    def arm_gate(outgoing,incoming,offset):
+        before=[state(outgoing),state(incoming)]
+        result=original_arm(outgoing,incoming,offset)
+        print('COLD-ARM',trace_clock.now(),outgoing,incoming,round(offset*bus.sample_rate),before,result,flush=True)
+        return result
+    def mark_submit(source,block,*args,**kw):
+        if source in release_participants and source not in first_at and block is not None and len(block):
+            first_at[source]=trace_clock.now()
+            print('COLD-FIRST-SUBMIT',first_at[source],source,len(block),state(source),flush=True)
+        return original_submit(source,block,*args,**kw)
+    def mark_release(voice,token,spare,overlap):
+        release_participants.add(spare.source_id)
+        print('COLD-RELEASE-PREP',trace_clock.now(),voice.source_id,spare.source_id,token,overlap,flush=True)
+        release=original_release(voice,token,spare,overlap)
+        if release is None:return None
+        def wait():
+            start=trace_clock.now()
+            result=release()
+            print('COLD-RELEASE-RETURN',start,trace_clock.now(),result,flush=True)
+            return result
+        return wait
+    bus.arm_local_ingress=arm_gate
+    bus.submit_audio=mark_submit
+    w._hourly_pcm_release=mark_release
+
 m.accessibility.speak_player=lambda *a,**kw:None
 stamp=[dt.datetime(2026,12,14,13,59,59)]
 m.native_clock.now=lambda:stamp[0]
 m.native_clock.offset_us=lambda:0
 encoder_manager.stop_auto_connect()
-chunks=[]; dispatched=[]; lk=threading.Lock()
+chunks=[]; full_chunks=[]; dispatched=[]; lk=threading.Lock()
+fixture_full_enabled = with_toks and cold_news
+sample_offset=0
+
+def write_fixture_capture(tag,reason,signal):
+    import base64
+    import hashlib
+    import zlib
+    raw=np.asarray(signal,dtype='<f4').tobytes()
+    packed=base64.b64encode(zlib.compress(raw,9)).decode('ascii')
+    print('FULL-PCM-EVIDENCE-METADATA',dict(tag=tag,reason=reason,rate=fs,dtype='<f4',samples=len(raw)//4,
+          original_crop_sample=sample_offset,sha256=hashlib.sha256(raw).hexdigest(),
+          encoding='base64/zlib little-endian float32 mono generated fixture'),flush=True)
+    for i in range(0,len(packed),24576):
+        print(f'FULL-PCM-EVIDENCE-B64 {tag} {i//24576:04d} {packed[i:i+24576]}',flush=True)
+
+def save_failed_fixture(exc_type, exc, tb):
+    if fixture_full_enabled and full_chunks:
+        with lk: failed_pcm=np.concatenate(full_chunks)
+        write_fixture_capture('mix','original check failed',failed_pcm)
+    sys.__excepthook__(exc_type,exc,tb)
+sys.excepthook=save_failed_fixture
 class Sink:
     _op_lock=threading.RLock(); id='fixture'; is_connected=True; processed=True; volume=100; auto_connect=False; send_metadata=False
     def send_audio(self,block,*a,**kw):
         with lk:
             trace_clock.block(len(block))
-            chunks.append(block[:,0].copy())
+            copied=block[:,0].copy()
+            chunks.append(copied)
+            if fixture_full_enabled: full_chunks.append(copied)
     def disconnect(self,*a,**kw): pass
 encoder_manager.encoders=[Sink()]
 encoder_manager.send_audio=lambda wet,**k:encoder_manager.encoders[0].send_audio(wet)
@@ -79,6 +139,24 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             y=add_fixture_marker(y,fs,outgoing=p==hour)
         sf.write(p,np.column_stack((y,y)),fs)
     traces=capture_input_pcm(e,(hour,bulletin),fs) if renewed_news or with_toks else None
+    pip_submitted=[]; pip_clear=[]; src_ids={}
+    if fixture_full_enabled:
+        original_sample_submit=e.master_bus.submit_audio
+        original_source_clear=e.master_bus.clear_source
+        pip_decks={d.source_id:d for d in e.principal_decks}
+        def trace_pip_submit(source_id,pcm,source_rate=44100,**kw):
+            deck=pip_decks.get(source_id)
+            if deck is not None and str(deck.current_track).startswith('[SRB-PIPS:') and source_rate==fs:
+                src_ids[source_id]=deck._play_token
+                pip_submitted.append(pcm[:,0].copy())
+            return original_sample_submit(source_id,pcm,source_rate,**kw)
+        def trace_pip_clear(source_id):
+            if source_id in src_ids:
+                pip_clear.append((trace_clock.now(),source_id,e.master_bus.source_buffer_frames(source_id)))
+            return original_source_clear(source_id)
+        e.master_bus.submit_audio=trace_pip_submit
+        e.master_bus.clear_source=trace_pip_clear
+
     m3u.write_text(bulletin.name+'\n',encoding='utf-8')
     original=dict(name='Informativo aislado',action='Reproducir Archivo de Audio...',param=str(m3u),kind='Normal',
                  schedules=[dict(time='14:00:00',days=[0])],immediate=immediate)
@@ -99,6 +177,14 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     e.informativo_exclusions={};e.time_announcement_enabled=True;e.time_announcement_format=hour_format
     e.time_announcement_folder=str(root);e.manual_time_folder='';e.automatic_time_minutes=[0];e.automatic_time_exclusions=[]
     e.toks_settings['enabled']=with_toks;e.fade_settings['enabled']=False;e.time_fades['enabled']=False
+    if fixture_full_enabled:
+        # Start the independent, continuous PCM capture before the first pip.
+        # The old slice below still clears at exactly the old point, so the
+        # original overlap and spectral threshold checks use the same window.
+        before_end=time.monotonic()+.15
+        while time.monotonic()<before_end:
+            trace_clock.poll_ui(app); time.sleep(.005)
+        with lk: assert sum(map(len,full_chunks))>=round(.07*fs)
     if with_toks:
         stamp[0]=dt.datetime(2026,12,14,13,59,54)
         w._on_clock_tick()
@@ -156,6 +242,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             os.replace(replacement,bulletin)  # same published filename, different actual contents
             assert playback_cache_key(str(bulletin)) != old_key
         with lk:
+            sample_offset=sum(map(len,full_chunks))
             chunks.clear()
             trace_clock.reset_blocks()
     w._on_clock_tick();stamp[0]=dt.datetime(2026,12,14,14);w._on_clock_tick()
@@ -167,7 +254,27 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         assert [ev['_planner_position_rank'][1] for ev in list(w._pending_scheduled_events)[1:] if not ev.get('_promo_quantity')] == ([0, 1] if '--posiciones' in arguments else [])
     end=time.monotonic()+(9.0 if with_toks else 3.0 if with_promos else 2.25)
     while time.monotonic()<end:trace_clock.poll_ui(app);time.sleep(.005)
-    with lk: pcm=np.concatenate(chunks)
+    with lk:
+        pcm=np.concatenate(chunks)
+        full_pcm=np.concatenate(full_chunks) if fixture_full_enabled else None
+    if full_pcm is not None:
+        assert np.array_equal(full_pcm[sample_offset:sample_offset+len(pcm)],pcm)
+        win=round(fs*.005); ts=np.arange(win)/fs
+        sine_basis=np.array([np.cos(2*np.pi*1000*ts),np.sin(2*np.pi*1000*ts)]).T
+        tone=np.linalg.norm(full_pcm[:len(full_pcm)//win*win].reshape(-1,win)@np.linalg.pinv(sine_basis).T,axis=1)
+        def tracks(above):
+            return np.flatnonzero(np.diff(np.r_[False,above,False])).reshape(-1,2)
+        spans=tracks(tone>.12)
+        print('FULL-TICKS',dict(rate=fs,original_crop_sample=sample_offset,window_ms=1000*win/fs,
+             spans_samples=(spans*win).tolist(),duration_ms=np.round(np.diff(spans)[:,0]*win*1000/fs,2).tolist()),flush=True)
+        if pip_submitted:
+            pip_input=np.concatenate(pip_submitted)
+            print('PIP-INPUT-CLEAR-EVIDENCE',dict(input_samples=len(pip_input),expected_samples=round(5.5*fs),
+                     buffer_frames_at_clear=pip_clear),flush=True)
+            if len(spans)!=6 or (spans[-1,1]-spans[-1,0])*win<.490*fs:
+                write_fixture_capture('mix','full-capture pip width differs',full_pcm)
+                write_fixture_capture('pip-input','full-capture pip width differs',pip_input)
+
     n=round(fs*.01);t=np.arange(n)/fs
     windows=pcm[:len(pcm)//n*n].reshape(-1,n)
     diag_basis=np.array([fn(2*np.pi*f*t) for f in (317,news_freq) for fn in (np.sin,np.cos)]).T
@@ -192,6 +299,13 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         sys.exit(0)
     if with_promos:
         assert len(promos)>=38 and verified_disjoint_handoff(pcm, fs, (news_freq,761), news, promos, n), (promos, news)
+        # The 700 ms synthetic bulletin must retain its tail before the promo
+        # reuses the event deck. Allow only the two boundary windows of the
+        # 10 ms frequency estimator, not a shorter bulletin.
+        exact_dispatches = dispatched.count(e.informativo_events[0]['_informativo_transfer'])
+        assert len(news)>=68 and exact_dispatches==1, (len(news), exact_dispatches, news, promos)
+        print('PASS BULLETIN-TAIL-THEN-PROMO', dict(bulletin_ms=len(news)*10, dispatched=exact_dispatches,
+              promo_ms=[int(10*promos[0]),int(10*(promos[-1]+1))]), flush=True)
         print('PASS Promo después de locución e informativo; promo_ms', [int(10*promos[0]),int(10*(promos[-1]+1))],flush=True)
     assert len(news)>=62 and dispatched.count(e.informativo_events[0]['_informativo_transfer'])==1
     assert w.list_tracks.count()==0
@@ -234,6 +348,18 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
                 assert len(shared)==1
                 voice_low,news_low=[np.flatnonzero(bands[:,i]>.06) for i in (0,1)]
                 assert verified_disjoint_handoff(pcm, fs, (317,news_freq), voice_low, news_low, n)
+        if with_toks:
+            prefix=bands[:max(0,voice[-1]-1),1]
+            idx=int(np.argmax(prefix))
+            pip_idx=np.flatnonzero(bands[:voice[0],-1]>.08)
+            def pulse_windows(hits):
+                mask=np.isin(np.arange(int(voice[0])),hits)
+                return (np.flatnonzero(np.diff(np.r_[False,mask,False])).reshape(-1,2)*10).tolist()
+            print('RESIDUE-LOCATION',dict(peak_ms=idx*10,peak=float(prefix[idx]),toque_amplitude=float(bands[idx,-1]),
+                before_voice=bool(idx<voice[0]),voice_first_ms=int(voice[0])*10,
+                pitch_residual_during_voice=float(bands[voice[0]:voice[-1]-1,1].max()),
+                inferred_pcm_news_begin_sample=result['new_start'], full_capture_peak_sample=sample_offset+idx*n,
+                pips_above_threshold_intervals_ms=pulse_windows(pip_idx)),flush=True)
         assert np.max(bands[:max(0,voice[-1]-1),1])<.025,(voice,news,bands[:voice[-1]+1,1].max())
     print('PASS transferred hidden M3U:',hour_format, 'Inmediato' if immediate else 'Retardado',
           'hour absent' if missing or exclude_hour else 'hour ends before bulletin',
