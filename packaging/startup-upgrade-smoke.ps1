@@ -7,6 +7,12 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted Windows runner only' }
 # Keep the timezone/PCM proof independent of installation and rollback.
+$official = $env:GITHUB_REF_NAME -eq 'validar-oficial-1.71'
+$transportFile = (Resolve-Path -LiteralPath $Candidate).Path
+if ($official) {
+    $Candidate = & (Join-Path $PSScriptRoot 'official-1.71-prepare.ps1')
+    $CandidateVersion = '1.71.0'
+}
 $baselines = @(
     @{ Version = '1.70.503-dev'; Sha256 = '1948a3a09e4d7297cf7b19cc082a0477f7de83745f8dbc7d23fb8eb5f56f9495' },
     @{ Version = '1.70.505-dev'; Sha256 = '769e487cf15f104f9e742b73fe646f04c035c683f38e532fdfe4e9b9e4d90d8a' },
@@ -33,6 +39,13 @@ $baselines = @(
     @{ Version = '1.70.593-dev'; Sha256 = 'ef13dab3b4136405e9444672f20a3e70ae9d82def7c605d796eb4c7d69b43037' },
     @{ Version = '1.70.597-dev'; Sha256 = '6208ce074734a8be77579a1c7d4e54d453381d01a859aeb0415e0aa9d9f16e74' }
 )
+if ($official) {
+    # Start the migration at the current stable and the exact dev build users may already have.
+    $baselines = @(
+        @{ Version = '1.70.156'; Sha256 = 'f9d1e03b3eb5de32227c1ff0876956baa5dbd1bf0c69a4db82c583edecdde7ab'; Asset = 'ServiciosRadioBroadcaster_Setup.exe'; Commit = '4f88e1993ed4ad9ae7c38b3fe2362793f404baa3' },
+        @{ Version = '1.70.600-dev'; Sha256 = '9cb383dfb48e4b4cf0c175a65f163732c2ad1248e24d39f4e4e43efeb275e6aa'; Asset = 'ServiciosRadioBroadcaster_Setup_DEV.exe'; Commit = 'a46269935611445930f049dc8a8b4811cd809a19' }
+    ) + $baselines
+}
 $nextFile = (Resolve-Path -LiteralPath $Candidate).Path
 & (Join-Path $PSScriptRoot 'diagnostics/startup-packaged-ab.ps1') -Candidate $nextFile -CandidateVersion $CandidateVersion
 $nextHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $nextFile).Hash
@@ -44,7 +57,7 @@ $roaming = Join-Path $root 'roaming'
 $logs = Join-Path $local 'ServiciosRadioBroadcaster'
 $data = Join-Path $logs 'principal'
 New-Item -ItemType Directory -Path $bin,$data,$roaming | Out-Null
-function Install-Srb($path, $version) {
+function Install-Srb($path, $version, $commit = $null) {
     Write-Host "BEGIN INSTALL $version"
     $setupLog = Join-Path $root ("setup-" + $version + "-" + [Guid]::NewGuid().ToString('N') + ".log")
     $p = Start-Process -FilePath $path -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NOICONS','/NOCLOSEAPPLICATIONS','/NORESTARTAPPLICATIONS',('/DIR="' + $bin + '"'),('/LOG="' + $setupLog + '"')) -PassThru
@@ -55,7 +68,13 @@ function Install-Srb($path, $version) {
         }
         if ($p.ExitCode -ne 0) { throw "Inno Setup failed: $($p.ExitCode)" }
         $info = Get-Content -Raw -LiteralPath (Join-Path $bin 'build_info.json') | ConvertFrom-Json
-        if ($info.version -ne $version) { throw "Wrong installed build: $($info.version)" }
+        if ($info.version -ne $version -or ($commit -and $info.commit -ne $commit)) { throw "Wrong installed build: $($info.version) $($info.commit)" }
+        if ($official -and (Get-Content -LiteralPath (Join-Path $bin 'version.txt') -Raw).Trim() -ne $version) {
+            throw 'Installed updater version.txt differs from the real build'
+        }
+        if ($official -and $version -eq '1.71.0' -and $info.product_source -ne 'a46269935611445930f049dc8a8b4811cd809a19') {
+            throw 'Official installer does not report the audited 600-dev product source'
+        }
         Write-Host "PASS INSTALL $($info.version) from $($info.commit)"
     } finally {
         if (Test-Path -LiteralPath $setupLog) { Get-Content -LiteralPath $setupLog -Tail 15 }
@@ -178,7 +197,8 @@ try {
     } finally { Set-TimeZone -Id $zone }
     foreach ($entry in $baselines) {
         $baselineVersion = $entry.Version
-        $baselineUrl = "https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v$baselineVersion/ServiciosRadioBroadcaster_Setup_DEV.exe"
+        $assetName = if ($entry.Asset) { $entry.Asset } else { 'ServiciosRadioBroadcaster_Setup_DEV.exe' }
+        $baselineUrl = "https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v$baselineVersion/$assetName"
         $baseFile = "$Baseline.$baselineVersion.exe"
         Write-Host "BEGIN UPGRADE/ROLLBACK $baselineVersion -> $CandidateVersion -> $baselineVersion (installer only)"
         for ($attempt = 1; $attempt -le 3; $attempt++) {
@@ -194,7 +214,7 @@ try {
             }
         }
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $baseFile).Hash -ine $entry.Sha256) { throw "Wrong installer bytes: $baselineVersion" }
-        if ($baselineVersion -in @('1.70.572-dev','1.70.583-dev','1.70.585-dev','1.70.588-dev','1.70.589-dev','1.70.593-dev','1.70.597-dev')) {
+        if ($baselineVersion -in @('1.70.572-dev','1.70.583-dev','1.70.585-dev','1.70.588-dev','1.70.589-dev','1.70.593-dev','1.70.597-dev','1.70.156','1.70.600-dev')) {
             $encoderProfile = Join-Path $data 'encoders_config.json'
             $serverProfile = Join-Path $data 'server_config.json'
             [System.IO.File]::WriteAllText($encoderProfile, '[{"id":"synthetic-encoder-1","name":"Disposable encoder","server_type":"Icecast Externo","host":"127.0.0.1","port":61999,"mount":"/proof","sc_listen_port":true,"auto_connect":false,"processed":false,"procesor":true,"agc":true}]')
@@ -202,11 +222,11 @@ try {
             $audioHashes['encoders_config.json'] = (Get-FileHash -Algorithm SHA256 -LiteralPath $encoderProfile).Hash
             $audioHashes['server_config.json'] = (Get-FileHash -Algorithm SHA256 -LiteralPath $serverProfile).Hash
         }
-        Install-Srb $baseFile $baselineVersion
+        Install-Srb $baseFile $baselineVersion $entry.Commit
         Start-VerifySrb "$baselineVersion with disposable existing presenter profile"
-        if ($baselineVersion -in @('1.70.572-dev','1.70.583-dev','1.70.585-dev','1.70.588-dev','1.70.589-dev','1.70.593-dev','1.70.597-dev')) { Verify-AudioProfiles "before $baselineVersion upgrade" }
+        if ($baselineVersion -in @('1.70.572-dev','1.70.583-dev','1.70.585-dev','1.70.588-dev','1.70.589-dev','1.70.593-dev','1.70.597-dev','1.70.156','1.70.600-dev')) { Verify-AudioProfiles "before $baselineVersion upgrade" }
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw "$baselineVersion changed synthetic profile before upgrade" }
-        Install-Srb $nextFile $CandidateVersion
+        Install-Srb $nextFile $CandidateVersion $env:GITHUB_SHA
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate installer changed synthetic profile' }
         Start-VerifySrb "$CandidateVersion after over-install from $baselineVersion"
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate startup changed synthetic profile' }
@@ -227,16 +247,24 @@ try {
                 $state.system.Remove('start_minimized')
             }
         }
-        Install-Srb $baseFile $baselineVersion
+        Install-Srb $baseFile $baselineVersion $entry.Commit
         Start-VerifySrb "$baselineVersion after rollback"
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Rollback changed synthetic profile' }
         Verify-AudioProfiles "after rollback to $baselineVersion"
-        if ($baselineVersion -in @('1.70.572-dev','1.70.583-dev','1.70.585-dev','1.70.588-dev','1.70.589-dev','1.70.593-dev','1.70.597-dev')) {
+        if ($baselineVersion -in @('1.70.572-dev','1.70.583-dev','1.70.585-dev','1.70.588-dev','1.70.589-dev','1.70.593-dev','1.70.597-dev','1.70.156','1.70.600-dev')) {
             Write-Host "PASS ENCODER PROFILE: $baselineVersion upgrade and rollback kept both encoder and server configuration files byte-for-byte; autoconnect stayed disabled."
         }
         Write-Host "PASS UPGRADE/ROLLBACK $baselineVersion -> $CandidateVersion -> $baselineVersion`: synthetic profile preserved byte-for-byte."
     }
     if ($clockFailure) { throw "Clock/PCM did not pass: $clockFailure" }
+    if ($official) {
+        # The existing workflow hands off its single encrypted artifact using a fixed
+        # internal transport path. The delivered payload is the verified official EXE.
+        Copy-Item -LiteralPath $nextFile -Destination $transportFile -Force
+        $delivery = (Get-FileHash -LiteralPath $transportFile -Algorithm SHA256).Hash
+        if ($delivery -ne $nextHash) { throw 'Transport payload differs from the proven official installer' }
+        Write-Host "PASS OFFICIAL TRANSPORT: 1.71.0 SHA256 $delivery"
+    }
 } finally {
     Remove-NetFirewallRule -DisplayName $rule
 }
