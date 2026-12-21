@@ -11440,6 +11440,23 @@ class RadioAutomationMainWindow(QMainWindow):
                 or any(event.get(k) for k in ('_publicidad','_promo_quantity','_manual_dispatch','_podcast_wait'))
                 or self._event_wait_expired(event)):
             return False
+        if (event.get('_informativo_due') and event.get('_informativo_source_kind') == 'carpeta'
+                and event.get('action') == 'Reproducir Archivo de Audio...'):
+            if (not isinstance(path, str) or not os.path.isabs(path)
+                    or path.startswith(('//', chr(92)*2)) or '://' in path or not os.path.isdir(path)):
+                return False
+            selected = event.get('_prepared_random_track')
+            if not self._local_hourly_next_file(selected):
+                selected = pick_random_audio_from_folder(path)
+            if not self._local_hourly_next_file(selected):
+                return False
+            # Retain the ordinary non-repeating draw for this queued pass.
+            # The deck opens that path normally rather than holding old bytes.
+            event['_prepared_random_track'] = selected
+            if (not pending or pending[0] is not event or self._event_wait_expired(event)
+                    or not voice.is_playing or voice._play_token != token):
+                return False
+            path = selected
         if not self._local_hourly_next_file(path):
             if (not isinstance(path, str) or not os.path.isabs(path) or path.startswith(('//', chr(92)*2))
                     or not os.path.isfile(path)):
@@ -14590,7 +14607,8 @@ class RadioAutomationMainWindow(QMainWindow):
                     first_row += 1
                 else:
                     resolved_path, is_random, err_msg = None, False, "Lista vacía o inaccesible"
-            elif ev.get("_prepared_random_track"):
+            elif (ev.get("_prepared_random_track") and
+                  (ev.get("_informativo_source_kind") != "carpeta" or self._local_hourly_next_file(ev.get("_prepared_random_track")))):
                 resolved_path, is_random, err_msg = ev["_prepared_random_track"], True, ""
             else:
                 resolved_path, is_random, err_msg = self._resolve_playable_path(param, int(ev.get("rot_position", 0)), ev.get("rot_mode") == "Aleatoria")

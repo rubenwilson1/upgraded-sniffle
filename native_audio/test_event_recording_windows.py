@@ -79,3 +79,16 @@ class EventRecording(unittest.TestCase):
                 output=proc.stdout+'\n'+proc.stderr
                 self.assertIn(marker,output)
                 print(output.strip(),flush=True)
+
+    def test_informativo_folder_advances_previous_hourly_voice(self):
+        root=Path(__file__).resolve().parents[1]
+        script=root/'packaging'/'diagnostics'/'informativo-carpeta-adelanto.py'
+        for case, marker in (('carpeta','FOLDER-LEAD-PASS carpeta'),('renovado','FOLDER-LEAD-PASS renovado'),
+                             ('caducado','FOLDER-LEAD-EXPIRED')):
+            with self.subTest(case=case):
+                proc=subprocess.run([sys.executable,'-u',str(script),case],cwd=root,
+                                     env=dict(os.environ,QT_QPA_PLATFORM='offscreen'),capture_output=True,
+                                     text=True,errors='replace',timeout=28)
+                self.assertEqual(proc.returncode,0,proc.stdout+'\n'+proc.stderr)
+                self.assertIn(marker,proc.stdout)
+                print(proc.stdout.strip(),flush=True)
