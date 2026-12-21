@@ -2002,11 +2002,20 @@ class BroadcastMasterBus:
                 self._physical_queue_drops[name] = self._physical_queue_drops.get(name, 0) + 1
                 self._output_stats.setdefault(name, {'underflow': 0, 'overflow': 0, 'driver': 0, 'queue_drops': 0})['queue_drops'] += 1
 
+    def audio_priority_requested(self):
+        return audio_config.audio_mmcss_enabled
+
     def _physical_output_loop(self, name):
         q = self._physical_queues[name]
+        from audio_thread_priority import AudioThreadPriority
+        priority = AudioThreadPriority(lambda: self.audio_priority_requested()
+            and not self._output_pipes.get(name)
+            and (audio_config.output_device(name) != -2 or self._remote_monitor_uses_output(name)))
         try:
             while not self._stop_event.is_set():
+                priority.sync()
                 if self._output_pipes.get(name):
+                    self._output_pipes[name].set_mmcss(self.audio_priority_requested())
                     # El hilo C++ reenvia los bloques de la cola de bus a la
                     # de reproduccion; aqui solo vigilamos la reconfiguracion.
                     try:
@@ -2025,6 +2034,7 @@ class BroadcastMasterBus:
                     logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                     print(f"Salida física {name}: {exc}")
         finally:
+            priority.close()
             pipe = self._output_pipes.pop(name, None)
             if pipe:
                 try:
@@ -2425,6 +2435,7 @@ class BroadcastMasterBus:
             # siguientes, asi se conserva el orden.
             try:
                 self._output_pipes[name] = NativePipe(self._physical_queues[name], existing[2])
+                self._output_pipes[name].set_mmcss(self.audio_priority_requested())
             except Exception:
                 logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 self._output_pipes[name] = None  # seguir con el bucle Python
@@ -2669,34 +2680,40 @@ class BroadcastMasterBus:
     def _recording_drain_loop(self, q):
         """Hilo de drenaje de la grabacion: escribe los bloques que el driver
         empuja a la cola, fuera del hilo de mezcla."""
-        while not self._stop_event.is_set():
-            try:
-                block = q.get(timeout=0.1)
-            except queue.Empty:
-                continue
-            rec = self.recorder
-            if rec is None:
-                continue
-            try:
-                rec.write_audio(block)
-            except Exception:
-                logging.getLogger(__name__).exception("Drenaje de grabación: error")
+        from audio_thread_priority import AudioThreadPriority
+        with AudioThreadPriority(self.audio_priority_requested) as priority:
+            while not self._stop_event.is_set():
+                priority.sync()
+                try:
+                    block = q.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                rec = self.recorder
+                if rec is None:
+                    continue
+                try:
+                    rec.write_audio(block)
+                except Exception:
+                    logging.getLogger(__name__).exception("Drenaje de grabación: error")
 
     def _encoder_drain_loop(self, q, name):
         """Hilo de drenaje de un codificador: envia los bloques que el driver
         empuja a su cola, fuera del hilo de mezcla."""
-        while not self._stop_event.is_set():
-            try:
-                block = q.get(timeout=0.1)
-            except queue.Empty:
-                continue
-            enc = self._ndriver_drain_encoders.get(name)
-            if enc is None:
-                continue
-            try:
-                enc.send_audio(block)
-            except Exception:
-                logging.getLogger(__name__).exception("Drenaje de codificador: error")
+        from audio_thread_priority import AudioThreadPriority
+        with AudioThreadPriority(self.audio_priority_requested) as priority:
+            while not self._stop_event.is_set():
+                priority.sync()
+                try:
+                    block = q.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                enc = self._ndriver_drain_encoders.get(name)
+                if enc is None:
+                    continue
+                try:
+                    enc.send_audio(block)
+                except Exception:
+                    logging.getLogger(__name__).exception("Drenaje de codificador: error")
 
     def _native_duck_config(self):
         """Manda la config del duck al driver (H11d): el C++ calcula la envolvente

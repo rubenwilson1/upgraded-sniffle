@@ -13,6 +13,8 @@
 #else
 #define SRB_EXPORT __attribute__((visibility("default")))
 #endif
+#include "audio_thread_priority.h"
+
 extern "C" {
 SRB_EXPORT int srb_audio_abi() { return 1; }
 SRB_EXPORT void srb_mix_add(float* dst, const float* src, std::size_t frames, float gain) {
@@ -3180,6 +3182,8 @@ struct PipeForwarder {
     std::size_t frames;
     std::atomic<int> stop;
     std::atomic<unsigned long long> overflow;
+    std::atomic<bool> request_audio_priority{false};
+    std::atomic<int> audio_priority_state{0};
     std::thread th;
     PipeForwarder(void* b, void* p, std::size_t f)
         : bus(b), playback(p), frames(f), stop(0), overflow(0) {}
@@ -3187,7 +3191,14 @@ struct PipeForwarder {
 
 static void pipe_main(PipeForwarder* p) {
     std::vector<float> buf(p->frames * 2);
+    AudioThreadPriority priority;
+    bool requested=false;
     while (!p->stop.load(std::memory_order_relaxed)) {
+        const bool next=p->request_audio_priority.load(std::memory_order_relaxed);
+        if (next!=requested) {
+            requested=next;
+            p->audio_priority_state.store(priority.apply(next),std::memory_order_relaxed);
+        }
         if (!srb_bus_queue_take(p->bus, buf.data(), 100)) continue;
         if (!srb_portaudio_output_push(p->playback, buf.data(), p->frames))
             p->overflow.fetch_add(1, std::memory_order_relaxed);
@@ -3201,6 +3212,16 @@ extern "C" SRB_EXPORT void* srb_pipe_create(void* bus, void* playback, std::size
     try { p->th = std::thread(pipe_main, p); }
     catch (...) { delete p; return NULL; }
     return p;
+}
+
+extern "C" SRB_EXPORT void srb_pipe_set_mmcss(void* handle, int enabled) {
+    if (auto* p=static_cast<PipeForwarder*>(handle))
+        p->request_audio_priority.store(enabled!=0,std::memory_order_relaxed);
+}
+
+extern "C" SRB_EXPORT int srb_pipe_mmcss_state(void* handle) {
+    const auto* p=static_cast<PipeForwarder*>(handle);
+    return p ? p->audio_priority_state.load(std::memory_order_relaxed) : 0;
 }
 
 extern "C" SRB_EXPORT unsigned long long srb_pipe_take_overflow(void* p_) {

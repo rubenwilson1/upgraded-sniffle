@@ -33,8 +33,8 @@ class NativePipeTest(unittest.TestCase):
         bus = NativeBusQueue(native_mixer._lib, FRAMES, bus_cap)
         pb = NativePlaybackQueue(pb_cap)
         pipe = NativePipe(bus, pb)
-        self.addCleanup(pipe.close)
         self.addCleanup(bus.close)
+        self.addCleanup(pipe.close)
         return bus, pb, pipe
 
     def test_pipe_forwards_blocks_in_order(self):
@@ -47,6 +47,22 @@ class NativePipeTest(unittest.TestCase):
         for i in range(1, 4):
             np.testing.assert_array_equal(
                 out[(i - 1) * FRAMES:i * FRAMES], _block(float(i)))
+        self.assertEqual(pipe.take_overflow(), 0)
+
+    def test_priority_toggle_preserves_worker_pcm_and_handle(self):
+        bus, pb, pipe = self._parts()
+        before = pipe.handle
+        for enabled, value in ((True, .25), (False, .75)):
+            pipe.set_mmcss(enabled)
+            want = int(enabled and sys.platform=='win32')
+            end = time.monotonic()+1
+            while pipe.mmcss_state()!=want and time.monotonic()<end:
+                time.sleep(.01)
+            self.assertEqual(pipe.mmcss_state(), want)
+            self.assertEqual(pipe.handle, before)
+            bus.push_latest(_block(value))
+            time.sleep(.15)
+            np.testing.assert_array_equal(_render(pb, FRAMES), _block(value))
         self.assertEqual(pipe.take_overflow(), 0)
 
     def test_pipe_drops_when_playback_full_and_counts(self):

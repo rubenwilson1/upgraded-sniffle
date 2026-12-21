@@ -1237,9 +1237,25 @@ class NativePipe:
                 fn.argtypes, fn.restype = args, restype
                 fn._srb_signature_ready = True
         self.lib = _lib
+        self._prior_request = None
+        self._mmcss_set = getattr(_lib, 'srb_pipe_set_mmcss', None)
+        self._mmcss_state = getattr(_lib, 'srb_pipe_mmcss_state', None)
+        if self._mmcss_set is not None:
+            self._mmcss_set.argtypes, self._mmcss_set.restype = [p, ctypes.c_int], None
+        if self._mmcss_state is not None:
+            self._mmcss_state.argtypes, self._mmcss_state.restype = [p], ctypes.c_int
         self.handle = _lib.srb_pipe_create(bus.handle, playback.handle, z(bus.frames))
         if not self.handle:
             raise MemoryError("Native pipe")
+
+    def set_mmcss(self, enabled):
+        request = bool(enabled) and sys.platform == 'win32'
+        if self.handle and self._mmcss_set is not None and request != self._prior_request:
+            self._mmcss_set(self.handle, request)
+            self._prior_request = request
+
+    def mmcss_state(self):
+        return self._mmcss_state(self.handle) if self.handle and self._mmcss_state is not None else 0
 
     def take_overflow(self):
         if not getattr(self, "handle", None):

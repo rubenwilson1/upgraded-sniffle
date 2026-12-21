@@ -152,8 +152,11 @@ class RemoteAudioController:
                 pcm_states = {}
                 mp3_states = {}
                 mp3_failed = set()
+                from audio_thread_priority import AudioThreadPriority
+                priority = AudioThreadPriority(getattr(self.bus, "audio_priority_requested", lambda: False))
                 try:
                     while not server.stop_event.is_set():
+                        priority.sync()
                         try:
                             block = self.bus.remote_send_queue.get(timeout=.2)
                         except queue.Empty:
@@ -208,6 +211,8 @@ class RemoteAudioController:
                     server.stop()
                     if self.server is server:
                         self.bus.remote_audio.server_enabled = False
+                finally:
+                    priority.close()
             self.bus.remote_audio.server_enabled = True
             self.server_threads = [threading.Thread(target=fn, daemon=True)
                                    for fn in (listen, encode)]

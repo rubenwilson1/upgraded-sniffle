@@ -37,3 +37,31 @@ class EventRecording(unittest.TestCase):
                 if script == 'recording-schedule.py':
                     self.assertIn('intervalo continuo de 42 horas de reloj', result.stdout)
                 print(result.stdout.strip(), flush=True)
+
+
+@unittest.skipUnless(sys.platform == 'win32' and os.environ.get('GITHUB_ACTIONS') == 'true'
+                     and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted',
+                     'Disposable Windows CI only')
+class TrayConsumerPriority(unittest.TestCase):
+    def test_native_pipe_priority_changes_without_reopen(self):
+        proc = subprocess.run([sys.executable,'-m','unittest','native_audio.test_pipe',
+            'native_audio.test_audio_thread_priority','-v'],capture_output=True,text=True,timeout=35)
+        self.assertEqual(proc.returncode,0,proc.stdout+'\n'+proc.stderr)
+        self.assertIn('test_priority_toggle_preserves_worker_pcm_and_handle',proc.stderr)
+        print(proc.stderr.strip(),flush=True)
+
+    def test_restore_actual_tray_paired_under_pressure(self):
+        root=Path(__file__).resolve().parents[1]
+        script=root/'packaging'/'diagnostics'/'tray-consumer-priority.py'
+        for case,extra,order in (('bandeja',(),(False,True)),
+                                  ('bandeja-max',('--dense-list',),(True,False))):
+            for priority in order:
+                with self.subTest(case=case,priority=priority):
+                    args=('--consumer-mmcss',) if priority else ()
+                    result=subprocess.run([sys.executable,'-u',str(script),case,'--mmcss',
+                        '--procesor','--carga',*args,*extra],cwd=root,
+                        env=dict(os.environ,QT_QPA_PLATFORM='windows'),capture_output=True,
+                        text=True,errors='replace',timeout=46)
+                    self.assertEqual(result.returncode,0,result.stdout+'\n'+result.stderr)
+                    row=next(line for line in result.stdout.splitlines() if line.startswith('SRB-UI-PCM '+case+' '))
+                    print('TRAY-CONSUMER-CASE',priority,row,flush=True)

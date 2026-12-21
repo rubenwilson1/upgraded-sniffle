@@ -11,23 +11,7 @@ import subprocess
 import shutil
 
 
-def _enter_audio_mmcss():
-    if sys.platform != 'win32':
-        return None
-    try:
-        import ctypes as c
-        from ctypes import wintypes as w
-        avrt = c.WinDLL('avrt', use_last_error=True)
-        avrt.AvSetMmThreadCharacteristicsW.argtypes = [w.LPCWSTR, c.POINTER(w.DWORD)]
-        avrt.AvSetMmThreadCharacteristicsW.restype = w.HANDLE
-        avrt.AvRevertMmThreadCharacteristics.argtypes = [w.HANDLE]
-        avrt.AvRevertMmThreadCharacteristics.restype = w.BOOL
-        index = w.DWORD()
-        handle = avrt.AvSetMmThreadCharacteristicsW('Audio', c.byref(index))
-        return (avrt, handle) if handle else None
-    except Exception:
-        logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
-        return None
+from audio_thread_priority import enter_audio_mmcss as _enter_audio_mmcss
 
 import numpy as np
 from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, process_deck_audio, virtual_tone, time_pips, decode_pcm16le, NativeBlockingOutput, NativeTrackReader, NativeHipTrack, DeckTimeline, stop_ffmpeg

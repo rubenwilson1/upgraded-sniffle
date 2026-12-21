@@ -31,6 +31,8 @@
 #define SRB_EXPORT __attribute__((visibility("default")))
 #endif
 
+#include "audio_thread_priority.h"
+
 // Piezas ya existentes en la biblioteca (ABI extern "C").
 typedef void (*SrbEngHook)(void* user, float* stereo, std::size_t frames);
 extern "C" void* srb_rr_create();
@@ -948,47 +950,8 @@ extern "C" SRB_EXPORT int srb_cyc_pump_mmcss_state(void* h) {
     return d ? d->pump_mmcss_state.load(std::memory_order_relaxed) : 0;
 }
 
-// Register only this dedicated audio thread, at the existing Audio task level.
-// The Windows thread that registers must also revert, including on shutdown.
-class PumpAudioPriority {
-public:
-    int apply(bool enabled) {
-#if defined(_WIN32)
-        if (!enabled) {
-            if (handle_) { leave_(handle_); handle_ = nullptr; }
-            return 0;
-        }
-        if (!avrt_) avrt_ = LoadLibraryExW(L"avrt.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!avrt_) return 2;
-        const auto enter = reinterpret_cast<Enter>(GetProcAddress(avrt_, "AvSetMmThreadCharacteristicsW"));
-        leave_ = reinterpret_cast<Leave>(GetProcAddress(avrt_, "AvRevertMmThreadCharacteristics"));
-        DWORD task = 0;
-        if (enter && leave_) handle_ = enter(L"Audio", &task);
-        return handle_ ? 1 : 2;
-#else
-        return enabled ? 2 : 0;
-#endif
-    }
-
-    ~PumpAudioPriority() {
-#if defined(_WIN32)
-        apply(false);
-        if (avrt_) FreeLibrary(avrt_);
-#endif
-    }
-
-private:
-#if defined(_WIN32)
-    using Enter = HANDLE (WINAPI*)(LPCWSTR, LPDWORD);
-    using Leave = BOOL (WINAPI*)(HANDLE);
-    HMODULE avrt_ = nullptr;
-    HANDLE handle_ = nullptr;
-    Leave leave_ = nullptr;
-#endif
-};
-
 static void pump_main(CycleDriver* d) {
-    PumpAudioPriority priority;
+    AudioThreadPriority priority;
     bool registered_request = d->pump_mmcss_requested.load(std::memory_order_relaxed);
     d->pump_mmcss_state.store(priority.apply(registered_request), std::memory_order_relaxed);
     const std::chrono::duration<double> tick(double(d->frames) / d->rate);
