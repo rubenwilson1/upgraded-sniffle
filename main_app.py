@@ -11414,10 +11414,25 @@ class RadioAutomationMainWindow(QMainWindow):
         event = pending[0]
         path = event.get('param')
         if (event.get('kind', 'Normal') != 'Normal' or event.get('disabled')
-                or event.get('action') != 'Reproducir Archivo de Audio...'
-                or any(event.get(k) for k in ('_publicidad','_promo_quantity','_enlatado_show','_manual_dispatch'))
-                or self._event_wait_expired(event) or not self._local_hourly_next_file(path)):
+                or event.get('action') not in ('Reproducir Archivo de Audio...', 'Reproducir rotación (.rot)')
+                or any(event.get(k) for k in ('_publicidad','_promo_quantity','_manual_dispatch','_podcast_wait'))
+                or self._event_wait_expired(event)):
             return False
+        if not self._local_hourly_next_file(path):
+            if (not isinstance(path, str) or not os.path.isabs(path) or path.startswith(('//', chr(92)*2))
+                    or not os.path.isfile(path)):
+                return False
+            ext = os.path.splitext(path)[1].lower()
+            if ext == '.m3u':
+                if event.get('m3u_principal') is True and _event_m3u_waits_for_end(event):
+                    return False
+                cached = getattr(self, '_m3u_cache', {}).get(os.path.normcase(os.path.abspath(path)))
+                if not cached or not cached[0] or not self._local_hourly_next_file(cached[0][0]):
+                    return False
+                # Reuse the existing identity and expanded order, without rereading the M3U.
+                event = dict(event, _prepared_m3u=list(cached[0]))
+            elif ext != '.rot':
+                return False
         spare = next((other for other in e.principal_decks if other is not voice), None)
         overlap = max(0., min(float(e.time_fades.get('overlap', 0)),voice.duration_seconds))
         if spare is None or (overlap <= 0 and getattr(e.master_bus,'_ndriver',None) is None):
@@ -11427,7 +11442,8 @@ class RadioAutomationMainWindow(QMainWindow):
             return False
         self._crossfading = True
         try:
-            self._execute_scheduled_event(dict(pending.popleft(), _crossfade_dispatch=True,
+            pending.popleft()
+            self._execute_scheduled_event(dict(event, _crossfade_dispatch=True,
                 _immediate_dispatch=True, _earliest_event_pcm_at=release))
         finally:
             self._crossfading = False

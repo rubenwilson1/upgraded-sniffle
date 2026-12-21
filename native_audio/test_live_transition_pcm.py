@@ -78,13 +78,13 @@ class LiveTransitionPCM(unittest.TestCase):
         self.assertLessEqual(data['fine_overlap_ms']['0.003'],5,data)
         self.assertLessEqual(abs(data['audible_gaps_ms'][0]),10,data)
 
-    def test_pending_bulletin_still_waits_for_full_hour_voice(self):
+    def test_pending_bulletin_applies_hourly_overlap_without_stopping_voice(self):
         data = self.run_lab('latency-event-bridges.py', ['hora','150'], SRB_FIXTURE_LONG_RETURN='1',
                             SRB_FIXTURE_HOUR_BLEND='.10', SRB_FIXTURE_BULLETIN='1', SRB_FIXTURE_FINE_OVERLAP='1')
         self.assertEqual(data['plays'][1][0],'event.wav',data)
-        self.assertEqual(data['pcm_gate_arms'],[],data)
+        self.assertEqual(data['pcm_gate_arms'],[True],data)
         self.assertGreaterEqual(data['voice_tail_rms_ratio'],.90,data)
-        self.assertLessEqual(data['fine_overlap_ms']['0.003'],6,data)
+        self.assertTrue(96 <= data['fine_overlap_ms']['0.003'] <= 105,data)
 
     def test_m3u_that_waits_for_end_does_not_acquire_a_crossfade(self):
         data = self.run_lab('latency-event-bridges.py', ['folder','150'], SRB_FIXTURE_PLANNER_FADE='.1',
