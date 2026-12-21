@@ -94,3 +94,12 @@ class TrayConsumerPriority(unittest.TestCase):
                 if case=='native-procesor-freeze':
                     self.assertIn('pcm_bitwise_equal_frames=32768',proc.stdout)
                 print(proc.stdout.strip(),flush=True)
+
+    def test_native_procesor_hot_snapshots(self):
+        root=Path(__file__).resolve().parents[1]
+        proc=subprocess.run([sys.executable,'-m','unittest','-v',
+            'native_audio.test_native_procesor_snapshot_lab'],cwd=root,
+            capture_output=True,text=True,errors='replace',timeout=36)
+        self.assertEqual(proc.returncode,0,proc.stdout+'\n'+proc.stderr)
+        self.assertIn('Ran 2 tests',proc.stderr)
+        print(proc.stderr.strip(),flush=True)

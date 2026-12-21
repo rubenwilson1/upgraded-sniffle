@@ -1,6 +1,8 @@
 """Off-air test for moving the existing DSP call without changing its sound."""
 import ctypes as c
 import unittest
+import queue
+import threading
 
 import numpy as np
 
@@ -61,6 +63,42 @@ class SnapshotPath(unittest.TestCase):
             self.check_blocks(ref,active,12)
             self.assertEqual(self.prepare(dict(settings,gain=float('nan')),active),0)
             self.check_blocks(ref,active,2)
+
+    def test_concurrent_gain_snapshots_are_applied_as_whole_blocks(self):
+        first=dict(shape='Dance',bands=[3.,2.,1.5,2.],gain=0.)
+        second=dict(first,gain=6.)
+        ratio=10**(6/20)
+        self.assertEqual(self.prepare(first,True),1)
+        ref=BlockProcessor(_lib,self.rate,first)
+        self.addCleanup(ref.close)
+        blocks=self.rng.uniform(-.8,.8,(96,self.frames,2)).astype(np.float32)
+        got=blocks.copy()
+        expected=[ref.process(block) for block in blocks]
+        start=threading.Barrier(2)
+        error=queue.SimpleQueue()
+        def writer():
+            try:
+                start.wait(timeout=4)
+                for i in range(512):
+                    if not self.prepare(second if i%2 else first,True):
+                        raise RuntimeError('valid update refused')
+            except Exception as e:
+                error.put(e)
+        worker=threading.Thread(target=writer,daemon=True)
+        worker.start()
+        start.wait(timeout=4)
+        for block in got:
+            self._run(self.handle,block.ctypes.data,self.frames)
+        worker.join(4)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(error.empty())
+        for actual,baseline in zip(got,expected):
+            if not np.array_equal(actual,baseline):
+                np.testing.assert_allclose(actual,baseline*ratio,rtol=2e-7,atol=1e-8)
+        # After the publisher finishes, the final snapshot must take effect.
+        last=blocks[-1].copy()
+        self._run(self.handle,last.ctypes.data,self.frames)
+        np.testing.assert_allclose(last,ref.process(blocks[-1])*ratio,rtol=2e-7,atol=1e-8)
 
 if __name__=='__main__':
     unittest.main()
