@@ -83,13 +83,30 @@ class WiringTests(unittest.TestCase):
         return match.group(1)
 
     def test_local_shortcuts_are_separate_and_old_global_is_not_registered(self):
-        body = self._method("_setup_window_actions")
-        self.assertIn('"Alt+F4", self._minimize_main_window', body)
+        tray, exit_app = object(), object()
+        window = SimpleNamespace(_minimize_main_window=tray, _exit_application=exit_app)
+        window_context = object()
+
+        class Shortcut:
+            def __init__(self, key, parent):
+                self.key, self.parent = key, parent
+                self.activated = SimpleNamespace(connect=lambda target: setattr(self, 'target', target))
+
+            def setContext(self, value):
+                self.context = value
+
+            def setAutoRepeat(self, value):
+                self.repeat = value
+
+        env = dict(QShortcut=Shortcut, QKeySequence=lambda value: value,
+                   Qt=SimpleNamespace(WindowShortcut=window_context))
+        exec(extract('_setup_window_shortcuts'), env)
+        env['_setup_window_shortcuts'](window)
+        self.assertEqual([(s.key, s.target, s.context, s.repeat, s.parent) for s in window._window_shortcuts],
+                         [('Alt+F4', tray, window_context, False, window),
+                          ('Ctrl+Alt+F4', exit_app, window_context, False, window)])
         self.assertIn("self._show_minimized_tray_icon()", self._method("_minimize_main_window"))
         self.assertIn("self.showMinimized()", self._method("_minimize_main_window"))
-        self.assertIn('"Ctrl+Alt+F4", self._exit_application', body)
-        self.assertIn("Qt.WindowShortcut", body)
-        self.assertIn("setAutoRepeat(False)", body)
         self.assertNotIn("GlobalHotkey", SRC)
         self.assertNotIn("system_hide_shortcut", SRC)
 

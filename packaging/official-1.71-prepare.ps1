@@ -7,7 +7,7 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 $sourceCommit = 'a46269935611445930f049dc8a8b4811cd809a19'
 $changes = @(git diff --name-only $sourceCommit HEAD)
 if ($LASTEXITCODE -ne 0 -or (git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Cannot verify the source revision' }
-$permitted = @('packaging/official-1.71-prepare.ps1', 'packaging/startup-upgrade-smoke.ps1', 'main_app.py', 'native_audio/test_playlist_export.py', 'native_audio/test_event_recording_windows.py', 'packaging/diagnostics/enlatado-alt-p.py', 'native_audio/test_window_visibility_commands.py')
+$permitted = @('packaging/official-1.71-prepare.ps1', 'packaging/startup-upgrade-smoke.ps1', 'main_app.py', 'native_audio/test_playlist_export.py', 'native_audio/test_event_recording_windows.py', 'packaging/diagnostics/enlatado-alt-p.py', 'native_audio/test_window_visibility_commands.py', 'tests/test_hide_shortcut.py')
 if ($changes.Count -ne $permitted.Count -or @($changes | Where-Object { $_ -notin $permitted }).Count -ne 0) {
     throw ('Product or workflow changes found against the exact 600-dev source: ' + ($changes -join ', '))
 }
