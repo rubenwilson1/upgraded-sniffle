@@ -11,6 +11,29 @@ import unittest
                      and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted',
                      'Disposable Windows CI only')
 class EventRecording(unittest.TestCase):
+    def test_bulletin_strict_measuring_controls(self):
+        path=Path(__file__).resolve().parents[1]/'packaging'/'diagnostics'
+        cases=(
+            ('informativo-hourly-pcm.py', ('--retardado','--hour-format','12','--sample-exact-delayed'),0,
+             'PASS signed boundary controls -956,-1,0,+1,+956 samples'),
+            ('locucion-mp3-frontera.py', ('--directo','--hour-format','12','--bad-mp3','--calibrate-preroll'),0,
+             'PASS reject and scheduled first-audio timing stays within 300 ms'),
+            ('locucion-mp3-frontera.py', ('--directo','--hour-format','12','--bad-mp3','--calibrate-preroll','--calibrate-real-delay'),1,
+             'real rejection-to-bulletin latency outside 300 ms'),
+        )
+        for script,args,status,witness in cases:
+            with self.subTest(case=args):
+                r=subprocess.run([sys.executable,'-u',str(path/script),*args],cwd=path.parents[1],
+                    env=dict(os.environ,QT_QPA_PLATFORM='offscreen'),capture_output=True,text=True,errors='replace',timeout=30)
+                log=r.stdout+'\n'+r.stderr
+                print('STRICT-CASE',args,r.returncode,flush=True)
+                print(log,flush=True)
+                self.assertEqual(r.returncode,status,log)
+                self.assertIn(witness,log)
+                if status:
+                    self.assertIn('AUDIT-PCM-METADATA',log)
+        print('PASS strict measurement negative controls',flush=True)
+
     def test_recording_window_rules(self):
         root = Path(__file__).resolve().parents[1]
         proof = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_recording_schedule.py', '-v'],

@@ -14,7 +14,7 @@ class InformativoWindows(unittest.TestCase):
             ('informativo-ui.py',),
             ('exclusiones-fechas-ui.py',),
             ('informativo-hourly-pcm.py', '--directo', '--posiciones'),
-            ('informativo-hourly-pcm.py', '--retardado', '--hour-format', '12'),
+            ('informativo-hourly-pcm.py', '--retardado', '--hour-format', '12', '--sample-exact-delayed'),
             ('informativo-hourly-pcm.py', '--missing-hour'),
             ('locucion-mp3-frontera.py', '--hour-format', '12', '--directo', '--bad-mp3'),
             ('locucion-mp3-frontera.py', '--hour-format', '12', '--directo', '--bad-mp3', '--retardado'),
