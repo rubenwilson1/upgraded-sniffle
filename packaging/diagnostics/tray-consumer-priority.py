@@ -23,14 +23,20 @@ p.add_argument('--carga',action='store_true')
 p.add_argument('--mmcss',action='store_true')
 p.add_argument('--consumer-mmcss',action='store_true')
 p.add_argument('--dense-list',action='store_true')
+p.add_argument('--real-sinks',action='store_true')
+p.add_argument('--os-speech',action='store_true')
+p.add_argument('--restore-method',choices=('tray','action','direct'),default='tray')
 a=p.parse_args()
 with tempfile.TemporaryDirectory(prefix='srb-ui-audio-',ignore_cleanup_errors=True) as tmp:
     os.environ.update(LOCALAPPDATA=tmp,APPDATA=tmp,SRB_MAIN_DATA_DIR=tmp)
     sys.argv[:]=[sys.argv[0],'--profile','UiAudioLab']
     sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
     import accessibility_manager
-    with patch.object(accessibility_manager.AccessibilityManager,'_init_speech',lambda _:None):
+    if a.os_speech:
         import main_app as m
+    else:
+        with patch.object(accessibility_manager.AccessibilityManager,'_init_speech',lambda _:None):
+            import main_app as m
     import native_mixer
     from stream_encoder import encoder_manager
     import audio_thread_priority
@@ -39,7 +45,10 @@ with tempfile.TemporaryDirectory(prefix='srb-ui-audio-',ignore_cleanup_errors=Tr
         setattr(m.RadioAutomationMainWindow,name,lambda *args,**kw:None)
     if sys.platform!='win32':
         m.NativeBusQueue.open=classmethod(lambda cls,n,cap:cls(native_mixer._lib,n,cap))
-    m.sd.query_devices=lambda *a,**kw:[];m.accessibility.speak_player=lambda *a,**kw:None
+    m.sd.query_devices=lambda *a,**kw:[]
+    if not a.os_speech:
+        m.accessibility.speak_player=lambda *a,**kw:None
+    speech_backend={'nvda':bool(m.accessibility._nvda),'sapi':bool(m.accessibility._sapi)}
     m._keep_windows_audio_timing()
     m.BroadcastMasterBus.audio_priority_requested=lambda _: a.consumer_mmcss and m.audio_config.audio_mmcss_enabled
     m.audio_config.audio_mmcss_enabled=a.mmcss
@@ -72,28 +81,32 @@ with tempfile.TemporaryDirectory(prefix='srb-ui-audio-',ignore_cleanup_errors=Tr
     if a.procesor:
         bus._processor_master_override=True
         sink.procesor=True;sink.processed=False
-    encoder_manager.encoders=[sink];encoder_manager.send_audio=lambda wet,**kw:sink.send_audio(wet)
-    bus.recorder=Recorder()
-    if a.procesor:bus.recorder.use_procesor=True
-    def physical_capture(name,pcm):
-        if name=='monitor' and pcm is not None:store('monitor',pcm)
-    bus._output=physical_capture  # deliberately never opens a device
+    halt=threading.Event()
+    real=None;server_reader=None
     m.audio_config.monitor_enabled=True;m.audio_config.monitor_device_id=0
     m.audio_config.output_effects['monitor']['procesor']=a.procesor
     bus.remote_audio.server_enabled=True
     bus.remote_audio.send_sources=['deck_1_Principal']
     bus.remote_server_use_procesor=a.procesor
-    halt=threading.Event()
-    def drain_server():
-        # This sink is instrumented; the matching production registration is
-        # exercised separately in RemoteAudioController's encoding worker.
-        with audio_thread_priority.AudioThreadPriority(bus.audio_priority_requested) as priority:
-            while not halt.is_set():
-                priority.sync()
-                try:pcm=bus.remote_send_queue.get(timeout=.04)
-                except queue.Empty:continue
-                if pcm is not None:store('server',pcm)
-    server_reader=threading.Thread(target=drain_server,daemon=True);server_reader.start()
+    if a.real_sinks:
+        from tray_real_sinks import RealSinks
+        real=RealSinks(m,e,tmp,store)
+        encoder_manager.encoders=real.encoders
+    else:
+        encoder_manager.encoders=[sink];encoder_manager.send_audio=lambda wet,**kw:sink.send_audio(wet)
+        bus.recorder=Recorder()
+        if a.procesor:bus.recorder.use_procesor=True
+        def physical_capture(name,pcm):
+            if name=='monitor' and pcm is not None:store('monitor',pcm)
+        bus._output=physical_capture  # intentionally bypasses physical device
+        def drain_server():
+            with audio_thread_priority.AudioThreadPriority(bus.audio_priority_requested) as priority:
+                while not halt.is_set():
+                    priority.sync()
+                    try:pcm=bus.remote_send_queue.get(timeout=.04)
+                    except queue.Empty:continue
+                    if pcm is not None:store('server',pcm)
+        server_reader=threading.Thread(target=drain_server,daemon=True);server_reader.start()
     source=Path(tmp,'tono.wav')
     t=np.arange(12*fs)/fs
     waveform=np.column_stack((.24*np.sin(2*np.pi*317*t),.23*np.sin(2*np.pi*701*t)))
@@ -164,9 +177,14 @@ while time.monotonic()<end:
         if sys.platform=='win32':
             assert bus._npumped_driver.pump_mmcss_state()==int(a.mmcss),bus._npumped_driver.pump_mmcss_state()
         before=dict(bus._physical_queue_drops)
-        assert set(bus._ndriver_out_attached)>={'encoder:fixture','recording','monitor'},bus._ndriver_out_attached
+        ids={f'encoder:{enc.id}' for enc in encoder_manager.encoders}
+        assert set(bus._ndriver_out_attached)>={'recording','monitor'}|ids,bus._ndriver_out_attached
         if a.procesor:
-            assert {'encoder:fixture','recording','output:monitor','server'} <= bus._procesor_engines.keys(),bus._procesor_engines.keys()
+            assert {'recording','output:monitor','server'}|ids <= bus._procesor_engines.keys(),bus._procesor_engines.keys()
+        if real:
+            assert bus._output_pipes.get('monitor') is not None
+            expected_priority=int(a.consumer_mmcss and a.mmcss and sys.platform=='win32')
+            assert bus._output_pipes['monitor'].mmcss_state()==expected_priority
         baseline=time.perf_counter()
         pump(.30)
         if pressure:take_pressure()
@@ -188,7 +206,11 @@ while time.monotonic()<end:
             hwnd=int(w.winId());w._minimize_main_window();pump(.5)
             assert not w.isVisible() and w._minimized_tray_icon.isVisible()
             w.installEventFilter(filter);w.deck_principal_list.installEventFilter(filter)
-            begin=time.perf_counter();w._minimized_tray_icon.contextMenu().defaultAction().trigger();ended=time.perf_counter()
+            begin=time.perf_counter()
+            if a.restore_method=='tray':w._minimized_tray_icon.contextMenu().defaultAction().trigger()
+            elif a.restore_method=='action':w._minimized_tray_icon.activated.emit(w._minimized_tray_icon.ActivationReason.Trigger)
+            else:w._show_from_hide()
+            ended=time.perf_counter()
             assert int(w.winId())==hwnd and w.isVisible() and not w._minimized_tray_icon.isVisible() and first
             user=ctypes.windll.user32
             assert user.IsWindowVisible(ctypes.c_void_p(hwnd))
@@ -207,7 +229,8 @@ while time.monotonic()<end:
         pump(.65)
         if a.consumer_mmcss:
             assert len(registrations)>=4 and all(registrations.values()),registrations
-        assert bus._npumped_driver.pump_mmcss_state()==int(a.mmcss)
+        if sys.platform=='win32':
+            assert bus._npumped_driver.pump_mmcss_state()==int(a.mmcss)
         phases['principal_focus_ms']=[round((t-begin)*1000,2) for t in focus_events if t>=begin]
         stats={}
         for name in capture:
@@ -222,20 +245,33 @@ while time.monotonic()<end:
             delay_at_ms=[round((ts-begin)*1000,1) for (ts,_),delay in zip(rows[1:],gaps) if delay>1.75*1000*frames/fs]
             phase_gaps=[]
             for channel,hz in enumerate((317,701)):
-                phase=2*np.pi*hz*np.arange(frames)/fs
-                expected=2*np.pi*hz*frames/fs
-                powers=np.array([b[:,channel]@np.exp(-1j*phase) for _,b in rows])
-                clean=(abs(powers[1:])>15)&(abs(powers[:-1])>15)
+                lengths=np.array([len(b) for _,b in rows])
+                expected=2*np.pi*hz*lengths[:-1]/fs
+                powers=np.array([b[:,channel]@np.exp(-2j*np.pi*hz*np.arange(len(b))/fs) for _,b in rows])
+                valid=(abs(powers)/lengths)>.015
+                clean=valid[1:]&valid[:-1]
                 d=np.angle(np.exp(1j*(np.diff(np.angle(powers))-expected)))
                 phase_gaps.append(int(np.count_nonzero(clean & (abs(d)>.1))))
             stats[name]=dict(blocks=len(rows),max_delivery_ms=round(float(max(gaps)),3),
                              late_intervals=int(np.count_nonzero(gaps>1.75*1000*frames/fs)),
                              silence_at_ms=silence_at_ms,delay_at_ms=delay_at_ms,phase_discontinuities=phase_gaps)
         print('SRB-UI-PCM',a.case,dict(gesture_ms=round((ended-begin)*1000,3),phases=phases,outputs=stats,
-              pump_continuous=bus._npumped_driver is not None,procesor=a.procesor,mmcss_state=bus._npumped_driver.pump_mmcss_state(),cpu_pressure=pressure,queue_drops={n:v-before.get(n,0) for n,v in bus._physical_queue_drops.items() if v>before.get(n,0)},ui_real=a.case.startswith('bandeja'),consumer_mmcss=a.consumer_mmcss,registrations=registrations,dense_list=a.dense_list),flush=True)
+              pump_continuous=bus._npumped_driver is not None,procesor=a.procesor,mmcss_state=bus._npumped_driver.pump_mmcss_state(),cpu_pressure=pressure,queue_drops={n:v-before.get(n,0) for n,v in bus._physical_queue_drops.items() if v>before.get(n,0)},ui_real=a.case.startswith('bandeja'),consumer_mmcss=a.consumer_mmcss,registrations=registrations,dense_list=a.dense_list,
+              real_sinks=bool(real),restore_method=a.restore_method,speech_backend=speech_backend),flush=True)
+        if real:
+            pump(1.5)  # enough encoded tail to decode without conflating end-of-stream with restoration
+            for format,audio in real.files_and_wire().items():
+                active=np.array([np.max(np.abs(row))>.015 for row in np.array_split(audio,max(1,len(audio)//frames))])
+                audible=np.flatnonzero(active)
+                assert len(audible)>=50,(format,len(audible))
+                internal=active[audible[0]:audible[-1]+1]
+                print('TRAY-REAL-DESTINATION',format,dict(seconds=round(len(audio)/fs,3),peak=float(np.max(np.abs(audio))),
+                    quiet_internal_blocks=int(np.count_nonzero(~internal))),flush=True)
     finally:
         for worker in workers:
             if worker.poll() is None:worker.terminate()
             worker.wait(timeout=5)
-        halt.set();server_reader.join(1)
+        halt.set()
+        if server_reader:server_reader.join(1)
+        if real:real.close()
         encoder_manager.encoders=[];bus.recorder=e.recorder;e.shutdown()

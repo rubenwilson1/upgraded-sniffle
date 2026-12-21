@@ -65,3 +65,18 @@ class TrayConsumerPriority(unittest.TestCase):
                     self.assertEqual(result.returncode,0,result.stdout+'\n'+result.stderr)
                     row=next(line for line in result.stdout.splitlines() if line.startswith('SRB-UI-PCM '+case+' '))
                     print('TRAY-CONSUMER-CASE',priority,row,flush=True)
+
+    def test_tray_icon_activation_with_shipping_wav_codecs_and_remote_receiver(self):
+        root=Path(__file__).resolve().parents[1]
+        script=root/'packaging'/'diagnostics'/'tray-consumer-priority.py'
+        for priority in (False,True):
+            with self.subTest(priority=priority):
+                args=('--consumer-mmcss',) if priority else ()
+                proc=subprocess.run([sys.executable,'-u',str(script),'bandeja-max','--mmcss','--procesor',
+                    '--carga','--dense-list','--real-sinks','--os-speech','--restore-method','action',*args],
+                    cwd=root,env=dict(os.environ,QT_QPA_PLATFORM='windows'),capture_output=True,
+                    text=True,errors='replace',timeout=75)
+                self.assertEqual(proc.returncode,0,proc.stdout+'\n'+proc.stderr)
+                for fmt in ('wav','mp3','aac'):
+                    self.assertIn('TRAY-REAL-DESTINATION '+fmt+' ',proc.stdout)
+                print('TRAY-ICON-REAL-SINKS',priority,proc.stdout.strip(),flush=True)
