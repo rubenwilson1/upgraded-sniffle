@@ -14,6 +14,7 @@ class EventRecording(unittest.TestCase):
     def test_bulletin_strict_measuring_controls(self):
         path=Path(__file__).resolve().parents[1]/'packaging'/'diagnostics'
         cases=(
+            ('pcm_cold_spectral_witness.py', (),0,'PASS EARLY-NEWS-RESIDUE retained window'),
             ('informativo-hourly-pcm.py', ('--retardado','--hour-format','12','--sample-exact-delayed'),0,
              'PASS signed boundary controls -956,-1,0,+1,+956 samples'),
             ('locucion-mp3-frontera.py', ('--directo','--hour-format','12','--bad-mp3','--calibrate-preroll'),0,
