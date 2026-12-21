@@ -56,12 +56,12 @@ def shot(wnd,name):
     try:
         assert ctypes.windll.user32.PrintWindow(wnd,target.GetSafeHdc(),2) or ctypes.windll.user32.PrintWindow(wnd,target.GetSafeHdc(),0)
         data=bmp.GetBitmapBits(True)
-        image=QImage(data,w,h,w*4,QImage.Format_RGB32).mirrored(False,True)
+        image=QImage(data,w,h,w*4,QImage.Format_RGB32)
         assert image.save(str(out/(name+'.png')))
     finally:
         target.DeleteDC();dc.DeleteDC();win32gui.ReleaseDC(wnd,src);win32gui.DeleteObject(bmp.GetHandle())
 
-with tempfile.TemporaryDirectory(prefix='SRB-Tutorial-') as temp:
+with tempfile.TemporaryDirectory(prefix='SRB-Tutorial-',ignore_cleanup_errors=True) as temp:
     file=Path(temp)/'ServiciosRadioBroadcaster_Setup_DEV.exe'
     url='https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v1.70.597-dev/ServiciosRadioBroadcaster_Setup_DEV.exe'
     urllib.request.urlretrieve(url,str(file));assert hashlib.file_digest(file.open('rb'),'sha256').hexdigest()==expected
@@ -80,7 +80,7 @@ with tempfile.TemporaryDirectory(prefix='SRB-Tutorial-') as temp:
                 shot(wnd,'01-02-acceso-directo');click(wnd,('siguiente',));continue
             if any(t=='instalar' for t in info):
                 shot(wnd,'01-03-listo-para-instalar');click(wnd,('instalar',));break
-            click(wnd,('siguiente',));wnd=wait_wizard()
+            shot(wnd,f'01-paso-opcional-{step:02}');click(wnd,('siguiente',));wnd=wait_wizard()
         end=time.monotonic()+130
         while time.monotonic()<end:
             wnd=wizard('setup')
@@ -88,6 +88,6 @@ with tempfile.TemporaryDirectory(prefix='SRB-Tutorial-') as temp:
                 shot(wnd,'01-04-finalizar');break
             time.sleep(.25)
         else:raise AssertionError('El instalador no presentó Finalizar')
-        process.terminate()
+        process.terminate();process.wait(timeout=12)
     finally:
         if process.poll() is None:process.kill()

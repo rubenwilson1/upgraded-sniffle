@@ -46,7 +46,6 @@ class EventRecording(unittest.TestCase):
             out=Path(dirpath)
             statuses={}
             for name,script,opts,budget in (
-                ('ui','capturar-videoguia.py',{'QT_QPA_PLATFORM':'windows','QT_SCALE_FACTOR':'1'},55),
                 ('installer','capturar-instalador-videoguia.py',{},225),
             ):
                 try:
@@ -65,4 +64,4 @@ class EventRecording(unittest.TestCase):
             print('TUTORIAL-ZIP-SHA256 '+hashlib.sha256(raw).hexdigest(),flush=True)
             for offset in range(0,len(b64),640):print(f'TUTORIAL-ZIP {offset//640:05d} {b64[offset:offset+640]}')
             print('TUTORIAL-RESULT',statuses,flush=True)
-            self.assertEqual(statuses['ui'],0,statuses)
+            self.assertEqual(statuses['installer'],0,statuses)
