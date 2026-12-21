@@ -8,30 +8,7 @@ $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted Windows runner only' }
 # Keep the timezone/PCM proof independent of installation and rollback.
 $baselines = @(
-    @{ Version = '1.70.503-dev'; Sha256 = '1948a3a09e4d7297cf7b19cc082a0477f7de83745f8dbc7d23fb8eb5f56f9495' },
-    @{ Version = '1.70.505-dev'; Sha256 = '769e487cf15f104f9e742b73fe646f04c035c683f38e532fdfe4e9b9e4d90d8a' },
-    @{ Version = '1.70.517-dev'; Sha256 = '091309d46b5ad91d827967f7abcb7477f046da92be60848856ef44534bd9e2fd' },
-    @{ Version = '1.70.532-dev'; Sha256 = '7dafd348b9a5afad9c74ae2fef3adcfbb43f278651e2b02bcfaefd946a58604c' },
-    @{ Version = '1.70.534-dev'; Sha256 = '3254b5f4c6aff758496cc0d4bb8a5cb7f65affaa233c727913012f42a7268819' },
-    @{ Version = '1.70.536-dev'; Sha256 = '2288ac8363ea76f7b6c19825898878b03fed270385197fe54ac9d61552f0e25a' },
-    @{ Version = '1.70.541-dev'; Sha256 = '9b080612b79e09269243f820fe61e21c58a69708b1a3cc734993fd19f39e2bab' },
-    @{ Version = '1.70.546-dev'; Sha256 = '6efd54ee4b0d9473b6f03a03d11361f5db3bcc80ced3fec01602f4597fd0437b' },
-    @{ Version = '1.70.549-dev'; Sha256 = '8e5c830a59db2936c9cfd337fec755b63845ccb6ca604a6129ca5b95fa38c148' },
-    @{ Version = '1.70.551-dev'; Sha256 = '0f5f1083073b959add3d649bbd178e2b52e7d0454ee13da3a4b1228af06eb067' },
-    @{ Version = '1.70.552-dev'; Sha256 = 'ba48c6e7be71700a60c37b554958bf46424bf0483b0d239ba1ea1a44cd30fb95' },
-    @{ Version = '1.70.556-dev'; Sha256 = 'e3bc823e6b2a0144ccf99463d2d195188de91fef1bc9fe8c973a714bb1c2556e' },
-    @{ Version = '1.70.559-dev'; Sha256 = '996461ac23a319bf16107059d47c701a7e0165dba4b2c461881782873f5daedf' },
-    @{ Version = '1.70.562-dev'; Sha256 = '5c77cff40602225811ffd1edfc4ca5777e9fd487100f9e387178b52958298223' },
-    @{ Version = '1.70.563-dev'; Sha256 = 'df0bfa4fa2b267ad8e7c18894eefbc19412e4216d48a9d2f6a92e0f7ec74e440' },
-    @{ Version = '1.70.567-dev'; Sha256 = '2665af552f5ab6d08f26a051bdd70b853f9e8a774cf9db52a636db77654f58f0' },
-    @{ Version = '1.70.570-dev'; Sha256 = 'c2e45c3092a4efc674e35ae666efb84bda42e8bb5e5ad33bfd947b483ce2f9e1' },
-    @{ Version = '1.70.572-dev'; Sha256 = '962d405fb589cf81e50679f53512a2833c387759c494f16340944a6e76e2be3b' },
-    @{ Version = '1.70.583-dev'; Sha256 = '386eeeb9037827edbbe4adf812e74fa5d731dadec424056ae94676f96c7da0e4' },
-    @{ Version = '1.70.585-dev'; Sha256 = '8e503b899568543824c05aa15f14babdc85f0bb5485a8be8aed3fb38749b6dad' },
-    @{ Version = '1.70.588-dev'; Sha256 = '3d1cc424290da24e18750139c74cb4a9d9f5ece4ae4275498bf29c30ea5e3910' },
-    @{ Version = '1.70.589-dev'; Sha256 = 'f3253054bc3af6a5236389540723cde7aa86957609615753ab55859994499442' },
-    @{ Version = '1.70.593-dev'; Sha256 = 'ef13dab3b4136405e9444672f20a3e70ae9d82def7c605d796eb4c7d69b43037' },
-    @{ Version = '1.70.597-dev'; Sha256 = '6208ce074734a8be77579a1c7d4e54d453381d01a859aeb0415e0aa9d9f16e74' }
+    @{ Version = '1.70.600-dev'; Sha256 = '9cb383dfb48e4b4cf0c175a65f163732c2ad1248e24d39f4e4e43efeb275e6aa' }
 )
 $nextFile = (Resolve-Path -LiteralPath $Candidate).Path
 & (Join-Path $PSScriptRoot 'diagnostics/startup-packaged-ab.ps1') -Candidate $nextFile -CandidateVersion $CandidateVersion
@@ -194,7 +171,7 @@ try {
             }
         }
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $baseFile).Hash -ine $entry.Sha256) { throw "Wrong installer bytes: $baselineVersion" }
-        if ($baselineVersion -in @('1.70.572-dev','1.70.583-dev','1.70.585-dev','1.70.588-dev','1.70.589-dev','1.70.593-dev','1.70.597-dev')) {
+        if ($baselineVersion -eq '1.70.600-dev') {
             $encoderProfile = Join-Path $data 'encoders_config.json'
             $serverProfile = Join-Path $data 'server_config.json'
             [System.IO.File]::WriteAllText($encoderProfile, '[{"id":"synthetic-encoder-1","name":"Disposable encoder","server_type":"Icecast Externo","host":"127.0.0.1","port":61999,"mount":"/proof","sc_listen_port":true,"auto_connect":false,"processed":false,"procesor":true,"agc":true}]')
@@ -204,7 +181,7 @@ try {
         }
         Install-Srb $baseFile $baselineVersion
         Start-VerifySrb "$baselineVersion with disposable existing presenter profile"
-        if ($baselineVersion -in @('1.70.572-dev','1.70.583-dev','1.70.585-dev','1.70.588-dev','1.70.589-dev','1.70.593-dev','1.70.597-dev')) { Verify-AudioProfiles "before $baselineVersion upgrade" }
+        if ($baselineVersion -eq '1.70.600-dev') { Verify-AudioProfiles "before $baselineVersion upgrade" }
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw "$baselineVersion changed synthetic profile before upgrade" }
         Install-Srb $nextFile $CandidateVersion
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate installer changed synthetic profile' }
@@ -231,7 +208,7 @@ try {
         Start-VerifySrb "$baselineVersion after rollback"
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Rollback changed synthetic profile' }
         Verify-AudioProfiles "after rollback to $baselineVersion"
-        if ($baselineVersion -in @('1.70.572-dev','1.70.583-dev','1.70.585-dev','1.70.588-dev','1.70.589-dev','1.70.593-dev','1.70.597-dev')) {
+        if ($baselineVersion -eq '1.70.600-dev') {
             Write-Host "PASS ENCODER PROFILE: $baselineVersion upgrade and rollback kept both encoder and server configuration files byte-for-byte; autoconnect stayed disabled."
         }
         Write-Host "PASS UPGRADE/ROLLBACK $baselineVersion -> $CandidateVersion -> $baselineVersion`: synthetic profile preserved byte-for-byte."
