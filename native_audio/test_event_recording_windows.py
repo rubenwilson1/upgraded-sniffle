@@ -11,6 +11,28 @@ import unittest
                      and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted',
                      'Disposable Windows CI only')
 class EventRecording(unittest.TestCase):
+    def test_delayed_and_invalid_mp3_timing_audit(self):
+        root=Path(__file__).resolve().parents[1]
+        path=root/'packaging'/'diagnostics'
+        tests=(
+            ('delayed-original', 'informativo-hourly-pcm.py', ('--retardado','--hour-format','12'), 5),
+            ('delayed-reference', 'informativo-hourly-pcm.py', ('--retardado','--hour-format','12','--reference-marker'), 5),
+            ('invalid-original', 'locucion-mp3-frontera.py', ('--hour-format','12','--directo','--bad-mp3'), 6),
+            ('invalid-calibrate', 'locucion-mp3-frontera.py', ('--hour-format','12','--directo','--bad-mp3','--calibrate-preroll'), 2),
+        )
+        failures=[]
+        for label,script,args,count in tests:
+            for index in range(1,count+1):
+                print('ANALYSIS-CASE',label,index,flush=True)
+                proc=subprocess.run([sys.executable,'-u',str(path/script),*args],cwd=root,
+                    env=dict(os.environ,QT_QPA_PLATFORM='offscreen'),capture_output=True,text=True,errors='replace',timeout=45)
+                print(proc.stdout,proc.stderr,flush=True)
+                print('ANALYSIS-EXIT',label,index,proc.returncode,flush=True)
+                if proc.returncode and label!='invalid-calibrate':
+                    failures.append((label,index))
+        print('ANALYSIS-FAILURES',failures,flush=True)
+        self.assertEqual(failures,[],'Unmodified checks and exact reference diagnostics')
+
     def test_recording_window_rules(self):
         root = Path(__file__).resolve().parents[1]
         proof = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_recording_schedule.py', '-v'],

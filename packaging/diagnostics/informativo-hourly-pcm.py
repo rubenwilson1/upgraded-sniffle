@@ -26,6 +26,21 @@ import accessibility_manager
 with patch.object(accessibility_manager.AccessibilityManager, '_init_speech', lambda self: None):
     import main_app as m
 sys.excepthook = sys.__excepthook__
+
+# Collect reproducible synthetic PCM, leaving all original assertions intact.
+def save_pcm_evidence(reason, pcm, fs):
+    import base64,hashlib,zlib
+    raw=np.asarray(pcm,dtype='<f4').tobytes()
+    b64=base64.b64encode(zlib.compress(raw,9)).decode('ascii')
+    print('AUDIT-PCM-METADATA',dict(reason=reason,rate=fs,length=len(raw)//4,sha256=hashlib.sha256(raw).hexdigest()),flush=True)
+    for start in range(0,len(b64),24576):
+        print(f'AUDIT-PCM-B64 {start//24576:04d} {b64[start:start+24576]}',flush=True)
+
+def _save_failure(tp, obj, tb):
+    if 'pcm' in globals(): save_pcm_evidence('original or independent diagnostic assertion failed',pcm,fs)
+    sys.__excepthook__(tp,obj,tb)
+sys.excepthook=_save_failure
+
 for key in ('_startup_services', '_start_configured_remote_server', '_start_remote_services', '_check_updates'):
     setattr(m.RadioAutomationMainWindow, key, lambda *_, **__: None)
 from stream_encoder import encoder_manager
@@ -45,6 +60,7 @@ with_toks = '--tocks' in arguments
 renewed_news = '--boletin-renovado' in arguments
 long_renewed_news = '--boletin-renovado-largo' in arguments
 renewed_news = renewed_news or long_renewed_news
+strict_refs = '--reference-marker' in arguments
 news_freq = 1379 if renewed_news else 2123 if with_toks else 1031
 trace_clock = VoiceHandoffTrace(arguments[1:])
 trace_clock.install(m)
@@ -112,10 +128,10 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     for p,f,length in ((hour,317,1.0),(bulletin,1031 if renewed_news else news_freq,70. if long_renewed_news else .7)):
         if p==hour and missing:continue
         t=np.arange(round(fs*length))/fs;y=.26*np.sin(2*np.pi*f*t)
-        if with_toks or (renewed_news and p==hour):
+        if strict_refs or with_toks or (renewed_news and p==hour):
             y=add_fixture_marker(y,fs,outgoing=p==hour)
         sf.write(p,np.column_stack((y,y)),fs)
-    traces=capture_input_pcm(e,(hour,bulletin),fs) if renewed_news or with_toks else None
+    traces=capture_input_pcm(e,(hour,bulletin),fs) if strict_refs or renewed_news or with_toks else None
     m3u.write_text(bulletin.name+'\n',encoding='utf-8')
     original=dict(name='Informativo aislado',action='Reproducir Archivo de Audio...',param=str(m3u),kind='Normal',
                  schedules=[dict(time='14:00:00',days=[0])],immediate=immediate)
@@ -219,6 +235,18 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     coefficients=windows@np.linalg.pinv(basis).T
     bands=np.linalg.norm(coefficients.reshape(-1,len(frequencies),2),axis=2)
     voice,news,promos=[np.flatnonzero(bands[:,i]>.075) for i in range(3)]
+    if strict_refs:
+        av, an=[np.concatenate(traces[str(f)]) for f in (hour,bulletin)]
+        res=decoded_boundary(pcm,fs,av,an,int(voice[-1]+1)*n,int(news[0])*n)
+        for delta in (-1,0,1):
+            edge=len(av)+delta; model=np.zeros(edge+len(an),dtype=np.float32)
+            model[:len(av)]+=av; model[edge:edge+len(an)]+=an
+            observed=decoded_boundary(model,fs,av,an,len(av),edge)
+            assert observed['gap_samples']==delta,(delta,observed)
+        print('AUDIO-RETARDADO-EXACT',res,flush=True)
+        if res['gap_samples']!=0:
+            save_pcm_evidence('independent reference detected signed separation',pcm,fs)
+        assert res['gap_samples']==0,res
     if renewed_news:
         assert np.max(bands[:,3])<.025, ('sonó el boletín antiguo',float(np.max(bands[:,3])))
         print('PASS boletín renovado: solo el MP3 nuevo y después de la voz',flush=True)
