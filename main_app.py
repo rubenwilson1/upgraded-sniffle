@@ -56,6 +56,7 @@ import presentador
 import informativo
 from programme_exclusions import (DateExclusionFields, ExclusionsDialog, describe_exclusion_dates,
                                   excluded, programme_status, weekly_slots)
+from fade_handoff import CUE_FILE_NAME, cue_for_path, load_verified_cues
 import podcast_fades
 from timelist import parse_two_digit_list, cartesian_pairs
 from playlist_export import FILTER as PLAYLIST_EXPORT_FILTER, resolve_destination as export_destination, write_playlist as write_playlist_export
@@ -9029,6 +9030,14 @@ class RadioAutomationMainWindow(QMainWindow):
         self._shortcuts = []
 
         saved_playlist = ConfigManager.load(self.audio_engine)
+        # An optional catalog supplies verified musical points; it never edits media
+        # or replaces the visible advance. It is independent of the profile schema.
+        def load_music_cues(engine, manifest):
+            result = load_verified_cues(manifest)
+            if result:
+                engine.verified_music_cues = result
+        threading.Thread(target=load_music_cues, args=(self.audio_engine, os.path.join(DATA_DIR, CUE_FILE_NAME)),
+                         name='verificar-puntos-musicales', daemon=True).start()
         self._ddns_service = DdnsService()
         self._ddns_service.configure(self.audio_engine.system_settings.get('ddns_providers', []) or [])
         self._ddns_timer = QTimer(self)
@@ -11387,7 +11396,7 @@ class RadioAutomationMainWindow(QMainWindow):
             overlap=fades["overlap"] if fades["enabled"] else 0,
             trim_silence=e.should_trim_silence(track_text),
             silence_db=e.fade_settings.get("silence_db", -50),
-            handoff_cue=getattr(e, 'verified_music_cues', {}).get(track_text) if fades['enabled'] and fades['overlap'] > 0 else None,
+            handoff_cue=cue_for_path(getattr(e, 'verified_music_cues', {}), track_text) if fades['enabled'] and fades['overlap'] > 0 else None,
             **handoff_audio,
         )
         self._playing_resolved_path = track_text
@@ -12110,7 +12119,7 @@ class RadioAutomationMainWindow(QMainWindow):
             sintonias_fades = self.audio_engine.playback_fade_options(resolved)
             sintonias_fades['overlap'] = self._sintonias_return_overlap(resolved)
             if sintonias_fades['overlap'] > 0:
-                sintonias_fades['handoff_cue'] = getattr(self.audio_engine, 'verified_music_cues', {}).get(resolved)
+                sintonias_fades['handoff_cue'] = cue_for_path(getattr(self.audio_engine, 'verified_music_cues', {}), resolved)
             self.audio_engine.player_sintonias.play_track(
                 resolved,
                 -2,
@@ -12606,7 +12615,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 send_to_broadcast=True, config=audio_config,
                 **self._time_fade_args(),
                 **({'transition_on_tail': True, 'drain_on_natural_end': True,
-                    'handoff_cue': getattr(self.audio_engine, "verified_music_cues", {}).get(filepath)} if exclusive else {}),
+                    'handoff_cue': cue_for_path(getattr(self.audio_engine, "verified_music_cues", {}), filepath)} if exclusive else {}),
             )
             deck = self.audio_engine.player_principal
             self._time_fade_token = (deck, deck._play_token)
@@ -14279,7 +14288,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     trim_silence=e.should_trim_silence(path),
                     silence_db=e.fade_settings.get("silence_db", -50))
         if options['overlap'] > 0:
-            cue = getattr(e, 'verified_music_cues', {}).get(path)
+            cue = cue_for_path(getattr(e, 'verified_music_cues', {}), path)
             if cue is not None:
                 options['handoff_cue'] = cue
         return options

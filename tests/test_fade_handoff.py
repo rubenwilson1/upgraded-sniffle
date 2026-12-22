@@ -1,8 +1,10 @@
+import hashlib
+import json
 import tempfile
 from pathlib import Path
 import unittest
 
-from fade_handoff import MusicCue, audible_anchor
+from fade_handoff import MusicCue, audible_anchor, cue_for_path, load_verified_cues
 
 
 class FadeHandoffTests(unittest.TestCase):
@@ -39,3 +41,20 @@ class FadeHandoffTests(unittest.TestCase):
             self.assertTrue(cue.matches(media))
             newer.replace(media)
             self.assertFalse(cue.matches(media))
+
+    def test_profile_catalog_rejects_replacement_and_ambiguous_marks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            media = root / 'track.wav'
+            media.write_bytes(b'original')
+            config = root / 'puntos-musicales.json'
+            row = dict(path=str(media), sha256=hashlib.sha256(b'original').hexdigest(),
+                       point_seconds=17.19, protected_until_seconds=17)
+            def load(rows):
+                config.write_text(json.dumps(dict(version=1, media=rows)), encoding='utf-8')
+                return load_verified_cues(config)
+            self.assertEqual(load_verified_cues(config), {})
+            self.assertEqual(cue_for_path(load([row]), str(media)).point_seconds, 17.19)
+            self.assertEqual(load([row, dict(row, point_seconds=18)]), {})
+            media.write_bytes(b'modified')
+            self.assertEqual(load([row]), {})
