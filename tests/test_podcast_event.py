@@ -62,6 +62,7 @@ def _make_cls(data_dir, registered):
     tree = ast.parse(src)
     fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_download_podcast_event")
     fin = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_finish_podcast_download")
+    prep = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_prepare_queued_hourly_podcast")
     dur = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_parse_feed_duration")
     probe = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_probe_remote_mp3_duration")
     kbps = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_mp3_bitrate_kbps")
@@ -82,7 +83,8 @@ def _make_cls(data_dir, registered):
     exec(ast.get_source_segment(src, dur), ns)
     exec(ast.get_source_segment(src, probe), ns)
     exec("class _C:\n    " + ast.get_source_segment(src, fn).replace("\n", "\n    ")
-         + "\n    " + ast.get_source_segment(src, fin).replace("\n", "\n    "), ns)
+         + "\n    " + ast.get_source_segment(src, fin).replace("\n", "\n    ")
+         + "\n    " + ast.get_source_segment(src, prep).replace("\n", "\n    "), ns)
     return ns["_C"]
 
 
@@ -291,6 +293,47 @@ class PodcastEventTests(unittest.TestCase):
         self.assertEqual(self.registered, {"https://ejemplo.test/ep1.mp3": 3600.0})
         self.assertEqual(self.opened, [url])
         self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "podcasts")))
+
+    def test_hourly_rss_prepares_only_head_once_and_keeps_ticket_in_place(self):
+        head=dict(action="Reproducir podcast (RSS)", kind="Normal", _informativo_due=True,
+                  param="https://ejemplo.test/feed.xml")
+        next_event={'name':'No se mueve este evento'}
+        self.obj._pending_scheduled_events=deque([head,next_event])
+        self.obj._protected_hourly_voice=(types.SimpleNamespace(cue_anchor_from_eof=lambda token: .7),12)
+        self.obj._pending_event_dispatch_blocker=lambda **kwargs:None
+        self.obj._event_wait_expired=lambda ev:False
+        calls=[]
+        self.obj._download_podcast_event=calls.append
+        self.obj._prepare_queued_hourly_podcast()
+        self.obj._prepare_queued_hourly_podcast()
+        self.assertEqual(len(calls),1)
+        self.assertIs(self.obj._pending_scheduled_events[0],head)
+        self.assertIs(self.obj._pending_scheduled_events[1],next_event)
+        self.assertIs(head['_podcast_wait'],calls[0]['_podcast_wait'])
+        # A slow result cannot insert a fresh play after this pass expired.
+        self.obj._pending_scheduled_events.popleft()
+        self.obj._finish_podcast_download((calls[0], 'stream+http://127.0.0.1/synthetic', ''))
+        self.assertEqual(list(self.obj._pending_scheduled_events),[next_event])
+
+    def test_hourly_rss_skips_expired_or_exclusive_rows_and_unmarked_voice(self):
+        prepare=self.obj._prepare_queued_hourly_podcast
+        self.obj._pending_event_dispatch_blocker=lambda **kwargs:None
+        for case in ('expired','overlay','immediate','remote','unmarked','not_news','disabled'):
+            with self.subTest(case=case):
+                item=dict(action="Reproducir podcast (RSS)", kind="Normal", _informativo_due=True,
+                          param="https://ejemplo.test/feed.xml")
+                if case=='overlay':item['kind']='Superpuesto'
+                if case=='immediate':item['immediate']=True
+                if case=='not_news':item['_informativo_due']=False
+                if case=='disabled':item['disabled']=True
+                self.obj._pending_scheduled_events=deque([item])
+                self.obj._protected_hourly_voice=(types.SimpleNamespace(cue_anchor_from_eof=lambda token: None if case=='unmarked' else .7),12)
+                self.obj._event_wait_expired=lambda ev:case=='expired'
+                self.obj._pending_event_dispatch_blocker=lambda **kw:'recepción automática' if case=='remote' else None
+                def unexpected(*_): self.fail('Se preparó RSS fuera de su turno')
+                self.obj._download_podcast_event=unexpected
+                prepare()
+                self.assertNotIn('_podcast_wait',item)
 
     def test_parse_feed_duration(self):
         src = (Path(__file__).resolve().parents[1] / "main_app.py").read_text(encoding="utf-8")

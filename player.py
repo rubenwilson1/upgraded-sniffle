@@ -209,8 +209,11 @@ class PrimedPodcast:
             self.reader = None
             raise
 
+    def ready_for_rate(self, rate):
+        return self.rate == rate and self.reader is not None
+
     def take(self, rate):
-        if self.rate != rate or self.reader is None:
+        if not self.ready_for_rate(rate):
             return None
         reader, self.reader = self.reader, None
         return reader

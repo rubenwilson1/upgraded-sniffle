@@ -11506,7 +11506,11 @@ class RadioAutomationMainWindow(QMainWindow):
                     or not voice.is_playing or voice._play_token != token):
                 return False
             path = selected
-        if not self._local_hourly_next_file(path):
+        prepared_feed = (isinstance(path, str) and path.startswith('stream+')
+            and event.get('_informativo_due') and event.get('_podcast_hourly_prepare')
+            and event.get('_podcast_reader') is not None
+            and event['_podcast_reader'].ready_for_rate(e.master_bus.sample_rate))
+        if not prepared_feed and not self._local_hourly_next_file(path):
             if (not isinstance(path, str) or not os.path.isabs(path) or path.startswith(('//', chr(92)*2))
                     or not os.path.isfile(path)):
                 return False
@@ -12796,6 +12800,27 @@ class RadioAutomationMainWindow(QMainWindow):
         self._programme_poll_at = mono + 0.5
         self._on_clock_tick()
 
+    def _prepare_queued_hourly_podcast(self):
+        """Warm a due bulletin without changing its seat in the wait queue."""
+        state = getattr(self, '_protected_hourly_voice', None)
+        pending = self._pending_scheduled_events
+        if not state or not pending:
+            return
+        deck, token = state
+        lookup = getattr(deck, 'cue_anchor_from_eof', None)
+        if not lookup or lookup(token) is None:
+            return
+        head = pending[0]
+        if (head.get('action') != 'Reproducir podcast (RSS)' or head.get('kind', 'Normal') != 'Normal'
+                or not head.get('_informativo_due') or head.get('disabled') or head.get('_podcast_wait')
+                or any(head.get(k) for k in ('_manual_dispatch', '_publicidad', 'block', 'immediate'))
+                or self._event_wait_expired(head)
+                or self._pending_event_dispatch_blocker(hourly_handoff=state) is not None):
+            return
+        head['_podcast_wait'] = object()
+        head['_podcast_hourly_prepare'] = True
+        self._download_podcast_event(dict(head))
+
     def _prepare_upcoming_event_audio(self, now):
         from scheduled_audio_prep import ScheduledAudioPrep, safe_local_audio
         if self._event_lock:
@@ -12860,6 +12885,9 @@ class RadioAutomationMainWindow(QMainWindow):
             self._prefetch_event_m3u()
             self._prefetch_event_podcasts()
         self._finish_deferred_hourly_announcement()
+        prepare_podcast = getattr(self, '_prepare_queued_hourly_podcast', None)
+        if prepare_podcast is not None:
+            prepare_podcast()
         prepare = getattr(self, '_prepare_upcoming_event_audio', None)
         if prepare is not None:
             prepare(native_clock.now())
@@ -14032,9 +14060,9 @@ class RadioAutomationMainWindow(QMainWindow):
                             # event to the scheduler, so the running audio can continue.
                             engine = getattr(self, 'audio_engine', None)
                             options = engine.podcast_fade_options(sub.get('param'))[1] if engine is not None else {}
-                            if options.get('fade_out', 0) > 0:
+                            if options.get('fade_out', 0) > 0 or sub.get('_podcast_hourly_prepare'):
                                 from player import PrimedPodcast
-                                decoder = PrimedPodcast(url, engine.master_bus.sample_rate, options['fade_out'])
+                                decoder = PrimedPodcast(url, engine.master_bus.sample_rate, options.get('fade_out', 0))
                                 sub = dict(sub, _podcast_reader=decoder)
                             self.podcast_ready.emit((sub, "stream+" + url, ""))
                         except Exception:
