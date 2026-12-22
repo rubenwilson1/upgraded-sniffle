@@ -360,16 +360,14 @@ jobs:
           }
           python -u packaging/diagnostics/fundidos-controles.py
           if ($LASTEXITCODE -ne 0) { throw 'Controles de fundido' }
-          foreach ($trial in @('global','carpeta','sintonias-ida','sintonias-vuelta')) {
-            $argsTrial = switch ($trial) {
-              'global' { @('principal') }
-              'carpeta' { @('principal','--folder-type','Indicativo','--folder-subdir','--global-five') }
-              'sintonias-ida' { @('sintonias') }
-              'sintonias-vuelta' { @('sintonias-principal') }
-            }
-            python -u packaging/diagnostics/latency-playlist-pcm.py @argsTrial --out 0 --duration 5 --overlap .10 --music-cue 4.40
-            if ($LASTEXITCODE -ne 0) { throw "PCM $trial" }
-          }
+          python -u packaging/diagnostics/latency-playlist-pcm.py principal --out 0 --duration 5 --overlap .10 --music-cue 4.40
+          if ($LASTEXITCODE -ne 0) { throw 'PCM global' }
+          python -u packaging/diagnostics/latency-playlist-pcm.py principal --folder-type Indicativo --folder-subdir --global-five --out 0 --duration 5 --overlap .10 --music-cue 4.40
+          if ($LASTEXITCODE -ne 0) { throw 'PCM carpeta' }
+          python -u packaging/diagnostics/latency-playlist-pcm.py sintonias --out 0 --duration 5 --overlap .10 --music-cue 4.40
+          if ($LASTEXITCODE -ne 0) { throw 'PCM sintonias ida' }
+          python -u packaging/diagnostics/latency-playlist-pcm.py sintonias-principal --out 0 --duration 5 --overlap .10 --music-cue 4.40
+          if ($LASTEXITCODE -ne 0) { throw 'PCM sintonias vuelta' }
           $env:SRB_FIXTURE_EVENT_INPUT_CUE = '2.35'
           $env:SRB_HOUR_EXPECT_LEAD = '.65'
           foreach ($trial in @('playlist','folder')) {
