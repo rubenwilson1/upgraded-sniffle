@@ -142,24 +142,40 @@ class ScheduledAudioPrep:
             if self._active is not None:
                 self._next = None if job == self._active else job
                 return False
-            if self._ready and self._ready[0] == path:
+            previous = self._ready if self._ready and self._ready[0] == path else None
+            if previous is not None and not self._detached_stream:
                 return False
             self._active=job
-            self._ready=None
+            if previous is None:
+                self._ready=None
 
         def work():
             candidate=job
+            retained=previous
             while candidate is not None:
                 source, stream = candidate
-                if self._detached_stream:
+                unchanged = False
+                if retained is not None:
+                    try:
+                        # A bulletin can be replaced after FTP while keeping its
+                        # file name. Recheck on the worker, not the clock tick.
+                        unchanged = playback_cache_key(source) == retained[1]
+                    except OSError:
+                        pass
+                if unchanged:
+                    prepared=retained
+                elif self._detached_stream:
                     prepared=self._load(source,streaming=stream,detached_stream=True)
                 else:
                     prepared=self._load(source, streaming=True) if stream else self._load(source)
                 with self._lock:
                     next_path=self._next
                     self._next=None
+                    if unchanged and self._ready is not retained:
+                        prepared=None  # The player may have consumed it during the stat.
                     self._ready=prepared if next_path is None else None
                     self._active=next_path
+                retained=None
                 candidate=next_path
 
         threading.Thread(target=work,name='preparar-audio-local',daemon=True).start()

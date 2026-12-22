@@ -125,6 +125,51 @@ class ScheduledAudioPrepTest(unittest.TestCase):
             self.assertTrue(pending.closed)
 
 
+    def test_detached_bulletin_refreshes_replaced_same_name_before_take(self):
+        path=self.root/'bulletin.mp3'
+        replacement=self.root/'new.mp3'
+        sf.write(path,np.tile(self.samples,8),44100)
+        sf.write(replacement,np.tile(-self.samples,8),44100)
+        expected,rate=sf.read(replacement,dtype='float32',always_2d=True)
+        prior=path.read_bytes()
+        final=replacement.read_bytes()
+        prep=ScheduledAudioPrep(detached_stream=True)
+        self.assertTrue(prep.offer(str(path),allow_mp3=True,streaming=True))
+        self.reach_idle(prep)
+        replacement.replace(path)  # The detached cache retains no source file handle.
+        self.assertNotEqual(prior,final)
+        self.assertTrue(prep.offer(str(path),allow_mp3=True,streaming=True))
+        self.reach_idle(prep)
+        decoded,actual_rate=prep.take(str(path))
+        np.testing.assert_array_equal(decoded,expected)
+        self.assertEqual(actual_rate,rate)
+        self.assertEqual(path.read_bytes(),final)
+
+    def test_detached_bulletin_recheck_does_not_reload_or_republish_consumed_pcm(self):
+        from scheduled_audio_prep import playback_cache_key
+        prep=ScheduledAudioPrep(detached_stream=True)
+        self.assertTrue(prep.offer(self.original,streaming=True))
+        self.reach_idle(prep)
+        entered=threading.Event()
+        release=threading.Event()
+        def stat(path):
+            if threading.current_thread().name=='preparar-audio-local':
+                entered.set()
+                release.wait(1)
+            return playback_cache_key(path)
+        with patch('scheduled_audio_prep.playback_cache_key',side_effect=stat), patch.object(prep,'_load',wraps=prep._load) as load:
+            self.assertTrue(prep.offer(self.original,streaming=True))
+            try:
+                self.assertTrue(entered.wait(.7))
+                self.assertIsNotNone(prep.take(self.original))
+            finally:
+                release.set()
+            self.reach_idle(prep)
+            self.assertIsNone(prep.take(self.original))
+            load.assert_not_called()
+
+
+
 class ProgrammePollingTest(unittest.TestCase):
     def test_short_poll_only_processes_new_second_or_housekeeping_deadline(self):
         import ast
