@@ -48,8 +48,17 @@ if (-not (Test-Path -LiteralPath $iscc)) { throw 'Inno Setup is not available' }
 if ($LASTEXITCODE -ne 0) { throw 'Building the official installer failed' }
 $path = (Resolve-Path -LiteralPath 'installer-output/ServiciosRadioBroadcaster_Setup.exe').Path
 $metadata = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($path)
-if ($metadata.ProductVersion -ne '1.71.0' -or (Get-Item -LiteralPath $path).Length -lt 200MB) {
-    throw "Wrong official installer metadata: $($metadata.ProductVersion)"
+$resourceVersion = [string]$metadata.ProductVersion
+if ($private) {
+    # Inno Setup pads the text version resource with ASCII spaces. Compare
+    # the exact revision after stripping only that fixed resource padding.
+    $resourceVersion = $resourceVersion.TrimEnd([char]0x20)
 }
+$size = (Get-Item -LiteralPath $path).Length
+if ($resourceVersion -cne '1.71.0') {
+    throw "Wrong official installer version: [$resourceVersion] from resource [$($metadata.ProductVersion)]"
+}
+if ($size -lt 200MB) { throw "Official installer too small: $size bytes" }
+Write-Host "PASS INSTALLER RESOURCE: version [$resourceVersion], $size bytes."
 Write-Host "PASS OFFICIAL SOURCE: 1.71.0 from exact 600-dev product $sourceCommit; adjustments: $adjustment."
 $path
