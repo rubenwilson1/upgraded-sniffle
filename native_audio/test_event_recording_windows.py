@@ -73,6 +73,7 @@ class EventRecording(unittest.TestCase):
                 self.assertIn(marker, result.stdout)
                 if script == 'recording-schedule.py':
                     self.assertIn('intervalo continuo de 42 horas de reloj', result.stdout)
+                    self.assertIn('PASS ACTION RECORDING: two WAV captures, protected manual recording, unchanged legacy rules', result.stdout)
                 print(result.stdout.strip(), flush=True)
 
     def test_hourly_real_audio_adheres_to_next_track_lead(self):

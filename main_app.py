@@ -629,6 +629,7 @@ from server import integrated_server, IntegratedServerDialog
 from local_recorder import LocalRecorder
 from recording_schedule import (RecordingSchedule, SETTINGS_KEY as RECORDING_SCHEDULE_KEY,
                                 settings as recording_schedule_settings)
+from recording_actions import SETTINGS_KEY as RECORDING_ACTIONS_KEY, action_rows as recording_action_rows
 from gate import NoiseGateEffect, MicGateConfigDialog
 from delay import StereoDelayEffect, MicDelayConfigDialog
 from rever import StereoReverbEffect, MicReverbConfigDialog, get_lfilter
@@ -6971,7 +6972,8 @@ class AudioSettingsDialog(QDialog):
         automatic_layout = QVBoxLayout(automatic_recording)
         automatic_layout.setContentsMargins(0, 0, 0, 0)
         self.recording_schedule_panel = RecordingSchedulePanel(
-            automatic_recording, self.engine.system_settings.get(RECORDING_SCHEDULE_KEY))
+            automatic_recording, self.engine.system_settings.get(RECORDING_SCHEDULE_KEY),
+            self.engine.system_settings.get(RECORDING_ACTIONS_KEY))
         automatic_layout.addWidget(self.recording_schedule_panel)
         l_rec.addRow(automatic_recording)
         audio_tabs.addTab(tab_rec, "Grabador local")
@@ -8770,6 +8772,10 @@ class AudioSettingsDialog(QDialog):
         new_recording_schedule = self.recording_schedule_panel.value()
         if new_recording_schedule != recording_schedule_settings(old_recording_schedule[1]):
             system[RECORDING_SCHEDULE_KEY] = new_recording_schedule
+        old_recording_actions = (RECORDING_ACTIONS_KEY in system, system.get(RECORDING_ACTIONS_KEY))
+        new_recording_actions = self.recording_schedule_panel.action_value()
+        if new_recording_actions != recording_action_rows(old_recording_actions[1]):
+            system[RECORDING_ACTIONS_KEY] = new_recording_actions
         import enlatados
         edited_enlatados = self.enlatados_panel.value()
         if edited_enlatados != enlatados.settings(old_enlatados):
@@ -8808,6 +8814,10 @@ class AudioSettingsDialog(QDialog):
                 system[RECORDING_SCHEDULE_KEY] = old_recording_schedule[1]
             else:
                 system.pop(RECORDING_SCHEDULE_KEY, None)
+            if old_recording_actions[0]:
+                system[RECORDING_ACTIONS_KEY] = old_recording_actions[1]
+            else:
+                system.pop(RECORDING_ACTIONS_KEY, None)
             if old_ddns is None:
                 system.pop('ddns_providers', None)
             else:
@@ -10068,7 +10078,8 @@ class RadioAutomationMainWindow(QMainWindow):
             recorder.stop_recording()
             logging.getLogger('programme').info('Grabación automática: finalizada')
         self._recording_schedule.tick(native_clock.now(),
-            self.audio_engine.system_settings.get(RECORDING_SCHEDULE_KEY), recorder, start, stop)
+            self.audio_engine.system_settings.get(RECORDING_SCHEDULE_KEY), recorder, start, stop,
+            action_data=self.audio_engine.system_settings.get(RECORDING_ACTIONS_KEY))
 
     def _toggle_recording(self):
         recorder = self.audio_engine.recorder
