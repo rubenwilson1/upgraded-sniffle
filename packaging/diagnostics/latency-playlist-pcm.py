@@ -1,6 +1,8 @@
 """PCM characterization of automatic Principal handoffs, with an isolated profile."""
 from argparse import ArgumentParser
 from pathlib import Path
+import hashlib
+import json
 import logging
 import os
 import sys
@@ -91,9 +93,16 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
         for file,x in ((first,x1),(second,x2),(spare,-x2)):
             sf.write(file,np.column_stack((x,x)),fs)
         if a.music_cue is not None:
-            from fade_handoff import MusicCue
+            from fade_handoff import CUE_FILE_NAME, cue_for_path, load_verified_cues
             assert 0 < a.overlap < a.music_cue < duration
-            e.verified_music_cues[str(first)] = MusicCue.bind(first, point=a.music_cue, protected_until=0)
+            manifest = root / CUE_FILE_NAME
+            manifest.write_text(json.dumps({'version': 1, 'media': [{
+                'path': str(first), 'sha256': hashlib.sha256(first.read_bytes()).hexdigest(),
+                'point_seconds': a.music_cue, 'protected_until_seconds': 0,
+            }]}), encoding='utf-8')
+            e.verified_music_cues = load_verified_cues(manifest)
+            cue = cue_for_path(e.verified_music_cues, str(first))
+            assert cue and cue.matches(first), 'The exact outgoing fixture did not load its marker'
         e.time_announcement_enabled=False; e.toks_settings['enabled']=False
         e.fade_settings.update(enabled=True,curve=a.curve,**{'in':a.fade_in,'out':5. if a.global_five else a.out,
                                                               'overlap':5. if a.global_five else a.overlap},

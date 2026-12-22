@@ -124,14 +124,22 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
         e.fade_settings.update(enabled=False, overlap=0.)
         e.folder_fades = [dict(folder=str(root), type='Música', enabled=True, **{'in':0., 'out':.5, 'overlap':.25})]
         assert e.fades_for(first)['enabled'], e.folder_fades
-    if point := os.environ.get('SRB_FIXTURE_EVENT_INPUT_CUE'):
-        from fade_handoff import MusicCue
-        if mode == 'folder':
-            e.folder_fades[0]['overlap'] = .10
-        e.verified_music_cues[first] = MusicCue.bind(first, point=float(point), protected_until=0)
-    if point := os.environ.get('SRB_FIXTURE_EVENT_RETURN_CUE'):
-        from fade_handoff import MusicCue
-        e.verified_music_cues[event] = MusicCue.bind(event, point=float(point), protected_until=0)
+    input_cue = os.environ.get('SRB_FIXTURE_EVENT_INPUT_CUE')
+    return_cue = os.environ.get('SRB_FIXTURE_EVENT_RETURN_CUE')
+    if input_cue and mode == 'folder':
+        e.folder_fades[0]['overlap'] = .10
+    if input_cue or return_cue:
+        from fade_handoff import CUE_FILE_NAME, cue_for_path, load_verified_cues
+        marks = [{'path': str(path), 'sha256': hashlib.sha256(Path(path).read_bytes()).hexdigest(),
+                  'point_seconds': float(point), 'protected_until_seconds': 0}
+                 for path, point in ((first, input_cue), (event, return_cue)) if point]
+        manifest = root / CUE_FILE_NAME
+        manifest.write_text(json.dumps({'version': 1, 'media': marks}), encoding='utf-8')
+        e.verified_music_cues = load_verified_cues(manifest)
+        for mark in marks:
+            path = mark['path']
+            cue = cue_for_path(e.verified_music_cues, path)
+            assert cue and cue.matches(path), 'The exact bridge fixture did not load its marker'
     exact='14:00:00'  if hourly else '13:59:58'
     immediate = os.environ.get('SRB_FIXTURE_EVENT_IMMEDIATE') == '1'
     e.scheduled_events=[dict(name='Evento de prueba',param=event,action='Reproducir Archivo de Audio...',kind='Normal',immediate=immediate,schedules=[dict(time=exact,days=[0])])] if with_event else []
