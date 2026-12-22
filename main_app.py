@@ -10978,6 +10978,14 @@ class RadioAutomationMainWindow(QMainWindow):
         ad_retiring = getattr(self, '_publicidad_retiring', None)
         if ad_retiring is not None and (ad_retiring[0].deck_num,ad_retiring[1]) == (deck_num,play_token):
             self._publicidad_retiring = None
+            waiting = getattr(self, '_publicidad_waiting_cross', None)
+            self._publicidad_waiting_cross = None
+            if waiting is not None and waiting[0] == ad_retiring:
+                _, runtime, active, token, candidate = waiting
+                if (runtime is getattr(self, '_publicidad_runtime', None)
+                        and active is getattr(self, '_publicidad_playing_deck', None)
+                        and runtime.cross_candidate(token) == candidate):
+                    self._publicidad_try_cross(runtime, active, token, retrying=True)
             return  # A retiring ad deck never advances the programme or the block.
         if deck_num == 6:
             if play_token is not None and play_token == getattr(self, "_pause_return_token", None):
@@ -11397,7 +11405,7 @@ class RadioAutomationMainWindow(QMainWindow):
         cache.offer(path, allow_mp3=allow_mp3, streaming=streaming, formats=formats)
         return True
 
-    def _hourly_pcm_release(self, voice, token, spare, overlap):
+    def _hourly_pcm_release(self, voice, token, spare, overlap, *, future_only=False):
         e = self.audio_engine
         played_at, duration = voice.first_submit_at, voice.duration_seconds
         if played_at is None or duration <= 0:
@@ -11412,7 +11420,8 @@ class RadioAutomationMainWindow(QMainWindow):
             else:
                 times.append(at - period / 2 if overlap > 0 else at + period)
             anchor.set()
-        if not voice.schedule_tail_anchor(token, overlap, tail_arrival):
+        anchor_options = {'future_only': True} if future_only else {}
+        if not voice.schedule_tail_anchor(token, overlap, tail_arrival, **anchor_options):
             return None
         def release_song():
             # transition_ready is sent when PCM is buffered, not when it is
@@ -17319,7 +17328,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         log.warning("Presentador: terminó el bloque %s a las %s; vuelta pendiente antes de la música",
                     block.get("name", ""), now.strftime("%H:%M:%S"))
 
-    def _publicidad_try_cross(self, runtime, deck, token):
+    def _publicidad_try_cross(self, runtime, deck, token, *, retrying=False):
         candidate = runtime.cross_candidate(token)
         prep = getattr(self, '_publicidad_cross_prep', None)
         if (candidate is None or prep is None or runtime.state.get('actual_start') is None
@@ -17329,7 +17338,15 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         bus = e.master_bus
         spare = next((d for d in e.principal_decks if d is not deck), None)
         first_pcm = getattr(deck, 'first_submit_at', None)
-        if spare is None or spare.is_playing or first_pcm is None or getattr(bus, '_ndriver', None) is None:
+        if (spare is None or not deck.is_playing or deck._play_token != token
+                or first_pcm is None or getattr(bus, '_ndriver', None) is None):
+            return False
+        retiring = getattr(self, '_publicidad_retiring', None)
+        if spare.is_playing:
+            if not retrying and retiring == (spare,spare._play_token):
+                # One retry only, owned by this precise outgoing/retiring pair.
+                # Do not take the preloaded item or advance the block yet.
+                self._publicidad_waiting_cross = (retiring, runtime, deck, token, candidate)
             return False
         payload = prep.take(candidate[1])
         if not isinstance(payload, tuple):
@@ -17338,11 +17355,15 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         overlap = min(deck.fade_parameters[2], deck.duration_seconds / 2, len(samples) / (2 * rate))
         if overlap < .01:
             return False
+        if retrying:
+            if bus.source_buffer_frames(spare.source_id):
+                return False  # A drain timeout is not an available output.
+            bus.clear_source(spare.source_id)  # Do not reuse its previous ingress gate/cursor.
         bus.reserve_local_source(spare.source_id)
         def play_next(path, remaining):
             if remaining is not None and remaining <= overlap + bus.block_size / bus.sample_rate:
                 return None  # Leave the actual-start closure timer in charge.
-            release = self._hourly_pcm_release(deck, token, spare, overlap)
+            release = self._hourly_pcm_release(deck, token, spare, overlap, future_only=retrying)
             if release is None:
                 return None
             self._publicidad_retiring = (deck, token)
@@ -17365,6 +17386,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 e.master_bus.clear_source(e.player_intro.source_id)
         deck = e.player_principal
         self._publicidad_playing_deck = deck
+        self._publicidad_waiting_cross = None
         generated_tone = (os.path.normcase(os.path.dirname(path)) == os.path.normcase(os.path.join(DATA_DIR, 'tonos_dtmf'))
                           and os.path.basename(path).startswith('publicidad_'))
         personal = None if generated_tone else e.folder_rule(path)
@@ -17401,6 +17423,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         deck = getattr(self, "_publicidad_playing_deck", None)
         retiring = getattr(self, '_publicidad_retiring', None)
         self._publicidad_retiring = None
+        self._publicidad_waiting_cross = None
         if retiring is not None and retiring[0]._play_token == retiring[1]:
             retiring[0].stop()
             self.audio_engine.master_bus.clear_source(retiring[0].source_id)

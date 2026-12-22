@@ -829,11 +829,13 @@ class AudioPlayerDeck:
         self._handoff_pcm_anchor = None
         self._tail_pcm_anchor = None
 
-    def schedule_tail_anchor(self, token, seconds_before_end, callback):
+    def schedule_tail_anchor(self, token, seconds_before_end, callback, *, future_only=False):
         """Report the actual submitted sample position within this track's tail."""
         with self._stream_lock:
             if self._play_token != token or not self.is_playing or self._timeline is None:
                 return False
+            if future_only and self._submitted_media >= self.duration_seconds - seconds_before_end:
+                return False  # Never reinterpret a submitted boundary as an immediate or late entry.
             self._tail_pcm_anchor = (seconds_before_end, callback)
             return True
 

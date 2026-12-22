@@ -15,14 +15,18 @@ from unittest.mock import patch
 
 import numpy as np
 import soundfile as sf
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QTimer, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 p = ArgumentParser()
-p.add_argument('scenario', choices=('bloque', 'desactivada', 'atajo', 'tono', 'duracion-sin-tono', 'duracion-primera-cuna', 'fundidos-archivo', 'jingles-tonos-prioridad', 'inmediato-vencido','fundidos-jingle-cuna','fundidos-cuna-jingle','fundidos-carpetas-rotacion'))
+p.add_argument('scenario', choices=('bloque', 'desactivada', 'atajo', 'tono', 'duracion-sin-tono', 'duracion-primera-cuna', 'fundidos-archivo', 'jingles-tonos-prioridad', 'inmediato-vencido','fundidos-jingle-cuna','fundidos-cuna-jingle','fundidos-carpetas-rotacion','fundidos-encadenados','fundidos-encadenados-tarde'))
 p.add_argument('--observe-missing-cross',action='store_true')
 a = p.parse_args()
+chain=a.scenario.startswith('fundidos-encadenados')
+late=a.scenario.endswith('-tarde')
+folders='fundidos-carpetas-rotacion'
+individual=('fundidos-jingle-cuna','fundidos-cuna-jingle',folders)
 with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
     root = Path(tmp)
     tempfile.tempdir = tmp
@@ -110,12 +114,21 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                                         wait_minutes=2, immediate=False))
             config['spots'][0]['scheduled_slots']['minutes'] = [0,1]
             fake_now = fake_now.replace(hour=11, minute=59, second=59)
-        if a.scenario in ('fundidos-jingle-cuna','fundidos-cuna-jingle','fundidos-carpetas-rotacion'):
+        if a.scenario in individual or chain:
             jfolder=root/'jingles';jfolder.mkdir()
             sf.write(spot,tone(317,.85),fs)
             jingle=jfolder/'jingle.wav';sf.write(jingle,tone(683,.85),fs)
             config['block'].update(jingles=[dict(name='Jingle',file=str(jingle),anchor='opening' if a.scenario!='fundidos-cuna-jingle' else 'after-last-spot')],actions=[])
             config['fillers']=[]
+            if chain:
+                ending=jfolder/'termina.wav'
+                sf.write(ending,tone(931,.85),fs)
+                final=jfolder/'despues-del-tono.wav'
+                sf.write(final,tone(1091,.42),fs)
+                config['block']['jingles'].extend([
+                    dict(name='Último jingle',file=str(ending),anchor='after-last-spot'),
+                    dict(name='Tras el tono',file=str(final),anchor='after-tone',target='9')])
+                config['block']['actions']=[dict(kind='DTMF',value='9',after='closing',time='00:03')]
             spot_folder=root
             if a.scenario=='fundidos-carpetas-rotacion':
                 # The December copy confirms the folder source type, not these
@@ -135,20 +148,43 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                               dict(folder=str(folder),recursive=False,enabled=True,type='Publicidad',curve='linear',
                                    overlap=0, **{'in':.08,'out':.22})]
         calls=[]
-        if a.scenario in ('fundidos-jingle-cuna','fundidos-cuna-jingle','fundidos-carpetas-rotacion'):
+        if a.scenario in individual or chain:
             first_jingle = a.scenario!='fundidos-cuna-jingle'
             e.fade_settings.update(enabled=True,overlap=.50,**{'in':.25,'out':.31})
             e.folder_fades=[dict(folder=str(jfolder),recursive=False,enabled=True,type='Indicativo',curve='linear',overlap=.26 if first_jingle else 0.,**{'in':.11,'out':.22}),
-                dict(folder=str(spot_folder),recursive=False,enabled=True,type='Publicidad',curve='linear',overlap=0. if first_jingle else .18,**{'in':.19,'out':.33})]
+                dict(folder=str(spot_folder),recursive=False,enabled=True,type='Publicidad',curve='linear',overlap=.18 if chain else 0. if first_jingle else .18,**{'in':.19,'out':.33})]
             proof=root/'perfil-fundidos-propios.json'
             assert m.ConfigManager.save(e,playlist_items=[],path=str(proof))
             e.folder_fades=[];m.ConfigManager.load(e,path=str(proof))
-            assert [r['overlap'] for r in e.folder_fades]==([.26,0.] if first_jingle else [0.,.18])
+            assert [r['overlap'] for r in e.folder_fades]==([.26,.18] if chain else [.26,0.] if first_jingle else [0.,.18])
             for deck in e.principal_decks:
                 def trace(*args, original=deck.play_track, deck_number=deck.deck_num, **kw):
                     calls.append((Path(args[0]).name,deck_number,kw.get('fade_in',0),kw.get('fade_out',0),kw.get('overlap',0)))
                     return original(*args, **kw)
                 deck.play_track=trace
+        waits=[]
+        if chain:
+            # Hold only the retirement delivery (PCM continues). The live GUI
+            # may also receive this event well after the producer requested a cross.
+            finish=w._on_deck_track_finished
+            tried=w._publicidad_try_cross
+            decisions=[]
+            def trace_cross(runtime,deck,token,**kwargs):
+                accepted=tried(runtime,deck,token,**kwargs)
+                if kwargs.get('retrying'):
+                    decisions.append((accepted,round(deck._submitted_media,3)))
+                return accepted
+            w._publicidad_try_cross=trace_cross
+            bridge=e.signal_bridge
+            bridge.track_finished.disconnect(finish)
+            def finish_on_gui(number,token):
+                retiring=getattr(w,'_publicidad_retiring',None)
+                if retiring is not None and (retiring[0].deck_num,retiring[1])==(number,token) and late and not waits:
+                    waits.append((number,token))
+                    QTimer.singleShot(210,lambda: finish(number,token))
+                else:
+                    finish(number,token)
+            bridge.track_finished.connect(finish_on_gui,Qt.ConnectionType.QueuedConnection)
         # Do not start a timing assertion while the new Qt window and mixer are
         # still handling initial queued setup. This does not alter the ad timer.
         warm = time.monotonic() + 1.5
@@ -273,7 +309,29 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                 assert all(b > a for a, b in zip(onsets, onsets[1:])), onsets
                 assert len(closes) == 1 and closes[0] >= 1., closes
                 print('PASS Publicidad: orden ascendente, jingles y tonos en posiciones y cierre natural', onsets, flush=True)
-            elif a.scenario in ('fundidos-jingle-cuna','fundidos-cuna-jingle','fundidos-carpetas-rotacion'):
+            elif chain:
+                fs_chain=(683,317,931,852,1477,1091)
+                basis=np.array([fn(2*np.pi*hz*t) for hz in fs_chain for fn in (np.sin,np.cos)]).T
+                energy=np.linalg.norm((pcm[:len(pcm)//n*n].reshape(-1,n)@np.linalg.pinv(basis).T).reshape(-1,len(fs_chain),2),axis=2).T
+                runs=[]
+                for values in (*energy[:3],np.minimum(energy[3],energy[4]),energy[5]):
+                    hits=np.flatnonzero(values>.038)
+                    hits=[r for r in np.split(hits,np.flatnonzero(np.diff(hits)>2)+1) if len(r)>=3]
+                    assert len(hits)==1 and len(hits[0])>=9,(calls, [len(r) for r in hits], [float(x.max()) for x in energy])
+                    runs.append(hits[0])
+                start=[int(r[0])*20 for r in runs]
+                overlaps=[len(np.intersect1d(x,y))*20 for x,y in zip(runs,runs[1:])]
+                print('PUBLICIDAD-CADENA',dict(late=late,waits=waits,retry=decisions,calls=calls,start_ms=start,overlap_ms=overlaps),flush=True)
+                assert [(r[0],r[2],r[3],r[4]) for r in calls[:3]]==[('jingle.wav',.11,.22,.26),('cuna.wav',.19,.33,.18),('termina.wav',.11,.22,0.)],calls
+                assert len(calls)==5 and calls[3][0].startswith('publicidad_') and calls[3][2:]==(0,0,0) and calls[4][0]=='despues-del-tono.wav' and calls[4][2:]==(.11,.22,0), calls
+                assert start==sorted(set(start)) and 60<=overlaps[0]<=260 and overlaps[2:]==[0,0],(start,overlaps)
+                if late:
+                    assert waits and overlaps[1]==0 and calls[1][1]==calls[2][1],(waits,calls,overlaps)
+                    assert len(decisions)==1 and not decisions[0][0] and decisions[0][1]>=.67, decisions
+                else:
+                    assert 60<=overlaps[1]<=180 and calls[0][1]==calls[2][1],(calls,overlaps)
+                    assert not decisions or (len(decisions)==1 and decisions[0][0]), decisions
+            elif a.scenario in individual:
                 jh=np.flatnonzero(filler_a>.018); ch=np.flatnonzero(spot_a>.018)
                 both=np.flatnonzero((filler_a>.035)&(spot_a>.035));
                 print('FUNDIDOS-DISTINTOS',dict(calls=calls,both_ms=len(both)*20,
