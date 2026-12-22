@@ -14,6 +14,8 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from cryptography import x509
 
@@ -102,9 +104,72 @@ def check_lego(executable, folder, authority_env, challenge, root_ca):
     print(f'PASS Lego {major}: HTTP-01, emisión, renovación y ambos HTTPS por cadena y nombre', flush=True)
 
 
+def check_broadcaster_ui(executable, folder, authority_env, challenge, root_ca):
+    from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QMessageBox, QPushButton
+    folder.mkdir()
+    env = dict(authority_env, LEGO_HTTP_ADDRESS=f'127.0.0.1:{challenge}',
+               SRB_PROFILE_DIR=str(folder), QT_QPA_PLATFORM='offscreen')
+    with patch.dict(os.environ, env, clear=True):
+        import server
+        app = QApplication.instance() or QApplication([])
+        dialog = server.IntegratedServerDialog()
+        def request(encoder_port, expect_error):
+            messages = []
+            draft = {'enabled': False, 'domain': HOST, 'acme_email': EMAIL,
+                     'acme_exe': str(executable), 'cert': '', 'key': ''}
+            before = dict(draft)
+            def exercise(page):
+                page.show()
+                app.processEvents()
+                button = next(b for b in page.findChildren(QPushButton)
+                              if b.text().startswith('Solicitar o renovar certificado'))
+                assert button.isVisible() and button.isEnabled()
+                button.click()
+                deadline = time.monotonic()+45
+                while not button.isEnabled() and time.monotonic() < deadline:
+                    app.processEvents()
+                    time.sleep(.02)
+                assert button.isEnabled(), 'El diálogo no volvió de Lego a tiempo'
+                key = QDialogButtonBox.Cancel if expect_error else QDialogButtonBox.Ok
+                page.findChild(QDialogButtonBox).button(key).click()
+                return page.result()
+            class LabProbe(socket.socket):
+                def bind(self, address):
+                    if address == ('0.0.0.0', 80):
+                        return super().bind(('127.0.0.1', 0))
+                    raise AssertionError('Unexpected address for the lab preflight')
+            probe = SimpleNamespace(socket=LabProbe, AF_INET=socket.AF_INET, SOCK_STREAM=socket.SOCK_STREAM)
+            with patch.object(server, 'socket', probe), \
+                 patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes), \
+                 patch.object(QMessageBox, 'warning', side_effect=lambda _, title, text: messages.append((title,text))), \
+                 patch.object(QDialog, 'exec', exercise):
+                dialog._configure_tls(encoder_port=encoder_port, draft=draft)
+            if expect_error:
+                assert len(messages) == 1 and 'otra versión' in messages[0][1], messages
+                assert draft == before and not (folder/'acme'/str(encoder_port)/HOST/'certificates').exists()
+            else:
+                assert not messages, messages
+                assert draft['enabled'] and Path(draft['cert']).is_file() and Path(draft['key']).is_file()
+                test_tls(draft['cert'], draft['key'], root_ca)
+        actual = port()
+        request(actual, False)
+        legacy = port()
+        assert legacy != actual
+        legacy_store = folder/'acme'/str(legacy)/HOST/'accounts'/'synthetic-ca'/EMAIL
+        (legacy_store/'keys').mkdir(parents=True)
+        legacy_file = legacy_store/'account.json'
+        legacy_file.write_text('{"registration": {}}', encoding='utf-8')
+        before = legacy_file.read_bytes()
+        request(legacy, True)
+        assert legacy_file.read_bytes() == before and (legacy_store/'keys').is_dir()
+        dialog.close()
+        print('PASS recorrido Broadcaster: emisión HTTPS; almacén anterior rechazado e intacto', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--pebble', required=True, type=Path)
+    parser.add_argument('--broadcaster-ui', action='store_true')
     parser.add_argument('lego', nargs='+', type=Path)
     opts = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='srb-lego-test-') as tmp, socketserver.ThreadingTCPServer(('127.0.0.1', 0), LocalDNS) as dns:
@@ -147,6 +212,9 @@ def main():
                            NO_PROXY='127.0.0.1', no_proxy='127.0.0.1')
                 for index, lego in enumerate(opts.lego):
                     check_lego(lego.resolve(), folder/f'lego-{index}', env, challenge, trust)
+                if opts.broadcaster_ui:
+                    lego5 = next(lego.resolve() for lego in opts.lego if lego_major(lego.resolve()) == 5)
+                    check_broadcaster_ui(lego5, folder/'broadcaster-profile', env, challenge, trust)
             except Exception:
                 log.seek(0)
                 print(log.read()[-2500:], file=sys.stderr)
