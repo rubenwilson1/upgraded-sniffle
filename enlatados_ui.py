@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMessageBox, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
-from enlatados import (apply_live_order, clock_times, dated_positions, enabled, folder_files, make_times,
+from enlatados import (apply_live_order, clock_times, dated_positions, enabled, folder_audio_key, make_times,
                         next_folder_selection, programme_source, source_choices, unique_files)
 from enlatados_folder_state import FolderMonitor, snapshot
 from publicidad_ui import Table
@@ -260,7 +260,7 @@ class ProgramaEnlatadoDialog(QDialog):
         self.folder_status = QLabel()
         self.folder_status.setWordWrap(True)
         layout.addWidget(self.folder_status)
-        note = QLabel('Cada pase reproduce un archivo. Si se sustituye con el mismo nombre, conserva su puesto. Si el archivo sigue ausente al estabilizarse la carpeta, avanza el siguiente. Aleatorio incluye las subcarpetas.')
+        note = QLabel('Cada pase reproduce un archivo. Si se sustituye con el mismo nombre, conserva su puesto. Si el archivo sigue ausente al estabilizarse la carpeta, avanza el siguiente. La lista incluye los archivos de las subcarpetas.')
         note.setWordWrap(True)
         layout.addWidget(note)
         buttons = QHBoxLayout()
@@ -292,7 +292,7 @@ class ProgramaEnlatadoDialog(QDialog):
     def hideEvent(self,event):
         self._folder_fallback.stop()
         self._folder_debounce.stop()
-        self._sync_folder_watch('')
+        self._sync_folder_watch(())
         super().hideEvent(event)
 
     def _folder_tab_changed(self,*_):
@@ -302,16 +302,16 @@ class ProgramaEnlatadoDialog(QDialog):
         else:
             self._folder_fallback.stop()
             self._folder_debounce.stop()
-            self._sync_folder_watch('')
+            self._sync_folder_watch(())
         self._order_buttons()
 
-    def _sync_folder_watch(self,path):
-        paths = self._folder_watcher.directories()
-        for old in paths:
-            if old != path:
-                self._folder_watcher.removePath(old)
-        if path and path not in paths and os.path.isdir(path):
-            self._folder_watcher.addPath(path)
+    def _sync_folder_watch(self,paths):
+        paths = set(paths)
+        old = set(self._folder_watcher.directories())
+        if old-paths:
+            self._folder_watcher.removePaths(sorted(old-paths))
+        if paths-old:
+            self._folder_watcher.addPaths(sorted(paths-old))
 
     def _set_folder(self,path):
         self._working_order = []
@@ -329,22 +329,23 @@ class ProgramaEnlatadoDialog(QDialog):
 
     def _refresh_inventory(self):
         folder = self.folder.text()
-        if self.isVisible() and self.tabs.currentIndex()==self._folder_tab:
-            self._sync_folder_watch(folder)
+        watch = set() if self.isVisible() and self.tabs.currentIndex()==self._folder_tab else None
         stamp = monotonic()
         try:
-            entries = snapshot(folder) if folder else {}
+            entries = snapshot(folder,watch=watch) if folder else {}
             self._available = sorted((entry[0] for entry in entries.values()),key=str.casefold)
             self._unavailable_folder = False
         except OSError:
             entries = None
             self._available = []
             self._unavailable_folder = True
+        if watch is not None:
+            self._sync_folder_watch(watch)
         self._folder_monitor.observe(folder,entries,stamp)
         visible = self._folder_monitor.visible(folder,self._working_order)
         previous = self.folder_list.currentRow()
         item = self.folder_list.currentItem()
-        selected = item.data(Qt.UserRole).casefold() if item is not None else None
+        selected = folder_audio_key(item.data(Qt.UserRole)) if item is not None else None
         state_name = {'new':' (nuevo)', 'ordered':''}
         current = [(self.folder_list.item(i).data(Qt.UserRole),self.folder_list.item(i).text())
                    for i in range(self.folder_list.count())]
@@ -354,9 +355,9 @@ class ProgramaEnlatadoDialog(QDialog):
             # under the keyboard when a sync adds a file at the end.
             for i,(name,caption) in enumerate(names):
                 old = self.folder_list.item(i)
-                if old is None or old.data(Qt.UserRole).casefold()!=name.casefold():
+                if old is None or folder_audio_key(old.data(Qt.UserRole))!=folder_audio_key(name):
                     found = next((j for j in range(i+1,self.folder_list.count())
-                                  if self.folder_list.item(j).data(Qt.UserRole).casefold()==name.casefold()),None)
+                                  if folder_audio_key(self.folder_list.item(j).data(Qt.UserRole))==folder_audio_key(name)),None)
                     old = self.folder_list.takeItem(found) if found is not None else QListWidgetItem(caption)
                     old.setData(Qt.UserRole,name)
                     self.folder_list.insertItem(i,old)
@@ -367,7 +368,7 @@ class ProgramaEnlatadoDialog(QDialog):
             while self.folder_list.count() > len(names):
                 self.folder_list.takeItem(self.folder_list.count()-1)
             if names:
-                kept = next((i for i,(name,_) in enumerate(names) if name.casefold()==selected),None)
+                kept = next((i for i,(name,_) in enumerate(names) if folder_audio_key(name)==selected),None)
                 self.folder_list.setCurrentRow(kept if kept is not None else min(max(0,previous),len(names)-1))
         if not names:
             self.folder_list.setCurrentRow(-1)

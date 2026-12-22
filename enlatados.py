@@ -33,11 +33,32 @@ def audio_name(value):
             and os.path.splitext(value)[1].casefold() in AUDIO_EXTENSIONS)
 
 
+def folder_audio_parts(value):
+    """A relative ID below the chosen folder, with either saved separator."""
+    if not isinstance(value,str) or '\x00' in value or ':' in value:
+        return ()
+    parts = tuple(value.replace('\\','/').split('/'))
+    if any(not part or part in ('.','..') or part.rstrip(' .') != part for part in parts):
+        return ()
+    return parts if audio_name(parts[-1]) else ()
+
+
+def folder_audio_key(value):
+    return '/'.join(folder_audio_parts(value)).casefold()
+
+
+def linked_entry(info):
+    # Windows name-surrogate tags redirect the path (for example junctions).
+    # Filesystem-managed cloud placeholders do not redirect the name.
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info,'st_reparse_tag',0) & 0x20000000)
+
+
 def unique_files(values):
     found, result = set(), []
     for name in values:
-        if audio_name(name) and name.casefold() not in found:
-            found.add(name.casefold())
+        key = folder_audio_key(name)
+        if key and key not in found:
+            found.add(key)
             result.append(name)
     return result
 
@@ -90,10 +111,10 @@ def inventory(master_order, available):
     Missing paths stay in the editor so they never silently shift Thursday's
     programme to Wednesday. An inventory scan cannot rewrite authored order.
     """
-    current = {name.casefold(): name for name in unique_files(available)}
+    current = {folder_audio_key(name): name for name in unique_files(available)}
     ordered = []
     for saved in unique_files(master_order):
-        resolved = current.pop(saved.casefold(), None)
+        resolved = current.pop(folder_audio_key(saved), None)
         ordered.append((resolved or saved, 'ordered' if resolved is not None else 'missing'))
     ordered.extend((name,'new') for name in sorted(current.values(), key=str.casefold))
     return ordered
@@ -107,9 +128,9 @@ def live_inventory(master_order, available):
 def apply_live_order(master_order, display_order):
     """Apply a visible reorder without shifting slots hidden by a missing file."""
     visible = unique_files(display_order)
-    valid = {name.casefold() for name in visible}
+    valid = {folder_audio_key(name) for name in visible}
     sequence = iter(visible)
-    result = [next(sequence) if name.casefold() in valid else name for name in unique_files(master_order)]
+    result = [next(sequence) if folder_audio_key(name) in valid else name for name in unique_files(master_order)]
     result.extend(sequence)
     return result
 
@@ -232,17 +253,31 @@ def next_folder_selection(show, consumed=None):
     if (programme_source(show) != 'folder' or show.get('folder_mode') != 'ordered'
             or not isinstance(selection, dict) or selection.get('folder') != show.get('folder')
             or not isinstance(selection.get('token'), str) or not selection['token']
-            or selection['token'] == consumed or not audio_name(selection.get('file'))):
+            or selection['token'] == consumed or not folder_audio_parts(selection.get('file'))):
         return None
     return selection
 
 
 def selected_folder_audio(show, name):
     folder = show.get('folder')
-    if not isinstance(folder, str) or not os.path.isabs(folder) or not audio_name(name):
+    parts = folder_audio_parts(name)
+    if not isinstance(folder,str) or not os.path.isabs(folder) or not parts:
         return None
-    path = os.path.join(folder, name)
-    return (AUDIO, path) if os.path.isfile(path) else None
+    if len(parts)==1:
+        # Preserve the legacy treatment of files directly in the root.
+        path = os.path.join(folder,parts[0])
+        return (AUDIO,path) if os.path.isfile(path) else None
+    path = folder
+    try:
+        for index,part in enumerate(parts):
+            path = os.path.join(path,part)
+            info = os.lstat(path)
+            expected = stat.S_ISREG if index==len(parts)-1 else stat.S_ISDIR
+            if linked_entry(info) or not expected(info.st_mode):
+                return None
+    except OSError:
+        return None
+    return AUDIO,path
 
 
 def same_programme_for_pending(first, second):
@@ -277,7 +312,8 @@ def media(show, slot, *, choose=None, folder_monitor=None):
                 return (match,None) if match else (None,'no está disponible el archivo asignado a la fecha')
             if not 0 <= slot < len(order):
                 return None, 'no hay archivo colocado para este horario'
-            path = os.path.join(show['folder'], order[slot])
+            match = selected_folder_audio(show,order[slot])
+            return (match,None) if match else (None,'archivo de este pase no disponible')
         else:
             try:
                 choices = random_folder_files(show['folder'])
