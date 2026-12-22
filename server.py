@@ -13,6 +13,7 @@ import queue
 import threading
 from collections import deque
 
+from acme_lego import lego_command
 from native_mixer import NativeAudienceHub, NativeIcyStream, pump_audience_source
 
 from PySide6.QtCore import Qt, QTimer
@@ -930,7 +931,15 @@ class IntegratedRadioServerManager:
                         with open(expected, "rb") as f:
                             certificate = x509.load_pem_x509_certificate(f.read())
                         if certificate.not_valid_after_utc - datetime.datetime.now(datetime.timezone.utc) <= datetime.timedelta(days=30):
-                            subprocess.run([c["acme_exe"], "--path", folder, "--email", c["acme_email"], "--domains", host, "--http", "--accept-tos", "renew", "--days", "30"], check=True, timeout=600, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                            args = lego_command(c["acme_exe"], folder, c["acme_email"], host)
+                            try:
+                                result = subprocess.run(args, timeout=600, stdout=subprocess.DEVNULL,
+                                                        stderr=subprocess.DEVNULL,
+                                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                            except subprocess.TimeoutExpired:
+                                raise RuntimeError("Lego agotó el tiempo de renovación.") from None
+                            if result.returncode:
+                                raise RuntimeError(f"Lego no renovó el certificado (código {result.returncode}).")
                     except Exception as exc:
                         logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                         error = str(exc)
@@ -1252,9 +1261,6 @@ class IntegratedServerDialog(QDialog):
             os.makedirs(folder, exist_ok=True)
             crt = os.path.join(folder, "certificates", host + ".crt")
             private = os.path.join(folder, "certificates", host + ".key")
-            args = [exe, "--path", folder, "--email", email, "--domains", host, "--accept-tos"]
-            args += ["--http"]
-            args += ["renew", "--days", "30"] if os.path.isfile(crt) else ["run"]
             env = dict(os.environ)
             try:
                 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
@@ -1268,7 +1274,13 @@ class IntegratedServerDialog(QDialog):
             result = queue.Queue()
             def worker():
                 try:
-                    completed = subprocess.run(args, env=env, timeout=600, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    args = lego_command(exe, folder, email, host)
+                    try:
+                        completed = subprocess.run(args, env=env, timeout=600, stdout=subprocess.PIPE,
+                                                   stderr=subprocess.STDOUT,
+                                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    except subprocess.TimeoutExpired:
+                        raise RuntimeError("Lego agotó el tiempo de validación.") from None
                     if completed.returncode:
                         details = completed.stdout.decode("utf-8", errors="replace").strip()
                         raise RuntimeError(f"Let's Encrypt (código {completed.returncode}): {details or 'Sin detalles del cliente ACME'}")

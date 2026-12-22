@@ -8,6 +8,7 @@ import subprocess
 import ipaddress
 import re
 from pathlib import Path
+from acme_lego import lego_command
 from remote_bridge_http_tls import normalize_host
 
 log = logging.getLogger(__name__)
@@ -42,13 +43,8 @@ class AcmeWorker:
                 raise ValueError("Invalid ACME domain")
         folder = self.root / host.replace(":", "_")
         folder.mkdir(parents=True, exist_ok=True)
-        args = [self.executable, "--path", str(folder), "--email", entry["email"],
-                "--domains", host, "--accept-tos", "--http"]
-        if is_ip:
-            # Requires an ACME client supporting IP identifiers and short-lived profiles.
-            args.extend(["--profile", "shortlived"])
-        cert = folder / "certificates" / (host + ".crt")
-        args.extend(["renew", "--days", "2" if is_ip else "30"] if cert.exists() else ["run"])
+        args = lego_command(self.executable, folder, entry["email"], host,
+                            renew_days=2 if is_ip else 30, profile="shortlived" if is_ip else None)
         import time
         with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
