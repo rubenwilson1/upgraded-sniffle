@@ -208,7 +208,7 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-editor-') as d:
 
     dated = ProgramaEnlatadoDialog(original=dlg.result_record)
     dated.show(); app.processEvents()
-    def drive_dated(child):
+    def drive_dated(child,filename='martes 1.mp3'):
         child.show(); app.processEvents()
         from PySide6.QtWidgets import QLineEdit, QDialogButtonBox
         controls = {field.accessibleName():field for field in child.findChildren(QLineEdit)}
@@ -222,7 +222,9 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-editor-') as d:
         hour = app.focusWidget(); assert hour.accessibleName().startswith('Horas')
         QTest.keyClicks(hour,'19')
         picker = next(box for box in child.findChildren(QComboBox) if box.accessibleName()=='Archivo de este pase por fecha')
-        picker.setCurrentIndex(picker.findData('martes 1.mp3'))
+        index=picker.findData(filename)
+        assert index>=0
+        picker.setCurrentIndex(index)
         if os.environ.get('SRB_ENLATADOS_DATED_SCREENSHOT'):
             assert child.grab().save(os.environ['SRB_ENLATADOS_DATED_SCREENSHOT'])
         QTest.keyClick(child.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok),Qt.Key_Space)
@@ -237,3 +239,39 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-editor-') as d:
     assert dated.result_record['schedule_groups']==dlg.result_record['schedule_groups']
     assert 'cada año' in ProgramaEnlatadoDialog(original=dated.result_record).schedules.item(0).text()
     print('PASS Enlatados por fecha: dia, mes, teclado, anio opcional y archivo concreto',flush=True)
+
+with tempfile.TemporaryDirectory(prefix='srb-enlatados-recursivo-') as d:
+    from enlatados import media, next_folder_selection, selected_folder_audio
+    root=Path(d)
+    (root/'viernes'/'temporada').mkdir(parents=True)
+    episode=root/'viernes'/'temporada'/'episodio.wav';episode.touch()
+    previous=root/'raiz.wav';previous.touch()
+    checked=ProgramaEnlatadoDialog(original=dict(id='nested',name='Subcarpetas',folder=d,folder_mode='ordered',folder_order=['raiz.wav']))
+    checked.show();checked.tabs.setCurrentIndex(2);app.processEvents()
+    listing=checked.folder_list
+    assert listing.count()==2
+    first=listing.item(0);listing.setCurrentItem(first);listing.setFocus(Qt.TabFocusReason)
+    assert str(episode.parent) in {str(Path(path)) for path in checked._folder_watcher.directories()}
+    (root/'viernes'/'otra').mkdir()
+    new=root/'viernes'/'otra'/'episodio.wav';new.touch()
+    for _ in range(36):
+        if listing.count()==3:break
+        QTest.qWait(45)
+    assert listing.count()==3 and listing.currentItem() is first
+    name=str(episode.relative_to(root))
+    if os.environ.get('SRB_ENLATADOS_NESTED_SCREENSHOT'):
+        assert checked.grab().save(os.environ['SRB_ENLATADOS_NESTED_SCREENSHOT'])
+    with patch.object(QDialog,'exec',lambda child:drive_dated(child,name)):
+        checked._edit_date_schedule()
+    choice=next(listing.item(i) for i in range(listing.count()) if listing.item(i).data(Qt.UserRole)==name)
+    listing.setCurrentItem(choice)
+    assert checked.pick_next.isEnabled();QTest.keyClick(checked.pick_next,Qt.Key_Space)
+    checked.accept()
+    assert checked.result_record['folder_order']==['raiz.wav']
+    token=next_folder_selection(checked.result_record)
+    assert token and Path(selected_folder_audio(checked.result_record,token['file'])[1])==episode
+    binding=checked.result_record['dated_schedule_groups'][0]
+    assert binding['folder_file']==name
+    assert Path(media(checked.result_record,binding)[0][1])==episode
+    assert not checked._folder_watcher.directories()
+    print('PASS Enlatados subcarpetas detección, refresco, selección y pase exacto',flush=True)

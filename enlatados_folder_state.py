@@ -5,33 +5,40 @@ import stat
 from threading import Lock, Thread
 from time import monotonic
 
-from enlatados import audio_name, unique_files
+from enlatados import folder_audio_key, linked_entry, unique_files
 
 
 SETTLE_SECONDS = 15.0
 SCAN_SECONDS = 7.0
 
 
-def snapshot(path):
+def snapshot(path, *, watch=None):
     entries = []
-    with os.scandir(path) as listing:
-        for item in listing:
-            if not audio_name(item.name):
-                continue
-            try:
-                # DirEntry.stat on Windows omits the filesystem identity even
-                # on NTFS; os.stat retrieves it separately. Keep this in the
-                # folder scan, not in the scheduled event path.
-                info = os.stat(item.path) if os.name == 'nt' else item.stat()
-            except FileNotFoundError:
-                # An item disappeared mid-scan: treat the scan as uncertain.
-                raise
-            if stat.S_ISREG(info.st_mode):
-                # mtime/size rule out an old inode number reused by a different file.
+    pending = [(path,'')]
+    while pending:
+        current,prefix = pending.pop()
+        with os.scandir(current) as listing:
+            if watch is not None:
+                watch.add(current)
+            for item in listing:
+                if '\\' in item.name:
+                    continue
+                relative = os.path.join(prefix,item.name)
+                if item.is_dir(follow_symlinks=False):
+                    if not linked_entry(item.stat(follow_symlinks=False)):
+                        pending.append((item.path,relative))
+                    continue
+                key = folder_audio_key(relative)
+                if not key:
+                    continue
+                # os.stat retrieves NTFS identity, which DirEntry may omit.
+                info = os.stat(item.path,follow_symlinks=not prefix)
+                if not stat.S_ISREG(info.st_mode) or (prefix and linked_entry(info)):
+                    continue
                 identity = (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns) if info.st_ino else None
-                entries.append((item.name,identity))
-    entries.sort(key=lambda row:(row[0].casefold(),row[0]))
-    return dict((name.casefold(),(name,identity)) for name,identity in reversed(entries))
+                entries.append((key,relative,identity))
+    entries.sort()
+    return {key:(name,identity) for key,name,identity in reversed(entries)}
 
 
 class StableFolder:
@@ -82,9 +89,9 @@ class StableFolder:
         self.current = seen
 
     def resolve(self, saved_name):
-        if self.unavailable or not audio_name(saved_name):
+        key = folder_audio_key(saved_name)
+        if self.unavailable or not key:
             return None
-        key = saved_name.casefold()
         if key in self.current:
             return self.current[key][0]
         alias = self.aliases.get(key)
@@ -101,25 +108,25 @@ class StableFolder:
         for name in unique_files(saved):
             current = self.resolve(name)
             if current is None:
-                since = self.absent.get(name.casefold(),self.since)
+                since = self.absent.get(folder_audio_key(name),self.since)
                 if self.checked - since < SETTLE_SECONDS:
                     order.append(name)
                 continue
-            key = current.casefold()
+            key = folder_audio_key(current)
             if key not in seen:
                 order.append(current)
                 seen.add(key)
-        order.extend(name for key,(name,_) in sorted(self.current.items()) if key not in seen)
+        order.extend(name for key,(name,_) in sorted(self.current.items(),key=lambda item:('/' in item[0],item[0])) if key not in seen)
         return order
 
     def visible(self, saved):
         """A row is displayed only while its file actually exists."""
         if self.unavailable:
             return []
-        authored = {name.casefold() for name in unique_files(saved)}
-        authored.update(self.resolve(name).casefold() for name in unique_files(saved) if self.resolve(name))
-        return [(name,'ordered' if name.casefold() in authored else 'new')
-                for name in self.ordered(saved) if name.casefold() in self.current]
+        authored = {folder_audio_key(name) for name in unique_files(saved)}
+        authored.update(folder_audio_key(self.resolve(name)) for name in unique_files(saved) if self.resolve(name))
+        return [(name,'ordered' if folder_audio_key(name) in authored else 'new')
+                for name in self.ordered(saved) if folder_audio_key(name) in self.current]
 
 
 class FolderMonitor:

@@ -2,7 +2,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from enlatados import media
+from enlatados import media, next_folder_selection, selected_folder_audio
 from enlatados_folder_state import FolderMonitor,snapshot
 
 
@@ -66,3 +66,34 @@ class LiveEnlatadosFolders(unittest.TestCase):
             self.assertEqual(monitor.ordered(tmp,names),[first.name,second.name,different.name])
             monitor.observe(tmp,snapshot(tmp),113.)
             self.assertEqual(monitor.ordered(tmp,names),[second.name,different.name])
+
+    def test_nested_order_dated_and_next_with_live_updates(self):
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            first=root/'lunes'/'episodio.wav'
+            second=root/'martes'/'2026'/'episodio.wav'
+            for f in (first,second):
+                f.parent.mkdir(parents=True)
+                f.write_bytes(b'file')
+            slash=second.relative_to(root).as_posix()
+            windows=slash.replace('/',chr(92))
+            show=dict(folder=tmp,folder_mode='ordered',folder_order=[windows,'lunes/episodio.wav'],
+                      next_folder_file=dict(folder=tmp,file=windows,token='unique'))
+            w=set();monitor=FolderMonitor();monitor.observe(tmp,snapshot(tmp,watch=w),0.)
+            self.assertEqual(w,{str(root),str(first.parent),str(second.parent.parent),str(second.parent)})
+            self.assertEqual(Path(media(show,0,folder_monitor=monitor)[0][1]),second)
+            self.assertEqual(Path(media(show,1,folder_monitor=monitor)[0][1]),first)
+            date=dict(folder=tmp,folder_file=windows)
+            self.assertEqual(Path(media(show,date,folder_monitor=monitor)[0][1]),second)
+            self.assertEqual(Path(selected_folder_audio(show,next_folder_selection(show)['file'])[1]),second)
+            self.assertIsNone(next_folder_selection(show,'unique'))
+            new=second.parent/'nuevo.flac';new.write_bytes(b'new file')
+            monitor.observe(tmp,snapshot(tmp),1.)
+            self.assertEqual([Path(name).name for name,_ in monitor.visible(tmp,show['folder_order'])],
+                             ['episodio.wav','episodio.wav','nuevo.flac'])
+            second.unlink();monitor.observe(tmp,snapshot(tmp),2.)
+            self.assertIsNone(media(show,date,folder_monitor=monitor)[0])
+            self.assertIsNone(media(show,0,folder_monitor=monitor)[0])
+            self.assertEqual(show['folder_order'],[windows,'lunes/episodio.wav'])
+            monitor.observe(tmp,snapshot(tmp),18.)
+            self.assertEqual(Path(media(show,0,folder_monitor=monitor)[0][1]),first)
