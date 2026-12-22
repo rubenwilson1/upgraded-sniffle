@@ -7,7 +7,10 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted Windows runner only' }
 # Keep the timezone/PCM proof independent of installation and rollback.
-$official = $env:GITHUB_REF_NAME -eq 'validar-oficial-1.71-final'
+$private = $env:GITHUB_REF_NAME -eq 'validar-1.71-privada-compat-614'
+$official = $private -or $env:GITHUB_REF_NAME -eq 'validar-oficial-1.71-final'
+$expectedAdjustment = 'export-tab-focus+pending-mouse-controls+no-list-window-duplicates'
+if ($private) { $expectedAdjustment += '+enlatados-subcarpetas-614' }
 $transportFile = (Resolve-Path -LiteralPath $Candidate).Path
 if ($official) {
     $Candidate = & (Join-Path $PSScriptRoot 'official-1.71-prepare.ps1')
@@ -45,6 +48,16 @@ if ($official) {
         @{ Version = '1.70.156'; Sha256 = 'f9d1e03b3eb5de32227c1ff0876956baa5dbd1bf0c69a4db82c583edecdde7ab'; Asset = 'ServiciosRadioBroadcaster_Setup.exe'; Commit = '4f88e1993ed4ad9ae7c38b3fe2362793f404baa3' },
         @{ Version = '1.70.600-dev'; Sha256 = '9cb383dfb48e4b4cf0c175a65f163732c2ad1248e24d39f4e4e43efeb275e6aa'; Asset = 'ServiciosRadioBroadcaster_Setup_DEV.exe'; Commit = 'a46269935611445930f049dc8a8b4811cd809a19' }
     ) + $baselines
+    if ($private) {
+        # Intentional matrix: the three exact starting builds under review.
+        $baselines = @($baselines[0], $baselines[1], @{
+            Version = '1.70.614-dev'; Sha256 = '871cc2ffb5dbdef13d122da40c011ca7b479b4c4803d9dc33e88a34cddb53346'
+            Asset = 'ServiciosRadioBroadcaster_Setup_DEV.exe'; Commit = '45abf8934dd789e0737cbca9d1aa6c72fa2d45b1'
+        })
+        $baselines[0].Size = 274350715
+        $baselines[1].Size = 287748531
+        $baselines[2].Size = 287730632
+    }
 }
 $nextFile = (Resolve-Path -LiteralPath $Candidate).Path
 & (Join-Path $PSScriptRoot 'diagnostics/startup-packaged-ab.ps1') -Candidate $nextFile -CandidateVersion $CandidateVersion
@@ -72,7 +85,7 @@ function Install-Srb($path, $version, $commit = $null) {
         if ($official -and (Get-Content -LiteralPath (Join-Path $bin 'version.txt') -Raw).Trim() -ne $version) {
             throw 'Installed updater version.txt differs from the real build'
         }
-        if ($official -and $version -eq '1.71.0' -and ($info.product_source -ne 'a46269935611445930f049dc8a8b4811cd809a19' -or $info.product_adjustment -ne 'export-tab-focus+pending-mouse-controls+no-list-window-duplicates')) {
+        if ($official -and $version -eq '1.71.0' -and ($info.product_source -ne 'a46269935611445930f049dc8a8b4811cd809a19' -or $info.product_adjustment -ne $expectedAdjustment)) {
             throw 'Official installer does not report the audited 600-dev product source'
         }
         Write-Host "PASS INSTALL $($info.version) from $($info.commit)"
@@ -80,7 +93,7 @@ function Install-Srb($path, $version, $commit = $null) {
         if (Test-Path -LiteralPath $setupLog) { Get-Content -LiteralPath $setupLog -Tail 15 }
     }
 }
-function Start-VerifySrb($label) {
+function Start-VerifySrb($label, $editorAction = $null) {
     Write-Host "BEGIN STARTUP $label"
     $fatal = Join-Path $data 'error_inicio.txt'
     if (Test-Path -LiteralPath $fatal) { throw 'Startup error predates the requested launch' }
@@ -104,6 +117,9 @@ function Start-VerifySrb($label) {
         if ($p.HasExited -or -not $p.Responding -or $p.MainWindowTitle -ne 'Servicios Radio Broadcaster - Perfil: Principal') { throw "$label did not stay ready" }
         if (Test-Path -LiteralPath $fatal) { Get-Content -LiteralPath $fatal -Tail 45; throw "$label recorded a fatal startup error" }
         Write-Host "$label startup passed"
+        if ($editorAction) {
+            & (Join-Path $PSScriptRoot 'diagnostics/windows-enlatados-614-migration.ps1') -AppProcessId $p.Id -Profile $cfg -Action $editorAction
+        }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force; if (-not $p.WaitForExit(10000)) { throw "Startup process failed to stop" } }
         if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 20 }
@@ -169,6 +185,54 @@ function Verify-AudioProfiles([string] $phase) {
     Write-Host "PASS AUDIO SETTINGS $phase`: compressor, EQ, AGC and legacy settings preserved byte-for-byte."
 }
 
+function New-NestedProgramme {
+    $folder = Join-Path $root 'nested enlatados'
+    $files = @('alfa\episodio.wav','beta\episodio.wav','raiz.wav')
+    foreach ($item in $files) {
+        $wave = Join-Path $folder $item
+        New-Item -ItemType Directory -Path (Split-Path $wave) -Force | Out-Null
+        $stream = [System.IO.BinaryWriter]::new([System.IO.File]::Create($wave))
+        try {
+            $ascii = [Text.Encoding]::ASCII
+            $stream.Write($ascii.GetBytes('RIFF')); $stream.Write([int]88236)
+            $stream.Write($ascii.GetBytes('WAVEfmt ')); $stream.Write([int]16)
+            $stream.Write([int16]1); $stream.Write([int16]1); $stream.Write([int]44100)
+            $stream.Write([int]88200); $stream.Write([int16]2); $stream.Write([int16]16)
+            $stream.Write($ascii.GetBytes('data')); $stream.Write([int]88200)
+            $stream.Write([byte[]]::new(88200))
+        } finally { $stream.Dispose() }
+    }
+    return @{
+        id='lab-nested-614'; name='SRB compat 614'; enabled=$false; folder=$folder
+        folder_mode='ordered'; folder_order=$files
+        schedule_groups=@(@{weekdays=@(1,2,3); hours='18'; minutes='00'; seconds='00'})
+        dated_schedule_groups=@(@{date='12-26'; hours='19'; minutes='00'; seconds='00'; folder=$folder; folder_file=$files[1]})
+        next_folder_file=@{folder=$folder; token='srb-nested-614-unspent'; file=$files[0]}
+    }
+}
+function Test-NestedProgramme($cfgPath,$original,[switch]$EditedPasses) {
+    $saved = @( (Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json).system.enlatados.programmes )
+    if ($saved.Count -ne 1 -or $saved[0].id -ne $original.id -or $saved[0].name -ne 'SRB compat 614 editado' -or $saved[0].enabled -ne $false) { throw 'Wrong programme after saved edit' }
+    $s = $saved[0]
+    $wantedOrder = if ($EditedPasses) { @($original.folder_order[1],$original.folder_order[0],$original.folder_order[2]) } else { $original.folder_order }
+    if (($s.folder_order -join '|') -cne ($wantedOrder -join '|') -or $s.folder -cne $original.folder -or $s.folder_mode -cne 'ordered') { throw 'Wrong weekly folder order after saved edit' }
+    if ($s.schedule_groups.Count -ne 1 -or ($s.schedule_groups[0].weekdays -join ',') -ne '1,2,3' -or $s.schedule_groups[0].hours -cne '18' -or $s.schedule_groups[0].minutes -cne '00' -or $s.schedule_groups[0].seconds -cne '00') { throw 'Wrong weekly schedule after saved edit' }
+    if ($s.dated_schedule_groups.Count -ne 1) { throw 'Lost dated Enlatados slot' }
+    foreach ($key in @('date','hours','minutes','seconds','folder','folder_file')) {
+        if ($s.dated_schedule_groups[0].$key -cne $original.dated_schedule_groups[0][$key]) { throw "Changed dated Enlatados field $key" }
+    }
+    if ($EditedPasses) {
+        if ($s.next_folder_file.folder -cne $original.folder -or $s.next_folder_file.file -cne $original.folder_order[1] -or
+            $s.next_folder_file.token -notmatch '^[0-9a-f]{32}$' -or $s.next_folder_file.token -ceq $original.next_folder_file.token) { throw 'Explicit edited selection was not saved as a fresh one-shot' }
+    } else {
+        foreach ($key in @('folder','token','file')) {
+            if ($s.next_folder_file.$key -cne $original.next_folder_file[$key]) { throw "Changed one-shot Enlatados field $key" }
+        }
+    }
+    if (Test-Path -LiteralPath (Join-Path $data 'enlatados-proximo-usado.json')) { throw 'The isolated editor consumed a one-shot selection' }
+    Write-Host 'PASS ENLATADOS PROFILE: weekly schedule and order, dated file and unused one-shot retained.'
+}
+
 $exe = Join-Path $bin 'ServiciosRadioBroadcaster.exe'
 $rule = 'SRB disposable upgrade no network ' + [Guid]::NewGuid().ToString('N')
 New-NetFirewallRule -DisplayName $rule -Direction Outbound -Program $exe -Action Block -Profile Any | Out-Null
@@ -198,6 +262,13 @@ try {
     foreach ($entry in $baselines) {
         $baselineVersion = $entry.Version
         $assetName = if ($entry.Asset) { $entry.Asset } else { 'ServiciosRadioBroadcaster_Setup_DEV.exe' }
+        $nested = $null
+        if ($private -and $baselineVersion -eq '1.70.614-dev') {
+            $nested = New-NestedProgramme
+            $state.system.enlatados = @{programmes=@($nested); exclusions=@{}}
+            $state | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $cfg -Encoding utf8NoBOM
+            $cfgHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash
+        }
         $baselineUrl = "https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v$baselineVersion/$assetName"
         $baseFile = "$Baseline.$baselineVersion.exe"
         Write-Host "BEGIN UPGRADE/ROLLBACK $baselineVersion -> $CandidateVersion -> $baselineVersion (installer only)"
@@ -213,8 +284,9 @@ try {
                 Start-Sleep -Seconds (5 * $attempt)
             }
         }
+        if ($entry.Size -and (Get-Item -LiteralPath $baseFile).Length -ne $entry.Size) { throw "Wrong installer size: $baselineVersion" }
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $baseFile).Hash -ine $entry.Sha256) { throw "Wrong installer bytes: $baselineVersion" }
-        if ($baselineVersion -in @('1.70.572-dev','1.70.583-dev','1.70.585-dev','1.70.588-dev','1.70.589-dev','1.70.593-dev','1.70.597-dev','1.70.156','1.70.600-dev')) {
+        if ($baselineVersion -in @('1.70.572-dev','1.70.583-dev','1.70.585-dev','1.70.588-dev','1.70.589-dev','1.70.593-dev','1.70.597-dev','1.70.156','1.70.600-dev','1.70.614-dev')) {
             $encoderProfile = Join-Path $data 'encoders_config.json'
             $serverProfile = Join-Path $data 'server_config.json'
             [System.IO.File]::WriteAllText($encoderProfile, '[{"id":"synthetic-encoder-1","name":"Disposable encoder","server_type":"Icecast Externo","host":"127.0.0.1","port":61999,"mount":"/proof","sc_listen_port":true,"auto_connect":false,"processed":false,"procesor":true,"agc":true}]')
@@ -224,7 +296,7 @@ try {
         }
         Install-Srb $baseFile $baselineVersion $entry.Commit
         Start-VerifySrb "$baselineVersion with disposable existing presenter profile"
-        if ($baselineVersion -in @('1.70.572-dev','1.70.583-dev','1.70.585-dev','1.70.588-dev','1.70.589-dev','1.70.593-dev','1.70.597-dev','1.70.156','1.70.600-dev')) { Verify-AudioProfiles "before $baselineVersion upgrade" }
+        if ($baselineVersion -in @('1.70.572-dev','1.70.583-dev','1.70.585-dev','1.70.588-dev','1.70.589-dev','1.70.593-dev','1.70.597-dev','1.70.156','1.70.600-dev','1.70.614-dev')) { Verify-AudioProfiles "before $baselineVersion upgrade" }
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw "$baselineVersion changed synthetic profile before upgrade" }
         Install-Srb $nextFile $CandidateVersion $env:GITHUB_SHA
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate installer changed synthetic profile' }
@@ -251,8 +323,25 @@ try {
         Start-VerifySrb "$baselineVersion after rollback"
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Rollback changed synthetic profile' }
         Verify-AudioProfiles "after rollback to $baselineVersion"
-        if ($baselineVersion -in @('1.70.572-dev','1.70.583-dev','1.70.585-dev','1.70.588-dev','1.70.589-dev','1.70.593-dev','1.70.597-dev','1.70.156','1.70.600-dev')) {
+        if ($baselineVersion -in @('1.70.572-dev','1.70.583-dev','1.70.585-dev','1.70.588-dev','1.70.589-dev','1.70.593-dev','1.70.597-dev','1.70.156','1.70.600-dev','1.70.614-dev')) {
             Write-Host "PASS ENCODER PROFILE: $baselineVersion upgrade and rollback kept both encoder and server configuration files byte-for-byte; autoconnect stayed disabled."
+        }
+        if ($nested) {
+            # Do not reuse the boot-only result as proof of editor compatibility.
+            $beforeEdit = [System.IO.File]::ReadAllBytes($cfg)
+            try {
+                Install-Srb $nextFile $CandidateVersion $env:GITHUB_SHA
+                Start-VerifySrb "$CandidateVersion installed editor and save from $baselineVersion" 'rename'
+                Test-NestedProgramme $cfg $nested
+                Start-VerifySrb "$CandidateVersion explicitly edit weekly order and next-only selection" 'edit-passes'
+                Test-NestedProgramme $cfg $nested -EditedPasses
+                $editedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash
+                Install-Srb $baseFile $baselineVersion $entry.Commit
+                Start-VerifySrb "$baselineVersion installed editor after rollback" 'verify'
+                if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $editedHash) { throw 'Rollback changed the edited Enlatados profile' }
+                Test-NestedProgramme $cfg $nested -EditedPasses
+                Write-Host "PASS ENLATADOS EDIT/ROLLBACK $baselineVersion -> $CandidateVersion -> $baselineVersion"
+            } finally { [System.IO.File]::WriteAllBytes($cfg, $beforeEdit) }
         }
         Write-Host "PASS UPGRADE/ROLLBACK $baselineVersion -> $CandidateVersion -> $baselineVersion`: synthetic profile preserved byte-for-byte."
     }
