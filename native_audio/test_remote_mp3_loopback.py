@@ -41,7 +41,7 @@ class CodecTests(unittest.TestCase):
                     self.assertEqual(dec.decode(p)[0].shape,(n,2))
 
     def test_reliable_disconnection_tones_and_no_plain_programme_trigger(self):
-        for code in (2000081,2000082,2001282,2003202):
+        for code in (2000081,2000082,2001282,2003202,2100321,2100322,2100641,2101282):
             enc=RemoteMP3Encoder(code); rate,_,_=MP3_FORMATS[code]; n=enc.frame_size
             dec=RemoteMP3Decoder(code); mf=LowMFSequenceDetector([11],3,5,rate,-50)
             dtmf=DTMFDetector('45',rate,duration_ms=80)
@@ -82,10 +82,10 @@ class EndpointTests(unittest.TestCase):
                 server.start_server('127.0.0.1',0,sc,store)
                 deadline=time.monotonic()+3
                 while server.server.listener is None and time.monotonic()<deadline:time.sleep(.01)
-                port=server.server.listener.getsockname()[1]; code=2001282
+                port=server.server.listener.getsockname()[1]; code=2101282
                 connected=[threading.Event() for _ in range(4)]
                 def watch(i):return lambda s: connected[i].set() if s.startswith('conectada') else None
-                for bitrate, message in ((1536000, 'PCM ya no se admite'), (128000, 'Opus no se convierten')):
+                for bitrate, message in ((1536000, 'PCM ya no se admite'), (128000, 'Opus no se convierten'), (2001282, 'Recepción MP3 anterior')):
                     with self.assertRaisesRegex(ValueError, message):
                         client.start_receiver(0,'127.0.0.1',port,'disposable',context=cc,username='fixture',bitrate=bitrate)
                 self.assertFalse(client.receivers)
@@ -100,7 +100,8 @@ class EndpointTests(unittest.TestCase):
                 send(); audio={1:[]}
                 while any(len(v)<4 for v in audio.values()):
                     i,b,sr=received.get(timeout=4);self.assertEqual(sr,48000);audio[i].append(b)
-                self.assertEqual(audio[1][0].shape,(1152,2))
+                self.assertTrue(1200 < audio[1][0].shape[0] < 1260)
+                self.assertEqual(audio[1][0].shape[1], 2)
                 self.assertGreater(np.max(np.abs(np.concatenate(audio[1]))),.15)
                 with cc.wrap_socket(socket.create_connection(('127.0.0.1',port),timeout=3),server_hostname='localhost') as legacy:
                     write_packet(legacy,b'{"user":"fixture","password":"disposable","bitrate":1536000}');self.assertEqual(read_packet(legacy),PCM_ORIGIN_OK)
@@ -116,7 +117,8 @@ class EndpointTests(unittest.TestCase):
                         while True:
                             i,decoded,sr=received.get(timeout=4)
                             if i==2 and np.max(np.abs(decoded))>.15:break
-                        self.assertEqual(decoded.shape,(1152,2))
+                        self.assertGreater(decoded.shape[0], 1200)
+                        self.assertEqual(decoded.shape[1],2)
                         client.stop_receiver(2);server.stop_bridge_sender(('fixture.invalid',8766,'test-room-123456'))
                 finally:a.close();b.close()
                 a,b=socket.socketpair()
@@ -135,7 +137,8 @@ class EndpointTests(unittest.TestCase):
                             i,decoded,sr=received.get(timeout=max(.01,deadline-time.monotonic()))
                             if i==3 and np.max(np.abs(decoded))>.15:break
                         else:self.fail('No MP3 audio from automatic bridge fallback')
-                        self.assertEqual(decoded.shape,(1152,2))
+                        self.assertGreater(decoded.shape[0], 1200)
+                        self.assertEqual(decoded.shape[1],2)
                         client.stop_receiver(3);server.stop_bridge_sender(('fixture.invalid',8766,'test-room-123456'))
                 finally:a.close();b.close()
             finally:client.close();server.close()

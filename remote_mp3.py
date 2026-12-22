@@ -2,7 +2,7 @@
 import numpy as np
 
 _RATES = (8,16,24,32,40,48,56,64,80,96,112,128,144,160,192,224,256,320)
-MP3_FORMATS = {
+LEGACY_MP3_FORMATS = {
     2_000_000 + kbps * 10 + channels: (
         {8:12000 if channels == 1 else 8000, 16:24000 if channels == 1 else 16000,
          24:24000, 32:48000 if channels == 1 else 44100, 144:24000}.get(kbps,48000),
@@ -11,9 +11,21 @@ MP3_FORMATS = {
 }
 
 
+REMOTE_MP3_RATE = 44_100
+# MPEG-1 Layer III CBR table. Other requested rates are silently rounded by LAME.
+_FIXED_RATES = (32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320)
+# Distinct wire IDs: a previous sender must never claim to serve 44.1 kHz
+# while sending its old 48 kHz (or lower) mode. Keep the old origin IDs intact.
+FIXED_MP3_FORMATS = {
+    2_100_000 + kbps * 10 + channels: (REMOTE_MP3_RATE, channels, kbps * 1000)
+    for channels in (1, 2) for kbps in _FIXED_RATES
+}
+MP3_FORMATS = {**LEGACY_MP3_FORMATS, **FIXED_MP3_FORMATS}
+
+
 def mp3_label(code):
-    rate, channels, bitrate = MP3_FORMATS[code]
-    return f"MP3 {bitrate//1000} kbps {'mono' if channels == 1 else 'estéreo'} ({rate} Hz)"
+    _, channels, bitrate = MP3_FORMATS[code]
+    return f"MP3 {bitrate//1000} kbps {'mono' if channels == 1 else 'estéreo'}"
 
 
 class RemoteMP3Encoder:

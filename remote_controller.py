@@ -8,7 +8,7 @@ import numpy as np
 from remote_transport import DirectAudioServer, DirectAudioReceiver, BridgeAudioReceiver, BridgeAudioSender, AutomaticAudioReceiver
 
 from remote_pcm import PCM_FORMATS
-from remote_mp3 import MP3_FORMATS, RemoteMP3Encoder, RemoteMP3Decoder
+from remote_mp3 import FIXED_MP3_FORMATS, MP3_FORMATS, RemoteMP3Encoder, RemoteMP3Decoder
 from audio_diagnostics import PcmArrivalWatch
 from native_mixer import encode_remote_pcm16le, NativeAudioQueue, NativeRemoteResampler
 
@@ -252,6 +252,8 @@ class RemoteAudioController:
             raise ValueError("El formato PCM ya no se admite en el receptor. Selecciona un formato MP3 en Recepciones de audio remoto.")
         if bitrate not in MP3_FORMATS:
             raise ValueError("Selecciona un formato MP3 para esta recepción. Los ajustes Opus no se convierten automáticamente.")
+        if bitrate not in FIXED_MP3_FORMATS:
+            raise ValueError("Recepción MP3 anterior. Abre la recepción y guarda el bitrate MP3 y los canales. El origen debe admitir el formato nuevo.")
         with self.lock:
             self.stop_receiver(index)
             source_rate, _, _ = MP3_FORMATS[bitrate]
