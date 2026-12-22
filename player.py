@@ -30,6 +30,7 @@ def _enter_audio_mmcss():
         return None
 
 import numpy as np
+from fade_handoff import audible_anchor
 from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, process_deck_audio, virtual_tone, time_pips, decode_pcm16le, NativeBlockingOutput, NativeTrackReader, NativeHipTrack, DeckTimeline, stop_ffmpeg
 from audio_buffer import normalize_local_playback_buffer_ms
 import media_probe_native
@@ -828,6 +829,13 @@ class AudioPlayerDeck:
         self._handoff_fade = None
         self._handoff_pcm_anchor = None
         self._tail_pcm_anchor = None
+        self._cue_anchor_from_eof = None
+
+    def cue_anchor_from_eof(self, token):
+        with self._stream_lock:
+            if token != self._play_token or not self.is_playing:
+                return None
+            return self._cue_anchor_from_eof
 
     def schedule_tail_anchor(self, token, seconds_before_end, callback):
         """Report the actual submitted sample position within this track's tail."""
@@ -899,12 +907,13 @@ class AudioPlayerDeck:
         send_to_broadcast: bool = True,
         config=None,
         fade_in=0.0, fade_out=0.0, overlap=0.0, trim_silence=False, silence_db=-50.0, on_started=None, on_error=None, fade_curve="linear", on_opened=None, earliest_pcm_at=None, preview_processor=None, prepared_audio=None, duration_cap=None, on_first_pcm=None, cut_fade=True, stream_tail_fade=False, prepared_stream=None,
-        transition_on_tail=False, resume_at=None, drain_on_natural_end=False,
+        transition_on_tail=False, resume_at=None, drain_on_natural_end=False, handoff_cue=None,
     ):
         if preview_processor is not None and (engine is not None or send_to_broadcast or device_id is None or device_id < 0):
             raise ValueError("El Procesor de prueba solo admite una salida de preescucha independiente")
         stop_requested = threading.Event()
         configured_fade_out = float(fade_out)
+        configured_advance = float(overlap)
         with self._stream_lock:
             self._stop_locked()
             if engine and engine.master_bus and send_to_broadcast:
@@ -921,6 +930,7 @@ class AudioPlayerDeck:
             self.duration_seconds = 0.0
             self.first_submit_at = None
             self._submitted_media = 0.
+            self._cue_anchor_from_eof = None
             my_token = self._play_token
 
         def _run():
@@ -975,6 +985,9 @@ class AudioPlayerDeck:
                         stop_ffmpeg(proc)
                 else:
                     local_path = file_path
+                cue_in_scope = (handoff_cue is not None and transition_on_tail and local_path == file_path
+                                and not stream_url and not trim_silence and not resume_at
+                                and handoff_cue.matches(local_path))
                 prepared = prepared_audio(local_path) if prepared_audio is not None else None
                 prepared_reader = None
                 if prepared is not None:
@@ -1166,11 +1179,17 @@ class AudioPlayerDeck:
                 base = min(total_frames,max(0,round((resume_at or 0.)*samplerate)))
                 if base and file_stream is not None and track_reader is None and stream_resampler is None:
                     file_stream.seek(first_frame+base)
+                cue_frame = None
+                if cue_in_scope and not clipped and not tail_reserve and not virtual and handoff_cue.matches(local_path):
+                    cue_frame = audible_anchor(handoff_cue, total_frames=total_frames,
+                                               sample_rate=samplerate, advance=configured_advance)
+                cue_lead = None if cue_frame is None else (total_frames - cue_frame) / samplerate
                 timeline = DeckTimeline(samplerate,total_frames-base,local_stream is None,reserve,stop_requested)
                 with self._stream_lock:
                     if my_token != self._play_token or stop_requested.is_set():
                         return
                     self._timeline = timeline
+                    self._cue_anchor_from_eof = cue_lead
                     self.duration_seconds = duration_hint if tail_reserve and duration_hint else total_frames / samplerate
                 if on_opened is not None:
                     try:
@@ -1188,6 +1207,9 @@ class AudioPlayerDeck:
                         target = timeline.poll_seek(pos)
                         if target is not None and target != pos:
                             self.first_submit_at = None
+                            if cue_lead is not None:
+                                cue_lead = self._cue_anchor_from_eof = None
+                                self._tail_pcm_anchor = None
                             if file_stream is not None and track_reader is None and stream_resampler is None:
                                 file_stream.seek(first_frame + target)
                             base = target
@@ -1325,7 +1347,7 @@ class AudioPlayerDeck:
                         on_started()
                     # A protected auto-hour may pre-stage music for exact EOF
                     # without turning a zero overlap into an audio overlap.
-                    signal_lead = max(overlap, .20) if transition_on_tail else overlap
+                    signal_lead = max(overlap, .20, cue_lead or 0.) if transition_on_tail else overlap
                     if transition_on_tail:
                         progress = timeline.advance(len(chunk), signal_lead, self.signal_bridge is not None, hourly=True)
                     else:

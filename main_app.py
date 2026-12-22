@@ -3931,6 +3931,7 @@ class MultiDeckAudioEngine:
         self.line_streams = {i: RealtimeHardwarePassThrough(f"Línea de Entrada {i}", "line", i, self) for i in range(1, INPUT_COUNT + 1)}
 
         self.scheduler_paused = False
+        self.verified_music_cues = {}
         self.immediate_music_handoff_seconds = None
         self.event_warning = {"enabled": False, "lead": 120, "interval": 30}
         self.ad_warnings = {"enabled": False, "count": 2, "starts": [0, 30, 15, 45], "durations": [4, 4, 4, 4], "prewarning": 60, "interval": 30}
@@ -11400,6 +11401,10 @@ class RadioAutomationMainWindow(QMainWindow):
     def _hourly_pcm_release(self, voice, token, spare, overlap):
         e = self.audio_engine
         played_at, duration = voice.first_submit_at, voice.duration_seconds
+        cue_lookup = getattr(voice, 'cue_anchor_from_eof', None)
+        cue_lead = cue_lookup(token) if cue_lookup is not None else None
+        if cue_lead is not None:
+            overlap = cue_lead
         if played_at is None or duration <= 0:
             return None
         anchor = threading.Event()
@@ -12574,7 +12579,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp,
                 send_to_broadcast=True, config=audio_config,
                 **self._time_fade_args(),
-                **({'transition_on_tail': True, 'drain_on_natural_end': True} if exclusive else {}),
+                **({'transition_on_tail': True, 'drain_on_natural_end': True,
+                    'handoff_cue': getattr(self.audio_engine, "verified_music_cues", {}).get(filepath)} if exclusive else {}),
             )
             deck = self.audio_engine.player_principal
             self._time_fade_token = (deck, deck._play_token)
