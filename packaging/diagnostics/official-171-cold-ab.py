@@ -4,6 +4,7 @@ import builtins
 import datetime as dt
 import io
 from pcm_handoff_fit import handoff_fit, verified_disjoint_handoff
+from pcm_cold_spectral_guard import EARLY_LEVEL_LIMIT, early_news_level
 from pcm_reference_boundary import add_fixture_marker, capture_input_pcm, decoded_boundary, verified_decoded_cut
 import os
 from unittest.mock import patch
@@ -261,7 +262,11 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
                 assert len(shared)==1
                 voice_low,news_low=[np.flatnonzero(bands[:,i]>.06) for i in (0,1)]
                 assert verified_disjoint_handoff(pcm, fs, (317,news_freq), voice_low, news_low, n)
-        assert np.max(bands[:max(0,voice[-1]-1),1])<.025,(voice,news,bands[:voice[-1]+1,1].max())
+        span=max(0,int(voice[-1])-1)
+        voice_start=result['old_end']-len(actual_voice)
+        measured,details=early_news_level(pcm,fs,n,bands,span,voice_start,news_freq)
+        print('LAB171-RESIDUAL',measured,details,flush=True)
+        assert measured<EARLY_LEVEL_LIMIT,(voice,news,measured,details)
     print('PASS transferred hidden M3U:',hour_format, 'Inmediato' if immediate else 'Retardado',
           'hour absent' if missing or exclude_hour else 'hour ends before bulletin',
           'hour_ms',None if missing or exclude_hour else [int(10*voice[0]),int(10*(voice[-1]+1))],'bulletin_ms',[int(10*news[0]),int(10*(news[-1]+1))],flush=True)

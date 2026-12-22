@@ -14,6 +14,11 @@ class InformativoWindows(unittest.TestCase):
         from pathlib import Path
         folder=Path(__file__).resolve().parents[1]
         fixture=folder/'packaging'/'diagnostics'/'official-171-cold-ab.py'
+        witness=fixture.with_name('pcm_cold_spectral_witness.py')
+        proof=subprocess.run([sys.executable,'-u',str(witness)],cwd=folder,capture_output=True,text=True,errors='replace',timeout=12)
+        self.assertEqual(proof.returncode,0,proof.stdout+proof.stderr)
+        self.assertIn('PASS strict measurement negative controls',proof.stdout)
+        print(proof.stdout,flush=True)
         case=['--hour-format','12','--directo','--retardado','--boletin-frio','--tocks']
         results={'stock':[],'tail':[]}
         for order in (('stock','tail'),('tail','stock'),('stock','tail'),('tail','stock')):
