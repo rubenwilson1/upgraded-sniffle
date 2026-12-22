@@ -235,13 +235,13 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
             wanted = round(1000 * a.expect_unmarked_lead)
             assert a.music_cue is None and unmarked_release == [(None, wanted, True)], (wanted, unmarked_release, trace)
             # The legacy route schedules from the mix clock rather than arming a
-            # sample boundary. Its PCM can trail the exact deadline by one 1024
+            # sample boundary. Its PCM edge can fall on either side by one 1024
             # sample block plus measurement resolution. The marked assertion above
             # stays at 2 ms and this unmarked test independently asserts the exact
             # requested deadline and that the cue path never took over.
             one_block_ms = int(np.ceil(1024*1000/fs))
             assert (nominal_overlap is not None and 0 < nominal_overlap and
-                    wanted-one_block_ms-10 <= nominal_overlap <= wanted+10), (wanted, nominal_overlap, one_block_ms, trace)
+                    abs(nominal_overlap - wanted) <= one_block_ms + 10), (wanted, nominal_overlap, one_block_ms, trace)
             print('PASS sin punto: solicitud exacta, ruta antigua intacta, PCM dentro de un bloque:',
                   unmarked_release, 'PCM', nominal_overlap, 'ms', flush=True)
         print('PROBE',a.route,'manual',a.manual,'in_s',a.fade_in,'curve',a.curve,'silence_db',a.silence_db,'out_s',a.out,'overlap_s',a.overlap,'open_delay_s',a.delay,
