@@ -50,6 +50,11 @@ def audible_anchor(cue, *, total_frames, sample_rate, advance, start_seconds=0):
     return target if 0 <= safe_after <= target <= point < total_frames else None
 
 
+# Approved timing of the first incoming sample on marked programme audio.
+# This is not an envelope duration or an overlap measured from file EOF.
+PROGRAMME_MUSIC_CUE_ADVANCE = .15
+
+
 CUE_FILE_NAME = 'puntos-musicales.json'
 _MAX_CUE_FILE_BYTES = 256 * 1024
 _MAX_MEDIA_BYTES = 256 * 1024 * 1024

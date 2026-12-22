@@ -3,7 +3,10 @@ param(
   [Parameter(Mandatory)][string] $Baseline,
   [Parameter(Mandatory)][string] $Candidate,
   [Parameter(Mandatory)][string] $CandidateVersion,
-  [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string] $CandidateCommit
+  [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string] $CandidateCommit,
+  [string] $BaselineVersion = '1.70.614-dev',
+  [ValidatePattern('^[0-9a-f]{40}$')][string] $BaselineCommit = '45abf8934dd789e0737cbca9d1aa6c72fa2d45b1',
+  [ValidatePattern('^[0-9a-f]{64}$')][string] $BaselineHash = '871cc2ffb5dbdef13d122da40c011ca7b479b4c4803d9dc33e88a34cddb53346'
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$IsWindows) {
@@ -11,8 +14,8 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 }
 $Baseline = (Resolve-Path -LiteralPath $Baseline).Path
 $Candidate = (Resolve-Path -LiteralPath $Candidate).Path
-if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Baseline).Hash -ine '871cc2ffb5dbdef13d122da40c011ca7b479b4c4803d9dc33e88a34cddb53346') {
-    throw 'El instalador de reversión no es la 614 exacta.'
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Baseline).Hash -ine $BaselineHash) {
+    throw "El instalador de reversión no es $BaselineVersion exacto."
 }
 Write-Host "SHA256 candidato: $((Get-FileHash -Algorithm SHA256 -LiteralPath $Candidate).Hash)"
 $oldLocal = $env:LOCALAPPDATA
@@ -27,8 +30,6 @@ $profile = Join-Path $stateRoot 'perfiles\DevProof614'
 $cfg = Join-Path $profile 'radio_config.json'
 $exe = Join-Path $bin 'ServiciosRadioBroadcaster.exe'
 $rule = 'No outbound for ' + (Split-Path -Leaf $root)
-$baselineVersion = '1.70.614-dev'
-$baselineCommit = '45abf8934dd789e0737cbca9d1aa6c72fa2d45b1'
 function Install-Exact([string] $path,[string] $version,[string] $commit) {
     $params = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NOICONS','/NOCLOSEAPPLICATIONS','/NORESTARTAPPLICATIONS',('/DIR="' + $bin + '"'))
     $p = Start-Process -FilePath $path -ArgumentList $params -PassThru
@@ -104,19 +105,19 @@ try {
     $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash
     New-NetFirewallRule -DisplayName $rule -Direction Outbound -Program $exe -Action Block -Profile Any | Out-Null
     Install-Exact $Baseline $baselineVersion $baselineCommit
-    Invoke-OffAir '614 antes del ensayo'
+    Invoke-OffAir "$BaselineVersion antes del ensayo"
     Assert-ServerUnchanged
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $hash) { throw 'La 614 alteró el perfil base' }
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $hash) { throw "$BaselineVersion alteró el perfil base" }
     Install-Exact $Candidate $CandidateVersion $CandidateCommit
     Invoke-OffAir 'dev Fundidos y Lego'
     Assert-ServerUnchanged
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $hash) { throw 'El candidato alteró el perfil sin guardar' }
     [IO.File]::WriteAllBytes($cfg,$original)
     Install-Exact $Baseline $baselineVersion $baselineCommit
-    Invoke-OffAir '614 tras restaurar el perfil original'
+    Invoke-OffAir "$BaselineVersion tras restaurar el perfil original"
     Assert-ServerUnchanged
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $hash) { throw 'No se recuperó el perfil original' }
-    Write-Host 'PASS 614 -> candidato -> 614 y hash exacto del perfil anterior'
+    Write-Host "PASS $BaselineVersion -> candidato -> $BaselineVersion y hash exacto del perfil anterior"
 } finally {
     Remove-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue
     $env:LOCALAPPDATA = $oldLocal

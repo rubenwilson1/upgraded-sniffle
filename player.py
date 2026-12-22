@@ -911,12 +911,13 @@ class AudioPlayerDeck:
         config=None,
         fade_in=0.0, fade_out=0.0, overlap=0.0, trim_silence=False, silence_db=-50.0, on_started=None, on_error=None, fade_curve="linear", on_opened=None, earliest_pcm_at=None, preview_processor=None, prepared_audio=None, duration_cap=None, on_first_pcm=None, cut_fade=True, stream_tail_fade=False, prepared_stream=None,
         transition_on_tail=False, resume_at=None, drain_on_natural_end=False, handoff_cue=None,
+        handoff_cue_advance=None,
     ):
         if preview_processor is not None and (engine is not None or send_to_broadcast or device_id is None or device_id < 0):
             raise ValueError("El Procesor de prueba solo admite una salida de preescucha independiente")
         stop_requested = threading.Event()
         configured_fade_out = float(fade_out)
-        configured_advance = float(overlap)
+        configured_advance = float(overlap if handoff_cue_advance is None else handoff_cue_advance)
         with self._stream_lock:
             self._stop_locked()
             if engine and engine.master_bus and send_to_broadcast:

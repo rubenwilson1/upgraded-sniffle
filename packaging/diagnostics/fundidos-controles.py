@@ -8,7 +8,7 @@ import sys
 import tempfile
 from unittest.mock import patch
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QLocale, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QDoubleSpinBox, QPushButton, QTabWidget
 
@@ -24,6 +24,8 @@ with tempfile.TemporaryDirectory(prefix='srb-fade-controls-', ignore_cleanup_err
     for method in ('_startup_services', '_start_configured_remote_server', '_start_remote_services', '_check_updates'):
         setattr(m.RadioAutomationMainWindow, method, lambda *_, **__: None)
     m.accessibility.speak_player = lambda *_, **__: None
+    if os.environ.get("SRB_LAB_SPANISH_NUMBERS") == "1":
+        QLocale.setDefault(QLocale("es_ES"))
     app = QApplication([])
     main = m.RadioAutomationMainWindow()
     engine = main.audio_engine
@@ -57,9 +59,15 @@ with tempfile.TemporaryDirectory(prefix='srb-fade-controls-', ignore_cleanup_err
         assert spin.accessibleName() == label, spin.accessibleName()
         assert math.isclose(spin.value(), before, abs_tol=1e-9)
         assert spin.decimals() == 2
+        requested_step = float(os.environ.get("SRB_LAB_FADE_STEP", ".01"))
+        assert math.isclose(spin.singleStep(), requested_step, abs_tol=1e-9)
         spin.setFocus()
         edit = spin.lineEdit()
-        edit.selectAll()
+        for _ in range(round(abs(after-before) / requested_step)):
+            QTest.keyClick(edit, Qt.Key_Up if after > before else Qt.Key_Down)
+        if requested_step <= .01:
+            assert math.isclose(spin.value(), after, abs_tol=1e-9), (spin.text(), spin.value())
+        QTest.keyClick(edit, Qt.Key_A, Qt.ControlModifier)
         QTest.keyClicks(edit, spin.locale().toString(after, 'f', 2))
         QTest.keyClick(edit, Qt.Key_Tab)
         spin.interpretText()

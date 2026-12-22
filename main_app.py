@@ -56,7 +56,7 @@ import presentador
 import informativo
 from programme_exclusions import (DateExclusionFields, ExclusionsDialog, describe_exclusion_dates,
                                   excluded, programme_status, weekly_slots)
-from fade_handoff import CUE_FILE_NAME, cue_for_path, load_verified_cues
+from fade_handoff import CUE_FILE_NAME, PROGRAMME_MUSIC_CUE_ADVANCE, cue_for_path, load_verified_cues
 import podcast_fades
 from timelist import parse_two_digit_list, cartesian_pairs
 from playlist_export import FILTER as PLAYLIST_EXPORT_FILTER, resolve_destination as export_destination, write_playlist as write_playlist_export
@@ -7000,7 +7000,7 @@ class AudioSettingsDialog(QDialog):
         self.time_advance = QDoubleSpinBox()
         self.time_advance.setRange(0, 30)
         self.time_advance.setDecimals(2)
-        self.time_advance.setSingleStep(0.1)
+        self.time_advance.setSingleStep(0.01)
         self.time_advance.setValue(parent.audio_engine.time_fades.get("overlap", 0))
         self.time_advance.setAccessibleName("Adelanto de la siguiente pista en segundos")
         l_time_ann.addRow("Adelanto de la siguiente pista (segundos)", self.time_advance)
@@ -7247,7 +7247,7 @@ class AudioSettingsDialog(QDialog):
                 spin.setRange(low, high)
                 if key in ("in", "out", "overlap"):
                     spin.setDecimals(2)
-                    spin.setSingleStep(0.1)
+                    spin.setSingleStep(0.01 if key == "overlap" else 0.1)
                 spin.setValue(settings[key])
                 spin.setAccessibleName(label)
                 fields[key] = spin
@@ -7937,7 +7937,7 @@ class AudioSettingsDialog(QDialog):
                 spin = QDoubleSpinBox()
                 spin.setRange(0,30)
                 spin.setDecimals(2)
-                spin.setSingleStep(0.1)
+                spin.setSingleStep(0.01 if key == "overlap" else 0.1)
                 spin.setValue(old.get(key,self.engine.fade_settings[key]))
                 spin.setAccessibleName(label)
                 form.addRow(label,spin)
@@ -11411,6 +11411,7 @@ class RadioAutomationMainWindow(QMainWindow):
             trim_silence=e.should_trim_silence(track_text),
             silence_db=e.fade_settings.get("silence_db", -50),
             handoff_cue=cue_for_path(getattr(e, 'verified_music_cues', {}), track_text) if fades['enabled'] and fades['overlap'] > 0 else None,
+            handoff_cue_advance=PROGRAMME_MUSIC_CUE_ADVANCE,
             **handoff_audio,
         )
         self._playing_resolved_path = track_text
@@ -12138,6 +12139,7 @@ class RadioAutomationMainWindow(QMainWindow):
             sintonias_fades['overlap'] = self._sintonias_return_overlap(resolved)
             if sintonias_fades['overlap'] > 0:
                 sintonias_fades['handoff_cue'] = cue_for_path(getattr(self.audio_engine, 'verified_music_cues', {}), resolved)
+                sintonias_fades['handoff_cue_advance'] = PROGRAMME_MUSIC_CUE_ADVANCE
             self.audio_engine.player_sintonias.play_track(
                 resolved,
                 -2,
@@ -14341,6 +14343,7 @@ class RadioAutomationMainWindow(QMainWindow):
             cue = cue_for_path(getattr(e, 'verified_music_cues', {}), path)
             if cue is not None:
                 options['handoff_cue'] = cue
+                options['handoff_cue_advance'] = PROGRAMME_MUSIC_CUE_ADVANCE
         return options
 
     def _replace_principal_for_event_m3u(self, entries, source, first_row):

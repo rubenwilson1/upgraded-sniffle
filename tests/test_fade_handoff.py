@@ -4,7 +4,7 @@ import tempfile
 from pathlib import Path
 import unittest
 
-from fade_handoff import MusicCue, audible_anchor, cue_for_path, load_verified_cues
+from fade_handoff import PROGRAMME_MUSIC_CUE_ADVANCE, MusicCue, audible_anchor, cue_for_path, load_verified_cues
 
 
 class FadeHandoffTests(unittest.TestCase):
@@ -13,8 +13,9 @@ class FadeHandoffTests(unittest.TestCase):
         for rate in (44_100, 48_000):
             duration = round(18.56 * rate)
             first = audible_anchor(cue, total_frames=duration, sample_rate=rate, advance=.10)
-            earlier = audible_anchor(cue, total_frames=duration, sample_rate=rate, advance=.15)
+            earlier = audible_anchor(cue, total_frames=duration, sample_rate=rate, advance=PROGRAMME_MUSIC_CUE_ADVANCE)
             self.assertEqual(first, round(17.09 * rate))
+            self.assertEqual(earlier, round(17.04 * rate))
             self.assertEqual(first-earlier, rate//20)
 
     def test_source_coordinate_survives_trimmed_intro(self):
