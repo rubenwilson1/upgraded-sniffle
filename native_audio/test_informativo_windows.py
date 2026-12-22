@@ -17,7 +17,7 @@ class InformativoWindows(unittest.TestCase):
         witness=fixture.with_name('pcm_cold_spectral_witness.py')
         proof=subprocess.run([sys.executable,'-u',str(witness)],cwd=folder,capture_output=True,text=True,errors='replace',timeout=12)
         self.assertEqual(proof.returncode,0,proof.stdout+proof.stderr)
-        self.assertIn('PASS strict measurement negative controls',proof.stdout)
+        self.assertIn('PASS EARLY-NEWS-RESIDUE',proof.stdout)
         print(proof.stdout,flush=True)
         case=['--hour-format','12','--directo','--retardado','--boletin-frio','--tocks']
         results={'stock':[],'tail':[]}
