@@ -27,6 +27,7 @@ with TemporaryDirectory(prefix='srb-rec-hours-') as local:
     import native_mixer
     from stream_encoder import encoder_manager
     from recording_schedule import SETTINGS_KEY
+    from recording_actions import SETTINGS_KEY as ACTIONS_KEY
     sys.excepthook = sys.__excepthook__
     for key in ('_startup_services', '_start_configured_remote_server', '_start_remote_services', '_check_updates'):
         setattr(m.RadioAutomationMainWindow, key, lambda *_, **__: None)
@@ -212,6 +213,81 @@ with TemporaryDirectory(prefix='srb-rec-hours-') as local:
         amplitude = abs(np.mean(pcm[:,0] * np.exp(-2j * np.pi * 523 * t))) * 2
         assert amplitude > .13, amplitude
         print('PASS Grabador local sin pestaña nueva; intervalo continuo de 42 horas de reloj, una sesión WAV y dos medianoches', len(pcm), round(float(amplitude), 3))
+        output.unlink()
+
+        # Use the real UI, profile and recorder. The fixture clock advances
+        # without changing the host clock or using the scheduler/air chain.
+        editor_dialog = m.AudioSettingsDialog(window)
+        editor_dialog.show()
+        panel = go(editor_dialog)
+        add = next(b for b in panel.findChildren(QPushButton) if b.text() == 'Añadir regla')
+        def rule(name, action, hours):
+            editor = app.activeModalWidget()
+            editor.name.setText(name)
+            editor.name.setFocus()
+            QTest.keyClick(editor.name, Qt.Key_Tab)
+            assert app.focusWidget() is editor.action
+            accessible_action = QAccessible.queryAccessibleInterface(editor.action)
+            assert accessible_action.role() == QAccessible.Role.ComboBox
+            assert 'Acción de la regla' in accessible_action.text(QAccessible.Text.Description)
+            assert accessible_action.text(QAccessible.Text.Value) in ('Iniciar grabación', 'Detener grabación')
+            editor.action.setCurrentIndex(editor.action.findData(action))
+            QTest.keyClick(editor.action, Qt.Key_Tab)
+            assert app.focusWidget() is editor.times
+            QTest.keyClicks(editor.times, hours)
+            editor.days[0].setChecked(True)
+            editor.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
+        add_with_keyboard(lambda: rule('Inicio de prueba', 'start', '09:00, 09:30'))
+        add_with_keyboard(lambda: rule('Fin de prueba', 'stop', '09:25, 09:55, 10:55'))
+        assert panel.listing.count() == 4
+        assert panel.value() == cfg
+        panel.listing.setCurrentRow(2)
+        assert panel.toggle.text() == 'Desactivar'
+        panel.toggle.setFocus()
+        QTest.keyClick(panel.toggle, Qt.Key_Space)
+        assert 'Desactivada' in panel.listing.currentItem().text()
+        QTest.keyClick(panel.toggle, Qt.Key_Space)
+        assert 'Activa' in panel.listing.currentItem().text()
+        assert ACTIONS_KEY not in engine.system_settings
+        assert editor_dialog.save_settings(engine, playlist_items=[])
+        saved_system = json.loads(Path(m.CONFIG_JSON_PATH).read_text(encoding='utf-8'))['system']
+        assert saved_system[SETTINGS_KEY] == cfg
+        assert [row['action'] for row in saved_system[ACTIONS_KEY]] == ['start', 'stop']
+        assert saved_system[ACTIONS_KEY][0]['times'] == ['09:00', '09:30']
+        assert saved_system[ACTIONS_KEY][1]['times'] == ['09:25', '09:55', '10:55']
+        editor_dialog.hide()
+        checked = m.AudioSettingsDialog(window)
+        checked.show()
+        assert go(checked).action_value() == saved_system[ACTIONS_KEY]
+        checked.hide()
+
+        window._playlist_replace([str(wav)], None, window.deck_principal_list, announce=False)
+        window.list_tracks.setCurrentRow(0)
+        window.deck_principal_list.setCurrentRow(0)
+        window._play_deck(1)
+        pump(.25)
+        for when, recording in (('09:00', True), ('09:25', False), ('09:30', True), ('09:55', False)):
+            now[0] = dt.datetime.fromisoformat('2026-12-28T' + when)
+            window._tick_automatic_recording()
+            assert engine.recorder.is_recording is recording, when
+            pump(.65)
+        recordings = sorted((root / 'recorded').glob('*.wav'))
+        assert len(recordings) == 2, recordings
+        for recording in recordings:
+            pcm, actual_rate = sf.read(recording)
+            assert actual_rate == fs and len(pcm) > fs // 2
+            t = np.arange(len(pcm)) / fs
+            amplitude = abs(np.mean(pcm[:,0] * np.exp(-2j * np.pi * 523 * t))) * 2
+            assert amplitude > .13, amplitude
+        window._manual_toggle_recording()
+        assert engine.recorder.is_recording
+        now[0] = dt.datetime.fromisoformat('2026-12-28T10:55')
+        window._tick_automatic_recording()
+        assert engine.recorder.is_recording
+        window._manual_toggle_recording()
+        assert not engine.recorder.is_recording
+        print('PASS ACTION RECORDING: two WAV captures, protected manual recording, unchanged legacy rules', flush=True)
+
     finally:
         encoder_manager.encoders = []
         engine.shutdown()

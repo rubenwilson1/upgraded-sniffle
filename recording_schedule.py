@@ -2,6 +2,8 @@
 import datetime as dt
 import re
 
+from recording_actions import action_rows, due_actions
+
 SETTINGS_KEY = 'automatic_recording'
 WEEKDAYS = ('Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo')
 
@@ -87,14 +89,19 @@ class RecordingSchedule:
         self.active = set()
         self.suppressed = set()
         self.owned = False
+        self.action_owned = False
+        self._seen_minutes = set()
+        self._raw_actions = None
+        self._rules = []
         self._raw = None
         self._settings = settings(None)
 
     def manual_stop(self):
         self.suppressed.update(self.active)
         self.owned = False
+        self.action_owned = False
 
-    def tick(self, now, data, recorder, start, stop):
+    def tick(self, now, data, recorder, start, stop, *, action_data=None):
         if data is not self._raw:
             self._raw = data
             self._settings = settings(data)
@@ -105,10 +112,42 @@ class RecordingSchedule:
         oldest = now.date() - dt.timedelta(days=1)
         self.suppressed = {key for key in self.suppressed if (key[3] if len(key) == 4 else key[0]) >= oldest}
         due = self.active - self.suppressed
-        if self.owned:
-            if not recorder.is_recording:
+        if action_data is not self._raw_actions:
+            self._raw_actions = action_data
+            self._rules = action_rows(action_data)
+        # Evaluate a local wall-clock minute at most once. In particular, saving
+        # a rule during a minute or repeating a minute after a clock rollback
+        # does not start or stop a recording a second time.
+        minute = (now.date(), now.hour, now.minute)
+        pending = set()
+        if minute not in self._seen_minutes:
+            self._seen_minutes = {key for key in self._seen_minutes if key[0] >= oldest}
+            self._seen_minutes.add(minute)
+            if cfg['enabled']:
+                pending = due_actions(now, self._rules)
+        if not recorder.is_recording and (self.owned or self.action_owned):
+            self.manual_stop()
+            return
+        if 'stop' in pending:
+            # An explicit stop wins within this minute. It never takes ownership
+            # of a recording started elsewhere, and never starts anything.
+            if recorder.is_recording and (self.owned or self.action_owned):
                 self.manual_stop()
-                return
+                stop()
+            elif not recorder.is_recording:
+                self.suppressed.update(due)
+            return
+        if self.action_owned:
+            if not cfg['enabled']:
+                self.action_owned = False
+                stop()
+            return
+        if not self.owned and 'start' in pending and not recorder.is_recording:
+            self.action_owned = bool(start())
+            if not self.action_owned:
+                self.suppressed.update(due)
+            return
+        if self.owned:
             if not due:
                 self.owned = False
                 stop()
