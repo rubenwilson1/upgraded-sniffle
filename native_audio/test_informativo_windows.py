@@ -9,6 +9,28 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @unittest.skipUnless(sys.platform == 'win32', 'Requires the Windows audio build')
 class InformativoWindows(unittest.TestCase):
+    def test_cold_anchor_171_ab_diagnostic(self):
+        import ast, json, os, re
+        from pathlib import Path
+        folder=Path(__file__).resolve().parents[1]
+        fixture=folder/'packaging'/'diagnostics'/'official-171-cold-ab.py'
+        case=['--hour-format','12','--directo','--retardado','--boletin-frio','--tocks']
+        results={'stock':[],'tail':[]}
+        for order in (('stock','tail'),('tail','stock'),('stock','tail'),('tail','stock')):
+            for mode in order:
+                env=dict(os.environ,SRB_171_LAB_ANCHOR=mode)
+                run=subprocess.run([sys.executable,'-u',str(fixture),*case],cwd=folder,env=env,
+                                   capture_output=True,text=True,errors='replace',timeout=28)
+                print('MODE-171',mode,run.returncode,run.stdout,run.stderr,flush=True)
+                hit=re.search(r'MEASURED-PCM (\{[^\n]+\})',run.stdout)
+                self.assertIsNotNone(hit,(mode,run.stdout,run.stderr))
+                gap=ast.literal_eval(hit.group(1))['gap_samples']
+                results[mode].append(gap)
+                if mode=='tail':
+                    self.assertEqual((run.returncode,gap),(0,0))
+                    self.assertRegex(run.stdout,r'wait-exit 0\.0')
+        print('LAB171-RESULTS',json.dumps(results),flush=True)
+
     def test_manager_and_protected_hourly_audio(self):
         cases = (
             ('informativo-ui.py',),
