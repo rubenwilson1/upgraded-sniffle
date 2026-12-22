@@ -24,6 +24,7 @@ p.add_argument('--overlap', type=float, required=True)
 p.add_argument('--delay', type=float, default=0)
 p.add_argument('--duration', type=float, default=7., help='fixture length; keep above 0.5 s')
 p.add_argument('--cold', action='store_true')
+p.add_argument('--music-cue', type=float, help='verified cue in the disposable source file')
 p.add_argument('--queued', action='store_true', help='add the next Principal file to the real queue')
 p.add_argument('--folder-subdir', action='store_true', help='put fixture files in a subfolder of the matching rule')
 p.add_argument('--global-five', action='store_true', help='hold global exit and overlap at five seconds with folder override')
@@ -89,6 +90,10 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
         x2=.29*np.sin(2*np.pi*1031*t); x2[:length]+=edge2
         for file,x in ((first,x1),(second,x2),(spare,-x2)):
             sf.write(file,np.column_stack((x,x)),fs)
+        if a.music_cue is not None:
+            from fade_handoff import MusicCue
+            assert 0 < a.overlap < a.music_cue < duration
+            e.verified_music_cues[str(first)] = MusicCue.bind(first, point=a.music_cue, protected_until=0)
         e.time_announcement_enabled=False; e.toks_settings['enabled']=False
         e.fade_settings.update(enabled=True,curve=a.curve,**{'in':a.fade_in,'out':5. if a.global_five else a.out,
                                                               'overlap':5. if a.global_five else a.overlap},
@@ -201,6 +206,9 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
         level=np.median(levels[old_on+20:old_on+50,0]); stable=np.flatnonzero(levels[old_on:old_off,0]>.95*level)
         ramp=round((source_end-(old_on+stable[-1])*n)*1000/fs) if len(stable) else None
         nominal_overlap=round(1000*(source_end-start_marker[0])/fs) if min(start_old[1],start_marker[1])>=.2 and not a.manual else None
+        if a.music_cue is not None:
+            wanted = round(1000 * (duration - a.music_cue + a.overlap))
+            assert nominal_overlap is not None and abs(nominal_overlap - wanted) <= 2, (wanted, nominal_overlap, trace)
         print('PROBE',a.route,'manual',a.manual,'in_s',a.fade_in,'curve',a.curve,'silence_db',a.silence_db,'out_s',a.out,'overlap_s',a.overlap,'open_delay_s',a.delay,
               'overlap_pcm_ms',pcm_overlap,'start_vs_nominal_end_overlap_ms',nominal_overlap,'threshold_overlap_ms',(old_off-new_on)*10,
               'fade_begin_95pct_ms_before_nominal_end',ramp,'markers',end_marker,start_marker,'runs',old_on,old_off,new_on,new_off,'trace',trace,flush=True)

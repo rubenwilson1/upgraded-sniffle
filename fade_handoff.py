@@ -27,7 +27,7 @@ class MusicCue:
             return False
 
 
-def audible_anchor(cue, *, total_frames, sample_rate, advance):
+def audible_anchor(cue, *, total_frames, sample_rate, advance, start_seconds=0):
     """Return a PCM frame or None. Never move a cue into a protected region.
 
     None means the requested anchor cannot be guaranteed. The caller decides
@@ -35,10 +35,11 @@ def audible_anchor(cue, *, total_frames, sample_rate, advance):
     """
     if cue is None or total_frames <= 0 or sample_rate <= 0:
         return None
-    values = cue.point_seconds, cue.protected_until_seconds, advance
+    values = cue.point_seconds, cue.protected_until_seconds, advance, start_seconds
     if not all(isinstance(x, (float, int)) and math.isfinite(x) and x >= 0 for x in values):
         return None
-    point = round(cue.point_seconds * sample_rate)
-    safe_after = math.ceil(cue.protected_until_seconds * sample_rate)
+    start = round(start_seconds * sample_rate)
+    point = round(cue.point_seconds * sample_rate) - start
+    safe_after = max(0, math.ceil(cue.protected_until_seconds * sample_rate) - start)
     target = point - round(advance * sample_rate)
     return target if 0 <= safe_after <= target <= point < total_frames else None

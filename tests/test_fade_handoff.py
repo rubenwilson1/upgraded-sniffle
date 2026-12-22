@@ -15,6 +15,12 @@ class FadeHandoffTests(unittest.TestCase):
             self.assertEqual(first, round(17.09 * rate))
             self.assertEqual(first-earlier, rate//20)
 
+    def test_source_coordinate_survives_trimmed_intro(self):
+        cue = MusicCue((), 4.4, 3.9)
+        result = audible_anchor(cue, total_frames=4 * 48_000, sample_rate=48_000,
+                                advance=.10, start_seconds=.8)
+        self.assertEqual(result, 168_000)
+
     def test_no_anchor_before_end_of_protected_section(self):
         cue = MusicCue((), 17.19, 17.00)
         opts = dict(total_frames=891_000, sample_rate=48_000)

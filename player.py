@@ -985,8 +985,8 @@ class AudioPlayerDeck:
                         stop_ffmpeg(proc)
                 else:
                     local_path = file_path
-                cue_in_scope = (handoff_cue is not None and transition_on_tail and local_path == file_path
-                                and not stream_url and not trim_silence and not resume_at
+                cue_in_scope = (handoff_cue is not None and local_path == file_path
+                                and not stream_url and not resume_at
                                 and handoff_cue.matches(local_path))
                 prepared = prepared_audio(local_path) if prepared_audio is not None else None
                 prepared_reader = None
@@ -997,6 +997,7 @@ class AudioPlayerDeck:
                         prepared = None
                 # Stream native-rate long files without allocating the complete recording.
                 total_frames = 0
+                trim_origin_seconds = 0.0
                 tail_reserve = 0
                 confirmed_stream_end = False
                 duration_hint = None
@@ -1057,6 +1058,7 @@ class AudioPlayerDeck:
                                     first_frame = max(0, first - margin)
                                     last_frame = min(last_frame, last + window + margin)
                             scanner = None
+                        trim_origin_seconds = first_frame / samplerate
                         candidate.seek(first_frame)
                         total_frames = last_frame - first_frame
                         track_reader = NativeTrackReader.open(sf, candidate, first_frame, last_frame, native_sr)
@@ -1115,7 +1117,9 @@ class AudioPlayerDeck:
                                     return
                                 last -= window
                             margin = int(samplerate * .03)
-                            data = data[max(0, first - margin):min(len(data), last + window + margin)]
+                            trim_start = max(0, first - margin)
+                            trim_origin_seconds = trim_start / samplerate
+                            data = data[trim_start:min(len(data), last + window + margin)]
     
                     if samplerate != native_sr:
                         data = resample_stereo(data, samplerate, native_sr)
@@ -1182,7 +1186,8 @@ class AudioPlayerDeck:
                 cue_frame = None
                 if cue_in_scope and not clipped and not tail_reserve and not virtual and handoff_cue.matches(local_path):
                     cue_frame = audible_anchor(handoff_cue, total_frames=total_frames,
-                                               sample_rate=samplerate, advance=configured_advance)
+                                               sample_rate=samplerate, advance=configured_advance,
+                                               start_seconds=trim_origin_seconds)
                 cue_lead = None if cue_frame is None else (total_frames - cue_frame) / samplerate
                 timeline = DeckTimeline(samplerate,total_frames-base,local_stream is None,reserve,stop_requested)
                 with self._stream_lock:
@@ -1347,8 +1352,8 @@ class AudioPlayerDeck:
                         on_started()
                     # A protected auto-hour may pre-stage music for exact EOF
                     # without turning a zero overlap into an audio overlap.
-                    signal_lead = max(overlap, .20, cue_lead or 0.) if transition_on_tail else overlap
-                    if transition_on_tail:
+                    signal_lead = max(overlap, .20 if transition_on_tail else 0., cue_lead or 0.)
+                    if transition_on_tail or cue_lead is not None:
                         progress = timeline.advance(len(chunk), signal_lead, self.signal_bridge is not None, hourly=True)
                     else:
                         progress = timeline.advance(len(chunk), signal_lead, self.signal_bridge is not None)

@@ -10048,6 +10048,15 @@ class RadioAutomationMainWindow(QMainWindow):
         fades = self.audio_engine.fades_for(source)
         return max(0.0, float(fades.get('overlap', 0))) if fades.get('enabled') else 0.0
 
+    def _file_transition_release(self, outgoing, incoming, token, overlap, fallback):
+        """Use the prepared PCM anchor only for a verified cue and a free deck."""
+        cue_lookup = getattr(outgoing, 'cue_anchor_from_eof', None)
+        if (cue_lookup is None or cue_lookup(token) is None or incoming is None
+                or incoming.is_playing):
+            return fallback
+        self.audio_engine.master_bus.reserve_local_source(incoming.source_id)
+        return self._hourly_pcm_release(outgoing, token, incoming, overlap) or fallback
+
     def _queued_sintonias_to_principal(self, deck_num, token):
         e = self.audio_engine
         outgoing = e.player_sintonias
@@ -10070,7 +10079,10 @@ class RadioAutomationMainWindow(QMainWindow):
                 or self._event_due_soon(overlap+2) or self._hourly_due_soon(overlap+2)):
             return False
         before = [(deck, deck._play_token) for deck in e.principal_decks]
-        self._principal_song_handoff_at = (raw, first + outgoing.duration_seconds - overlap)
+        deadline = first + outgoing.duration_seconds - overlap
+        incoming = next((d for d in e.principal_decks if d is not e.player_principal and not d.is_playing), None)
+        release = self._file_transition_release(outgoing, incoming, token, overlap, deadline)
+        self._principal_song_handoff_at = (raw, release)
         self._ordinary_sintonias_return = True
         self._crossfading = True
         try:
@@ -10118,7 +10130,9 @@ class RadioAutomationMainWindow(QMainWindow):
             if time.monotonic() <= deadline + .075:
                 QTimer.singleShot(12, lambda: self._return_from_ordinary_event(deck_num, token))
             return False
-        self._principal_song_handoff_at = (raw, deadline)
+        spare = next((d for d in e.principal_decks if d is not outgoing), None)
+        release = self._file_transition_release(outgoing, spare, token, overlap, deadline)
+        self._principal_song_handoff_at = (raw, release)
         self._crossfading = True
         try:
             self.list_tracks.setCurrentRow(row)
@@ -10323,12 +10337,18 @@ class RadioAutomationMainWindow(QMainWindow):
         if queue and queue[0][0] == 2:
             head = queue[0]
             if (ready_at is not None and not e.player_sintonias.is_playing and not self._automatic_remote_busy()
-                    and not getattr(self, "_dtmf_active", False) and self._play_sintonias(queued_path=raw, handoff_pcm_at=ready_at)):
+                    and not getattr(self, "_dtmf_active", False) and self._play_sintonias(
+                        queued_path=raw, handoff_pcm_at=self._file_transition_release(
+                            outgoing, e.player_sintonias, play_token, overlap, ready_at))):
                 if queue and queue[0] is head:
                     queue.pop(0)
                 self._refresh_queue_pcm()
             return
-        handoff = (raw, ready_at) if ready_at is not None else None
+        handoff = None
+        if ready_at is not None:
+            spare = next((d for d in e.principal_decks if d is not outgoing), None)
+            release = self._file_transition_release(outgoing, spare, play_token, overlap, ready_at)
+            handoff = (raw, release)
         self._principal_song_handoff_at = handoff
         self._crossfading = True
         try:
@@ -11364,6 +11384,7 @@ class RadioAutomationMainWindow(QMainWindow):
             overlap=fades["overlap"] if fades["enabled"] else 0,
             trim_silence=e.should_trim_silence(track_text),
             silence_db=e.fade_settings.get("silence_db", -50),
+            handoff_cue=getattr(e, 'verified_music_cues', {}).get(track_text) if fades['enabled'] and fades['overlap'] > 0 else None,
             **handoff_audio,
         )
         self._playing_resolved_path = track_text
@@ -12085,6 +12106,8 @@ class RadioAutomationMainWindow(QMainWindow):
         def _start_sintonias_track():
             sintonias_fades = self.audio_engine.playback_fade_options(resolved)
             sintonias_fades['overlap'] = self._sintonias_return_overlap(resolved)
+            if sintonias_fades['overlap'] > 0:
+                sintonias_fades['handoff_cue'] = getattr(self.audio_engine, 'verified_music_cues', {}).get(resolved)
             self.audio_engine.player_sintonias.play_track(
                 resolved,
                 -2,
