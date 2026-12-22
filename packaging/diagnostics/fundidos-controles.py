@@ -59,13 +59,9 @@ with tempfile.TemporaryDirectory(prefix='srb-fade-controls-', ignore_cleanup_err
         assert spin.accessibleName() == label, spin.accessibleName()
         assert math.isclose(spin.value(), before, abs_tol=1e-9)
         assert spin.decimals() == 2
-        requested_step = .05
-        assert math.isclose(spin.singleStep(), requested_step, abs_tol=1e-9)
+        assert math.isclose(spin.singleStep(), .10, abs_tol=1e-9)
         spin.setFocus()
         edit = spin.lineEdit()
-        for _ in range(round(abs(after-before) / requested_step)):
-            QTest.keyClick(edit, Qt.Key_Up if after > before else Qt.Key_Down)
-        assert math.isclose(spin.value(), after, abs_tol=1e-9), (spin.text(), spin.value())
         QTest.keyClick(edit, Qt.Key_A, Qt.ControlModifier)
         QTest.keyClicks(edit, spin.locale().toString(after, 'f', 2))
         QTest.keyClick(edit, Qt.Key_Tab)
@@ -79,8 +75,12 @@ with tempfile.TemporaryDirectory(prefix='srb-fade-controls-', ignore_cleanup_err
         edit.setFocus()
         QTest.keyClick(edit, Qt.Key_Down)
         assert spin.value() == 0.
-        for expected in (.05, .10, .15, .20):
+        for tenth in range(1, 11):
             QTest.keyClick(edit, Qt.Key_Up)
+            assert math.isclose(spin.value(), tenth/10, abs_tol=1e-9), (spin.text(), spin.value())
+        for key, expected in ((Qt.Key_Up, .20), (Qt.Key_Down, .10)):
+            spin.setValue(.15)
+            QTest.keyClick(edit, key)
             assert math.isclose(spin.value(), expected, abs_tol=1e-9), (spin.text(), spin.value())
         spin.setValue(.10)
 
@@ -130,7 +130,7 @@ with tempfile.TemporaryDirectory(prefix='srb-fade-controls-', ignore_cleanup_err
         assert reopened.save_settings(engine) is not False
         assert assert_saved(.10) == original_signal
         reopened.close()
-        print('PASS controles visibles y teclado Qt: global, por carpeta y locucion; 0,10 -> 0,15 -> 0,10')
+        print('PASS controles visibles y teclado Qt: 0,10 a 1,00 por flechas; valor escrito 0,15 guarda y restaura')
     finally:
         engine.shutdown()
         logging.shutdown()

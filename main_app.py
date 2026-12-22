@@ -6034,6 +6034,22 @@ class VSTParamsDialog(QDialog):
                 break
 
 
+class OverlapSecondsSpinBox(QDoubleSpinBox):
+    """Allow a typed hundredth while stepping on the zero-based tenth grid."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setDecimals(2)
+        self.setSingleStep(.10)
+
+    def stepBy(self, steps):
+        if not steps:
+            return
+        hundredths = round(self.value() * 100)
+        grid = hundredths // 10 if steps > 0 else (hundredths + 9) // 10
+        self.setValue((grid + steps) / 10)
+
+
 class AudioSettingsDialog(QDialog):
     def _active_focus_controls(self):
         controls = []
@@ -6997,10 +7013,8 @@ class AudioSettingsDialog(QDialog):
         self.auto_exclusions = json.loads(json.dumps(parent.audio_engine.automatic_time_exclusions))
         tab_time_ann.set_exclusions('Gestionar exclusiones de locuciones automáticas',
             lambda: self._manage_time_exclusions(self.auto_exclusions, False), self.auto_exclusions)
-        self.time_advance = QDoubleSpinBox()
+        self.time_advance = OverlapSecondsSpinBox()
         self.time_advance.setRange(0, 30)
-        self.time_advance.setDecimals(2)
-        self.time_advance.setSingleStep(0.05)
         self.time_advance.setValue(parent.audio_engine.time_fades.get("overlap", 0))
         self.time_advance.setAccessibleName("Adelanto de la siguiente pista en segundos")
         l_time_ann.addRow("Adelanto de la siguiente pista (segundos)", self.time_advance)
@@ -7243,11 +7257,14 @@ class AudioSettingsDialog(QDialog):
                 form.addRow(manage)
                 specs = ()
             for key, label, low, high in specs:
-                spin = QDoubleSpinBox() if key in ("in", "out", "overlap", "delay") else QSpinBox()
+                if key == "overlap":
+                    spin = OverlapSecondsSpinBox()
+                else:
+                    spin = QDoubleSpinBox() if key in ("in", "out", "delay") else QSpinBox()
+                    if key in ("in", "out"):
+                        spin.setDecimals(2)
+                        spin.setSingleStep(0.1)
                 spin.setRange(low, high)
-                if key in ("in", "out", "overlap"):
-                    spin.setDecimals(2)
-                    spin.setSingleStep(0.05 if key == "overlap" else 0.1)
                 spin.setValue(settings[key])
                 spin.setAccessibleName(label)
                 fields[key] = spin
@@ -7934,10 +7951,11 @@ class AudioSettingsDialog(QDialog):
             form.addRow(exclude_silence)
             fields = {}
             for key,label in (("in","Fundido de entrada (segundos)"),("out","Fundido de salida (segundos)"),("overlap","Fundido cruzado (segundos)")):
-                spin = QDoubleSpinBox()
+                spin = OverlapSecondsSpinBox() if key == "overlap" else QDoubleSpinBox()
                 spin.setRange(0,30)
-                spin.setDecimals(2)
-                spin.setSingleStep(0.05 if key == "overlap" else 0.1)
+                if key != "overlap":
+                    spin.setDecimals(2)
+                    spin.setSingleStep(0.1)
                 spin.setValue(old.get(key,self.engine.fade_settings[key]))
                 spin.setAccessibleName(label)
                 form.addRow(label,spin)
