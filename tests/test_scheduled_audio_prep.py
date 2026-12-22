@@ -145,6 +145,30 @@ class ScheduledAudioPrepTest(unittest.TestCase):
         self.assertEqual(actual_rate,rate)
         self.assertEqual(path.read_bytes(),final)
 
+    def test_folder_singleton_refresh_and_multiple_files_leave_draw_untouched(self):
+        folder=self.root/'current'
+        folder.mkdir()
+        primary=folder/'news.wav'
+        new=self.root/'replaced.wav'
+        sf.write(primary,self.samples,44100,subtype='FLOAT')
+        sf.write(new,-self.samples,44100,subtype='FLOAT')
+        prep=ScheduledAudioPrep(detached_stream=True)
+        self.assertTrue(prep.offer_unique_folder(str(folder),('.wav',)))
+        self.reach_idle(prep)
+        new.replace(primary)
+        self.assertTrue(prep.offer_unique_folder(str(folder),('.wav',)))
+        self.reach_idle(prep)
+        decoded,rate=prep.take(str(primary))
+        self.assertEqual(rate,44100)
+        np.testing.assert_array_equal(decoded[:,0],-self.samples)
+        extra=folder/'other.wav'
+        sf.write(extra,self.samples,44100,subtype='FLOAT')
+        self.assertTrue(prep.offer_unique_folder(str(folder),('.wav',)))
+        self.reach_idle(prep)
+        self.assertIsNone(prep.take(str(primary)))
+        self.assertIsNone(prep.take(str(extra)))
+        self.assertFalse(prep.offer_unique_folder('//network/share/folder',('.wav',)))
+
     def test_detached_bulletin_recheck_does_not_reload_or_republish_consumed_pcm(self):
         from scheduled_audio_prep import playback_cache_key
         prep=ScheduledAudioPrep(detached_stream=True)

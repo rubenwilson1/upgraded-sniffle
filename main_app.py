@@ -12829,6 +12829,14 @@ class RadioAutomationMainWindow(QMainWindow):
                         continue
                     candidates = entry[0]
                     path = candidates[0] if candidates else None
+                if cache_name=='_informativo_audio_prep' and ev.get('_informativo_source_kind') == 'carpeta':
+                    from player import AUDIO_EXTENSIONS
+                    prep = getattr(self, cache_name, None)
+                    if prep is None:
+                        prep = ScheduledAudioPrep(detached_stream=True)
+                        setattr(self, cache_name, prep)
+                    prep.offer_unique_folder(path, AUDIO_EXTENSIONS)
+                    return
                 formats = VALID_AUDIO_EXTENSIONS - {'.rot'} if cache_name=='_informativo_audio_prep' else None
                 if not safe_local_audio(path, allow_mp3=True, formats=formats):
                     continue

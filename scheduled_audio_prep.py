@@ -137,12 +137,22 @@ class ScheduledAudioPrep:
     def offer(self, path, *, allow_mp3=False, streaming=False, formats=None):
         if not safe_local_audio(path, allow_mp3=allow_mp3, formats=formats):
             return False
-        job = (path, streaming)
+        return self._offer((path, streaming, None))
+
+    def offer_unique_folder(self, folder, extensions):
+        """Prewarm only a singleton, without drawing or recording any choice."""
+        if (not self._detached_stream or not isinstance(folder, str) or not os.path.isabs(folder)
+                or folder.startswith(('//', chr(92)*2)) or '://' in folder):
+            return False
+        return self._offer((folder, True, tuple(extensions)))
+
+    def _offer(self, job):
+        path, _, folder_extensions = job
         with self._lock:
             if self._active is not None:
                 self._next = None if job == self._active else job
                 return False
-            previous = self._ready if self._ready and self._ready[0] == path else None
+            previous = self._ready if self._ready and (self._ready[0] == path or folder_extensions) else None
             if previous is not None and not self._detached_stream:
                 return False
             self._active=job
@@ -153,16 +163,22 @@ class ScheduledAudioPrep:
             candidate=job
             retained=previous
             while candidate is not None:
-                source, stream = candidate
+                source, stream, extensions = candidate
+                if extensions is not None:
+                    import media_probe_native
+                    files = media_probe_native.audio_files_recursive(source, extensions) or ()
+                    source = files[0] if len(files) == 1 and safe_local_audio(files[0], formats=extensions) else None
                 unchanged = False
-                if retained is not None:
+                if source is not None and retained is not None and retained[0] == source:
                     try:
                         # A bulletin can be replaced after FTP while keeping its
                         # file name. Recheck on the worker, not the clock tick.
                         unchanged = playback_cache_key(source) == retained[1]
                     except OSError:
                         pass
-                if unchanged:
+                if source is None:
+                    prepared=None
+                elif unchanged:
                     prepared=retained
                 elif self._detached_stream:
                     prepared=self._load(source,streaming=stream,detached_stream=True)
