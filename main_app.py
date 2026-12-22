@@ -7000,7 +7000,7 @@ class AudioSettingsDialog(QDialog):
         self.time_advance = QDoubleSpinBox()
         self.time_advance.setRange(0, 30)
         self.time_advance.setDecimals(2)
-        self.time_advance.setSingleStep(0.01)
+        self.time_advance.setSingleStep(0.05)
         self.time_advance.setValue(parent.audio_engine.time_fades.get("overlap", 0))
         self.time_advance.setAccessibleName("Adelanto de la siguiente pista en segundos")
         l_time_ann.addRow("Adelanto de la siguiente pista (segundos)", self.time_advance)
@@ -7247,7 +7247,7 @@ class AudioSettingsDialog(QDialog):
                 spin.setRange(low, high)
                 if key in ("in", "out", "overlap"):
                     spin.setDecimals(2)
-                    spin.setSingleStep(0.01 if key == "overlap" else 0.1)
+                    spin.setSingleStep(0.05 if key == "overlap" else 0.1)
                 spin.setValue(settings[key])
                 spin.setAccessibleName(label)
                 fields[key] = spin
@@ -7937,7 +7937,7 @@ class AudioSettingsDialog(QDialog):
                 spin = QDoubleSpinBox()
                 spin.setRange(0,30)
                 spin.setDecimals(2)
-                spin.setSingleStep(0.01 if key == "overlap" else 0.1)
+                spin.setSingleStep(0.05 if key == "overlap" else 0.1)
                 spin.setValue(old.get(key,self.engine.fade_settings[key]))
                 spin.setAccessibleName(label)
                 form.addRow(label,spin)

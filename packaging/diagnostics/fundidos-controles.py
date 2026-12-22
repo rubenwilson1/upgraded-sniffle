@@ -59,19 +59,30 @@ with tempfile.TemporaryDirectory(prefix='srb-fade-controls-', ignore_cleanup_err
         assert spin.accessibleName() == label, spin.accessibleName()
         assert math.isclose(spin.value(), before, abs_tol=1e-9)
         assert spin.decimals() == 2
-        requested_step = float(os.environ.get("SRB_LAB_FADE_STEP", ".01"))
+        requested_step = .05
         assert math.isclose(spin.singleStep(), requested_step, abs_tol=1e-9)
         spin.setFocus()
         edit = spin.lineEdit()
         for _ in range(round(abs(after-before) / requested_step)):
             QTest.keyClick(edit, Qt.Key_Up if after > before else Qt.Key_Down)
-        if requested_step <= .01:
-            assert math.isclose(spin.value(), after, abs_tol=1e-9), (spin.text(), spin.value())
+        assert math.isclose(spin.value(), after, abs_tol=1e-9), (spin.text(), spin.value())
         QTest.keyClick(edit, Qt.Key_A, Qt.ControlModifier)
         QTest.keyClicks(edit, spin.locale().toString(after, 'f', 2))
         QTest.keyClick(edit, Qt.Key_Tab)
         spin.interpretText()
         assert math.isclose(spin.value(), after, abs_tol=1e-9), (spin.text(), spin.value())
+
+    def check_zero_and_steps(spin):
+        choose_panel(spin)
+        spin.setValue(0.)
+        edit = spin.lineEdit()
+        edit.setFocus()
+        QTest.keyClick(edit, Qt.Key_Down)
+        assert spin.value() == 0.
+        for expected in (.05, .10, .15, .20):
+            QTest.keyClick(edit, Qt.Key_Up)
+            assert math.isclose(spin.value(), expected, abs_tol=1e-9), (spin.text(), spin.value())
+        spin.setValue(.10)
 
     def edit_rule(dialog, before, after):
         opened = []
@@ -84,6 +95,8 @@ with tempfile.TemporaryDirectory(prefix='srb-fade-controls-', ignore_cleanup_err
                 next(button for button in win.findChildren(QPushButton) if button.text() == 'Editar carpeta').click()
             else:
                 cross = next(spin for spin in win.findChildren(QDoubleSpinBox) if spin.accessibleName() == 'Fundido cruzado (segundos)')
+                if before == .10:
+                    check_zero_and_steps(cross)
                 enter(cross, 'Fundido cruzado (segundos)', before, after)
             win.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
             return win.result()
@@ -101,7 +114,9 @@ with tempfile.TemporaryDirectory(prefix='srb-fade-controls-', ignore_cleanup_err
         d = m.AudioSettingsDialog(main)
         d.show()
         d.fade_fields['enabled'].setChecked(True)
+        check_zero_and_steps(d.fade_fields['overlap'])
         enter(d.fade_fields['overlap'], 'Solapamiento (segundos)', .10, .15)
+        check_zero_and_steps(d.time_advance)
         enter(d.time_advance, 'Adelanto de la siguiente pista en segundos', .10, .15)
         edit_rule(d, .10, .15)
         assert d.save_settings(engine) is not False
