@@ -330,7 +330,7 @@ jobs:
         shell: pwsh
         run: |
           $version = '1.70.${{ github.run_number }}-dev'
-          if ([int]'${{ github.run_number }}' -le 614) { throw 'La numeración dev no supera 614' }
+          if ([int]'${{ github.run_number }}' -le 633) { throw 'La numeración dev no supera 633' }
           Set-Content -Encoding ascii dist/ServiciosRadioBroadcaster/version.txt $version
           "SRB_VERSION=$version" >> $env:GITHUB_ENV
           @{version=$version; branch="${{ github.ref_name }}"; commit="${{ github.sha }}"} | ConvertTo-Json | Set-Content -Encoding utf8 dist/ServiciosRadioBroadcaster/build_info.json
@@ -358,8 +358,10 @@ jobs:
             python -m unittest discover -s tests -p $suite -v
             if ($LASTEXITCODE -ne 0) { throw "Prueba $suite" }
           }
+          $env:SRB_LAB_SPANISH_NUMBERS = '1'
           python -u packaging/diagnostics/fundidos-controles.py
           if ($LASTEXITCODE -ne 0) { throw 'Controles de fundido' }
+          Remove-Item Env:SRB_LAB_SPANISH_NUMBERS
           python -u packaging/diagnostics/latency-playlist-pcm.py principal --out 0 --duration 5 --overlap .10 --music-cue 4.40
           if ($LASTEXITCODE -ne 0) { throw 'PCM global' }
           python -u packaging/diagnostics/latency-playlist-pcm.py principal --folder-type Indicativo --folder-subdir --global-five --out 0 --duration 5 --overlap .10 --music-cue 4.40
@@ -368,12 +370,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'PCM sintonias ida' }
           python -u packaging/diagnostics/latency-playlist-pcm.py sintonias-principal --out 0 --duration 5 --overlap .10 --music-cue 4.40
           if ($LASTEXITCODE -ne 0) { throw 'PCM sintonias vuelta' }
+          python -u packaging/diagnostics/latency-playlist-pcm.py principal --out 0 --duration 5 --overlap .10 --expect-unmarked-lead .10
+          if ($LASTEXITCODE -ne 0) { throw 'PCM sin punto: preservar el solapamiento configurado' }
           $env:SRB_FIXTURE_EVENT_INPUT_CUE = '2.35'
-          $env:SRB_HOUR_EXPECT_LEAD = '.65'
+          $env:SRB_HOUR_EXPECT_LEAD = '.70'
           foreach ($trial in @('playlist','folder')) {
             python -u packaging/diagnostics/latency-event-bridges.py $trial 0
             if ($LASTEXITCODE -ne 0) { throw "PCM Planificador $trial" }
           }
+          $env:SRB_FIXTURE_EVENT_RETURN_CUE = '1.20'
+          $env:SRB_FIXTURE_EVENT_EXPECT_RETURN_LEAD = '.40'
+          python -u packaging/diagnostics/latency-event-bridges.py folder 0
+          if ($LASTEXITCODE -ne 0) { throw 'PCM vuelta desde evento marcado' }
+          Remove-Item Env:SRB_FIXTURE_EVENT_RETURN_CUE,Env:SRB_FIXTURE_EVENT_EXPECT_RETURN_LEAD
           $env:SRB_FIXTURE_EVENT_M3U = '1'
           foreach ($trial in @('playlist','folder')) {
             python -u packaging/diagnostics/latency-event-bridges.py $trial 0
@@ -387,19 +396,19 @@ jobs:
           $summary = $proof | Select-Object -Last 1 | ConvertFrom-Json
           if ([math]::Abs([int]$summary.nominal_gaps_ms[0]) -gt 50 -or $summary.pcm_gate_arms.Count -ne 0) { throw 'El M3U que sustituye Principal no esperó al final' }
           Remove-Item Env:SRB_FIXTURE_EVENT_M3U,Env:SRB_FIXTURE_M3U_PRINCIPAL
-          $env:SRB_HOUR_EXPECT_LEAD = '.65'
+          $env:SRB_HOUR_EXPECT_LEAD = '.70'
           $env:SRB_FIXTURE_BULLETIN = '1'
           $env:SRB_HOUR_BULLETIN_SAME = '1'
-          $env:SRB_FIXTURE_HOUR_BLEND = '.10'
+          $env:SRB_FIXTURE_HOUR_BLEND = '.15'
           python -u packaging/diagnostics/latency-event-bridges.py hora 0
           if ($LASTEXITCODE -ne 0) { throw 'PCM de locución → informativo' }
-      - name: Probar actualización y reversión a la 614 exacta
+      - name: Probar actualización y reversión a la 633 exacta
         shell: pwsh
         run: |
-          $baseline = Join-Path $env:RUNNER_TEMP 'srb-exact-614.exe'
-          Invoke-WebRequest -Uri 'https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v1.70.614-dev/ServiciosRadioBroadcaster_Setup_DEV.exe' -OutFile $baseline -TimeoutSec 180
+          $baseline = Join-Path $env:RUNNER_TEMP 'srb-exact-633.exe'
+          Invoke-WebRequest -Uri 'https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v1.70.633-dev/ServiciosRadioBroadcaster_Setup_DEV.exe' -OutFile $baseline -TimeoutSec 180
           $candidate = (Get-Item 'installer-output/ServiciosRadioBroadcaster_Setup_DEV.exe').FullName
-          ./packaging/diagnostics/dev-614-roundtrip.ps1 -Baseline $baseline -Candidate $candidate -CandidateVersion $env:SRB_VERSION -CandidateCommit $env:GITHUB_SHA
+          ./packaging/diagnostics/dev-614-roundtrip.ps1 -Baseline $baseline -BaselineVersion 1.70.633-dev -BaselineCommit e4e58224f7e15f757dc5f8b3887988414ccfbb55 -BaselineHash a68f4bcceb9549b6dc2fcb57138b810b08083850342ca667c622ff2d7f0a3c3b -Candidate $candidate -CandidateVersion $env:SRB_VERSION -CandidateCommit $env:GITHUB_SHA
       - name: Cifrar el instalador para entrega privada
         shell: pwsh
         env:
