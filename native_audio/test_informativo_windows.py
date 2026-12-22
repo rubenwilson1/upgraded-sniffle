@@ -9,6 +9,22 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @unittest.skipUnless(sys.platform == 'win32', 'Requires the Windows audio build')
 class InformativoWindows(unittest.TestCase):
+    def test_private_official_cold_handoff_exact_product(self):
+        folder=ROOT/'packaging'/'diagnostics'
+        witness=subprocess.run([sys.executable,'-u',str(folder/'pcm_cold_spectral_witness.py')],
+                               cwd=ROOT,capture_output=True,text=True,errors='replace',timeout=15)
+        self.assertEqual(witness.returncode,0,witness.stdout+witness.stderr)
+        self.assertIn('PASS EARLY-NEWS-RESIDUE',witness.stdout)
+        print(witness.stdout,flush=True)
+        args=['--hour-format','12','--directo','--retardado','--boletin-frio','--tocks']
+        for trial in range(4):
+            with self.subTest(trial=trial):
+                case=subprocess.run([sys.executable,'-u',str(folder/'informativo-hourly-pcm.py'),*args],
+                                    cwd=ROOT,capture_output=True,text=True,errors='replace',timeout=35)
+                print('PRIVATE171-COLD-EXACT',trial,case.returncode,case.stdout,case.stderr,flush=True)
+                self.assertEqual(case.returncode,0,case.stdout+case.stderr)
+                self.assertRegex(case.stdout,r'PASS tocks y voz antes del boletín.*gap_samples.: 0')
+
     def test_manager_and_protected_hourly_audio(self):
         cases = (
             ('informativo-ui.py',),

@@ -11462,7 +11462,8 @@ class RadioAutomationMainWindow(QMainWindow):
         if not voice.schedule_tail_anchor(token, overlap, tail_arrival):
             return None
         def release_song():
-            anchor.wait(.30)
+            deadline = played_at + duration - overlap + 2 * period
+            anchor.wait(max(0., deadline - time.monotonic()))
             if times:
                 return times[0]
             return played_at + duration + period  # A missed anchor never cuts the voice.

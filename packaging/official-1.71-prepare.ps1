@@ -10,6 +10,7 @@ $changes = @(git diff --name-only $sourceCommit HEAD)
 if ($LASTEXITCODE -ne 0 -or (git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Cannot verify the source revision' }
 $permitted = @('packaging/official-1.71-prepare.ps1', 'packaging/startup-upgrade-smoke.ps1', 'main_app.py', 'native_audio/test_playlist_export.py', 'native_audio/test_event_recording_windows.py', 'packaging/diagnostics/enlatado-alt-p.py', 'native_audio/test_window_visibility_commands.py', 'tests/test_hide_shortcut.py')
 $adjustment = 'export-tab-focus+pending-mouse-controls+no-list-window-duplicates'
+$mainBlob = 'a111ab5cbe1ecfb75dc811acab9808d10c7bdfd4'
 if ($private) {
     $component = @{
         'enlatados.py' = '7b3ef00bc4b000274826b726b89c5bc20b85d025'
@@ -21,13 +22,16 @@ if ($private) {
     }
     $permitted += @($component.Keys) + @('native_audio/test_enlatados_pcm.py', 'tests/test_enlatados_folder_state.py',
         'packaging/diagnostics/enlatados-ui.py', 'packaging/diagnostics/enlatados-614-compat.py',
-        'packaging/diagnostics/windows-enlatados-614-migration.ps1')
-    $adjustment += '+enlatados-subcarpetas-614'
+        'packaging/diagnostics/windows-enlatados-614-migration.ps1', 'native_audio/test_informativo_windows.py',
+        'packaging/diagnostics/informativo-hourly-pcm.py', 'packaging/diagnostics/pcm_cold_spectral_guard.py',
+        'packaging/diagnostics/pcm_cold_spectral_witness.py')
+    $mainBlob = '9653845d83b3b3b703c340e5e64cae969f8b5336'
+    $adjustment += '+enlatados-subcarpetas-614+marca-pcm-frio'
 }
 if ($changes.Count -ne $permitted.Count -or @($changes | Where-Object { $_ -notin $permitted }).Count -ne 0) {
     throw ('Product or workflow changes found against the exact 600-dev source: ' + ($changes -join ', '))
 }
-if ((git rev-parse HEAD:main_app.py) -ne 'a111ab5cbe1ecfb75dc811acab9808d10c7bdfd4') { throw 'Application source differs from the audited 600 plus the approved accessibility changes' }
+if ((git rev-parse HEAD:main_app.py) -ne $mainBlob) { throw 'Application source differs from the audited 600 plus the approved accessibility changes' }
 $dist = 'dist/ServiciosRadioBroadcaster'
 $versionFile = Join-Path $dist 'version.txt'
 $buildFile = Join-Path $dist 'build_info.json'

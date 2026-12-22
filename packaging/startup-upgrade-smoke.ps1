@@ -10,7 +10,7 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 $private = $env:GITHUB_REF_NAME -eq 'validar-1.71-privada-compat-614'
 $official = $private -or $env:GITHUB_REF_NAME -eq 'validar-oficial-1.71-final'
 $expectedAdjustment = 'export-tab-focus+pending-mouse-controls+no-list-window-duplicates'
-if ($private) { $expectedAdjustment += '+enlatados-subcarpetas-614' }
+if ($private) { $expectedAdjustment += '+enlatados-subcarpetas-614+marca-pcm-frio' }
 $transportFile = (Resolve-Path -LiteralPath $Candidate).Path
 if ($official) {
     $Candidate = & (Join-Path $PSScriptRoot 'official-1.71-prepare.ps1')
