@@ -6,11 +6,16 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted Windows runner only' }
+$recordingPrivate = $env:GITHUB_REF_NAME -eq 'validar-grabacion-reglas-614'
 # Keep the timezone/PCM proof independent of installation and rollback.
 $baselines = @(
     @{ Version = '1.70.600-dev'; Sha256 = '9cb383dfb48e4b4cf0c175a65f163732c2ad1248e24d39f4e4e43efeb275e6aa' },
     @{ Version = '1.70.610-dev'; Sha256 = '981e702db35ee77eb8c11922fd732e76d185a756f4ada9ccd09cb6d27375d1e7' }
 )
+if ($recordingPrivate) {
+    $baselines = @( @{ Version = '1.70.614-dev'; Size = 287730632; Commit = '45abf8934dd789e0737cbca9d1aa6c72fa2d45b1'; Sha256 = '871cc2ffb5dbdef13d122da40c011ca7b479b4c4803d9dc33e88a34cddb53346' } )
+    if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Wrong source revision for private recording proof' }
+}
 $nextFile = (Resolve-Path -LiteralPath $Candidate).Path
 & (Join-Path $PSScriptRoot 'diagnostics/startup-packaged-ab.ps1') -Candidate $nextFile -CandidateVersion $CandidateVersion
 $nextHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $nextFile).Hash
@@ -22,7 +27,7 @@ $roaming = Join-Path $root 'roaming'
 $logs = Join-Path $local 'ServiciosRadioBroadcaster'
 $data = Join-Path $logs 'principal'
 New-Item -ItemType Directory -Path $bin,$data,$roaming | Out-Null
-function Install-Srb($path, $version) {
+function Install-Srb($path, $version, $commit = $null) {
     Write-Host "BEGIN INSTALL $version"
     $setupLog = Join-Path $root ("setup-" + $version + "-" + [Guid]::NewGuid().ToString('N') + ".log")
     $p = Start-Process -FilePath $path -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NOICONS','/NOCLOSEAPPLICATIONS','/NORESTARTAPPLICATIONS',('/DIR="' + $bin + '"'),('/LOG="' + $setupLog + '"')) -PassThru
@@ -34,6 +39,7 @@ function Install-Srb($path, $version) {
         if ($p.ExitCode -ne 0) { throw "Inno Setup failed: $($p.ExitCode)" }
         $info = Get-Content -Raw -LiteralPath (Join-Path $bin 'build_info.json') | ConvertFrom-Json
         if ($info.version -ne $version) { throw "Wrong installed build: $($info.version)" }
+        if ($commit -and $info.commit -ne $commit) { throw "Wrong installed revision: $($info.commit)" }
         Write-Host "PASS INSTALL $($info.version) from $($info.commit)"
     } finally {
         if (Test-Path -LiteralPath $setupLog) { Get-Content -LiteralPath $setupLog -Tail 15 }
@@ -133,6 +139,26 @@ function Verify-AudioProfiles([string] $phase) {
 }
 
 $exe = Join-Path $bin 'ServiciosRadioBroadcaster.exe'
+$recordingProfile = Join-Path $root 'recording-profile'
+if ($recordingPrivate) { New-Item -ItemType Directory -Path $recordingProfile | Out-Null }
+function Invoke-InstalledRecording([string]$scenario) {
+    $stdout = Join-Path $root "recording-$scenario.out"
+    $stderr = Join-Path $root "recording-$scenario.err"
+    $cmd = @('-u','-X','faulthandler','packaging/diagnostics/installed-recording-fixture.py',('"' + $exe + '"'),$scenario,('"' + $recordingProfile + '"'))
+    $savedPlatform = $env:QT_QPA_PLATFORM
+    try {
+        $env:QT_QPA_PLATFORM = 'offscreen'
+        $p = Start-Process -FilePath (Get-Command python).Source -ArgumentList $cmd -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+        if (!$p.WaitForExit(60000)) { taskkill /PID $p.Id /T /F; throw "Recording test timed out: $scenario" }
+        if ($p.ExitCode -ne 0) { throw "Installed recording test failed: $scenario ($($p.ExitCode))" }
+        $text = Get-Content -LiteralPath $stdout -Raw
+        if ($text -notmatch ("PASS INSTALLED RECORDING " + $scenario + " " + (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant())) { throw "No test result for the exact installed executable: $scenario" }
+        if ($scenario -eq 'audio' -and $text -notmatch 'PASS ACTION RECORDING: two WAV captures, protected manual recording, unchanged legacy rules') { throw 'No recording and manual-protection evidence' }
+    } finally {
+        $env:QT_QPA_PLATFORM = $savedPlatform
+        foreach ($logPath in @($stdout,$stderr)) { if (Test-Path -LiteralPath $logPath) { Get-Content -LiteralPath $logPath } }
+    }
+}
 $rule = 'SRB disposable upgrade no network ' + [Guid]::NewGuid().ToString('N')
 New-NetFirewallRule -DisplayName $rule -Direction Outbound -Program $exe -Action Block -Profile Any | Out-Null
 try {
@@ -175,6 +201,7 @@ try {
                 Start-Sleep -Seconds (5 * $attempt)
             }
         }
+        if ($entry.Size -and (Get-Item -LiteralPath $baseFile).Length -ne $entry.Size) { throw "Wrong baseline installer size: $baselineVersion" }
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $baseFile).Hash -ine $entry.Sha256) { throw "Wrong installer bytes: $baselineVersion" }
         if ($baselineVersion -in @('1.70.600-dev','1.70.610-dev')) {
             $encoderProfile = Join-Path $data 'encoders_config.json'
@@ -184,15 +211,20 @@ try {
             $audioHashes['encoders_config.json'] = (Get-FileHash -Algorithm SHA256 -LiteralPath $encoderProfile).Hash
             $audioHashes['server_config.json'] = (Get-FileHash -Algorithm SHA256 -LiteralPath $serverProfile).Hash
         }
-        Install-Srb $baseFile $baselineVersion
+        Install-Srb $baseFile $baselineVersion $entry.Commit
         Start-VerifySrb "$baselineVersion with disposable existing presenter profile"
+        if ($recordingPrivate) { Invoke-InstalledRecording seed }
         if ($baselineVersion -in @('1.70.600-dev','1.70.610-dev')) { Verify-AudioProfiles "before $baselineVersion upgrade" }
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw "$baselineVersion changed synthetic profile before upgrade" }
-        Install-Srb $nextFile $CandidateVersion
+        Install-Srb $nextFile $CandidateVersion $(if ($recordingPrivate) { $env:GITHUB_SHA })
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate installer changed synthetic profile' }
         Start-VerifySrb "$CandidateVersion after over-install from $baselineVersion"
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate startup changed synthetic profile' }
         Verify-AudioProfiles "after upgrade from $baselineVersion"
+        if ($recordingPrivate) {
+            Invoke-InstalledRecording update
+            Invoke-InstalledRecording audio
+        }
         if ($baselineVersion -eq '1.70.505-dev') {
             $original = [System.IO.File]::ReadAllBytes($cfg)
             try {
@@ -209,14 +241,23 @@ try {
                 $state.system.Remove('start_minimized')
             }
         }
-        Install-Srb $baseFile $baselineVersion
+        Install-Srb $baseFile $baselineVersion $entry.Commit
         Start-VerifySrb "$baselineVersion after rollback"
+        if ($recordingPrivate) { Invoke-InstalledRecording rollback }
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Rollback changed synthetic profile' }
         Verify-AudioProfiles "after rollback to $baselineVersion"
         if ($baselineVersion -in @('1.70.600-dev','1.70.610-dev')) {
             Write-Host "PASS ENCODER PROFILE: $baselineVersion upgrade and rollback kept both encoder and server configuration files byte-for-byte; autoconnect stayed disabled."
         }
         Write-Host "PASS UPGRADE/ROLLBACK $baselineVersion -> $CandidateVersion -> $baselineVersion`: synthetic profile preserved byte-for-byte."
+        if ($recordingPrivate) {
+            Install-Srb $nextFile $CandidateVersion $env:GITHUB_SHA
+            Start-VerifySrb "$CandidateVersion reinstalled after rollback"
+            Invoke-InstalledRecording forward
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Reinstallation changed synthetic profile' }
+            Verify-AudioProfiles 'after reinstalling private recording candidate'
+            Write-Host 'PASS RECORDING INSTALLER ROUND-TRIP: exact 614 -> candidate -> 614 -> candidate, saved rules intact.'
+        }
     }
     if ($clockFailure) { throw "Clock/PCM did not pass: $clockFailure" }
 } finally {
