@@ -1,0 +1,113 @@
+"""Exercise visible fade controls in a new, disconnected profile. Not an NVDA test."""
+import json
+import logging
+import math
+import os
+from pathlib import Path
+import sys
+import tempfile
+from unittest.mock import patch
+
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QDoubleSpinBox, QPushButton, QTabWidget
+
+with tempfile.TemporaryDirectory(prefix='srb-fade-controls-', ignore_cleanup_errors=True) as tmp:
+    root = Path(tmp)
+    os.environ.update(LOCALAPPDATA=tmp, APPDATA=tmp, SRB_MAIN_DATA_DIR=tmp)
+    sys.argv[:] = [sys.argv[0], '--profile', 'FadeControlsLab']
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    import accessibility_manager
+    with patch.object(accessibility_manager.AccessibilityManager, '_init_speech', lambda self: None):
+        import main_app as m
+    sys.excepthook = sys.__excepthook__
+    for method in ('_startup_services', '_start_configured_remote_server', '_start_remote_services', '_check_updates'):
+        setattr(m.RadioAutomationMainWindow, method, lambda *_, **__: None)
+    m.accessibility.speak_player = lambda *_, **__: None
+    app = QApplication([])
+    main = m.RadioAutomationMainWindow()
+    engine = main.audio_engine
+    for name in ('clock_timer', '_presenter_timer', '_tone_timer'):
+        getattr(main, name).stop()
+    music = root / 'music'
+    music.mkdir()
+    engine.folder_fades = [dict(name='Regla de prueba', type='Música', folder=str(music),
+                                enabled=True, recursive=True, exclude_silence=False,
+                                overlap=.10, **{'in': 0., 'out': 0.})]
+    engine.fade_settings.update(overlap=.10)
+    engine.time_fades.update(overlap=.10)
+    synthetic_profile = Path(m.CONFIG_JSON_PATH)
+    assert synthetic_profile.is_relative_to(root)
+
+    def choose_panel(spin):
+        child = spin
+        while child is not None:
+            tab = child.parentWidget()
+            if isinstance(tab, QTabWidget):
+                for n in range(tab.count()):
+                    if tab.widget(n).isAncestorOf(spin) or tab.widget(n) is spin:
+                        tab.setCurrentIndex(n)
+                        break
+            child = tab
+        app.processEvents()
+
+    def enter(spin, label, before, after):
+        choose_panel(spin)
+        assert spin.isVisible() and spin.isEnabled() and spin.focusPolicy() & Qt.TabFocus, label
+        assert spin.accessibleName() == label, spin.accessibleName()
+        assert math.isclose(spin.value(), before, abs_tol=1e-9)
+        assert spin.decimals() == 2
+        spin.setFocus()
+        edit = spin.lineEdit()
+        edit.selectAll()
+        QTest.keyClicks(edit, spin.locale().toString(after, 'f', 2))
+        QTest.keyClick(edit, Qt.Key_Tab)
+        spin.interpretText()
+        assert math.isclose(spin.value(), after, abs_tol=1e-9), (spin.text(), spin.value())
+
+    def edit_rule(dialog, before, after):
+        opened = []
+        def exec_case(win):
+            opened.append(win.windowTitle())
+            win.show()
+            app.processEvents()
+            if len(opened) == 1:
+                win.findChild(m.QListWidget).setCurrentRow(0)
+                next(button for button in win.findChildren(QPushButton) if button.text() == 'Editar carpeta').click()
+            else:
+                cross = next(spin for spin in win.findChildren(QDoubleSpinBox) if spin.accessibleName() == 'Fundido cruzado (segundos)')
+                enter(cross, 'Fundido cruzado (segundos)', before, after)
+            win.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
+            return win.result()
+        with patch.object(QDialog, 'exec', exec_case):
+            dialog._folder_fades_dialog()
+        assert len(opened) == 2
+
+    def assert_saved(expected):
+        state = json.loads(synthetic_profile.read_text(encoding='utf-8'))
+        hour = state['time_announcement']
+        assert state['fades']['overlap'] == hour['fades']['overlap'] == state['folder_fades'][0]['overlap'] == expected
+        return hour['toks']
+
+    try:
+        d = m.AudioSettingsDialog(main)
+        d.show()
+        d.fade_fields['enabled'].setChecked(True)
+        enter(d.fade_fields['overlap'], 'Solapamiento (segundos)', .10, .15)
+        enter(d.time_advance, 'Adelanto de la siguiente pista en segundos', .10, .15)
+        edit_rule(d, .10, .15)
+        assert d.save_settings(engine) is not False
+        d.close()
+        original_signal = assert_saved(.15)
+        reopened = m.AudioSettingsDialog(main)
+        reopened.show()
+        enter(reopened.fade_fields['overlap'], 'Solapamiento (segundos)', .15, .10)
+        enter(reopened.time_advance, 'Adelanto de la siguiente pista en segundos', .15, .10)
+        edit_rule(reopened, .15, .10)
+        assert reopened.save_settings(engine) is not False
+        assert assert_saved(.10) == original_signal
+        reopened.close()
+        print('PASS controles visibles y teclado Qt: global, por carpeta y locución; 0,10 → 0,15 → 0,10')
+    finally:
+        engine.shutdown()
+        logging.shutdown()
