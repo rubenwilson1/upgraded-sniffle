@@ -27,12 +27,14 @@ p.add_argument('--real-sinks',action='store_true')
 p.add_argument('--os-speech',action='store_true')
 p.add_argument('--isolate-focus',choices=('unchanged','suppress','focus-only'),default='unchanged')
 p.add_argument('--first-show',action='store_true')
+p.add_argument('--product-root',type=Path,default=Path(__file__).resolve().parents[2])
+p.add_argument('--skip-qt-step',choices=('none','activate','raise','tray-hide'),default='none')
 p.add_argument('--restore-method',choices=('tray','action','direct'),default='tray')
 a=p.parse_args()
 with tempfile.TemporaryDirectory(prefix='srb-ui-audio-',ignore_cleanup_errors=True) as tmp:
     os.environ.update(LOCALAPPDATA=tmp,APPDATA=tmp,SRB_MAIN_DATA_DIR=tmp)
     sys.argv[:]=[sys.argv[0],'--profile','UiAudioLab']
-    sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
+    sys.path.insert(0,str(a.product_root.resolve()))
     import accessibility_manager
     if a.os_speech:
         import main_app as m
@@ -212,11 +214,28 @@ while time.monotonic()<end:
             pump(.5)
             assert not w.isVisible() and w._minimized_tray_icon.isVisible()
             w.installEventFilter(filter);w.deck_principal_list.installEventFilter(filter)
+            qt_steps=[]
+            def observe(instance, name, label):
+                original=getattr(instance,name)
+                def measured(*args,**kwargs):
+                    t0=time.perf_counter()
+                    try:
+                        if a.skip_qt_step!=label:return original(*args,**kwargs)
+                    finally:qt_steps.append((label,round((time.perf_counter()-t0)*1000,3)))
+                setattr(instance,name,measured)
+                return original
+            observe(w,'showMaximized','show-maximized')
+            observe(w,'showNormal','show-normal')
+            observe(w,'activateWindow','activate')
+            observe(w,'raise_','raise')
+            hide=observe(w._minimized_tray_icon,'hide','tray-hide')
             begin=time.perf_counter()
             if a.restore_method=='tray':w._minimized_tray_icon.contextMenu().defaultAction().trigger()
             elif a.restore_method=='action':w._minimized_tray_icon.activated.emit(w._minimized_tray_icon.ActivationReason.Trigger)
             else:w._show_from_hide()
             ended=time.perf_counter()
+            if a.skip_qt_step=='tray-hide':hide() # Cleanup outside the measured gesture.
+            phases['qt_step_ms']=qt_steps
             assert int(w.winId())==hwnd and w.isVisible() and not w._minimized_tray_icon.isVisible() and first
             user=ctypes.windll.user32
             assert user.IsWindowVisible(ctypes.c_void_p(hwnd))
