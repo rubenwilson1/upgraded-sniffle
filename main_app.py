@@ -10240,7 +10240,10 @@ class RadioAutomationMainWindow(QMainWindow):
             next_ev = pending.popleft()
             handoff = {}
             if ordinary_event_bridge and isinstance(first_submit, float):
-                handoff['_earliest_event_pcm_at'] = first_submit + outgoing.duration_seconds - effective_overlap
+                deadline = first_submit + outgoing.duration_seconds - effective_overlap
+                spare = next((d for d in e.principal_decks if d is not outgoing), None)
+                handoff['_earliest_event_pcm_at'] = self._file_transition_release(
+                    outgoing, spare, play_token, effective_overlap, deadline)
             self._crossfading = True
             try:
                 self._execute_scheduled_event(dict(next_ev, _crossfade_dispatch=True, _finish_mono=time.monotonic(), **handoff))
@@ -14269,12 +14272,17 @@ class RadioAutomationMainWindow(QMainWindow):
             return options
         fades = e.fades_for(path)
         self._current_track_fades = dict(fades)
-        return dict(fade_curve=fades.get("curve", e.fade_settings.get("curve", "linear")),
+        options = dict(fade_curve=fades.get("curve", e.fade_settings.get("curve", "linear")),
                     fade_in=fades["in"] if fades["enabled"] else 0,
                     fade_out=fades["out"] if fades["enabled"] else 0,
                     overlap=fades["overlap"] if fades["enabled"] else 0,
                     trim_silence=e.should_trim_silence(path),
                     silence_db=e.fade_settings.get("silence_db", -50))
+        if options['overlap'] > 0:
+            cue = getattr(e, 'verified_music_cues', {}).get(path)
+            if cue is not None:
+                options['handoff_cue'] = cue
+        return options
 
     def _replace_principal_for_event_m3u(self, entries, source, first_row):
         self._playlist_replace(entries, source, self.deck_principal_list, announce=False)
@@ -14457,9 +14465,17 @@ class RadioAutomationMainWindow(QMainWindow):
             if crossfade:
                 self.audio_engine.player_principal = next(d for d in self.audio_engine.principal_decks if d is not previous)
             deck = self.audio_engine.player_principal
+            fades = self._event_track_fades(path)
+            if crossfade and self._ordinary_overlap_track(path):
+                first = getattr(previous, 'first_submit_at', None)
+                advance = previous.fade_parameters[2]
+                if isinstance(first, float) and advance > 0:
+                    release = self._file_transition_release(previous, deck, token, advance, None)
+                    if release is not None:
+                        fades['earliest_pcm_at'] = release
             deck.play_track(path, -2, audio_config.principal_volume, engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config,
                             on_started=lambda deck=deck, path=path: self.intro_music_started.emit(deck, path, deck._play_token),
-                            **self._event_track_fades(path))
+                            **fades)
             self._mark_hidden_event()
             if planner:
                 self._planner_m3u_owner = self._hidden_event_playback
