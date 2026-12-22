@@ -10236,7 +10236,7 @@ class RadioAutomationMainWindow(QMainWindow):
         # not audio, but its first decoded PCM must honor the verified outgoing
         # point just as a direct file does. Leave unmarked, exclusive, ad and
         # replacement-of-Principal modes on their existing paths.
-        marked_event_list = (bool(pending) and isinstance(first_submit, float)
+        marked_event_list = (bool(pending) and isinstance(first_submit, float) and isinstance(event_path, str)
                              and _supports_event_m3u_principal(next_event.get('action'),
                                  event_path, next_event.get('kind'))
                              and not any(next_event.get(k) for k in (
