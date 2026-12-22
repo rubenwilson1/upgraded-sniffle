@@ -25,8 +25,8 @@ if ($private) {
         'packaging/diagnostics/windows-enlatados-614-migration.ps1', 'native_audio/test_informativo_windows.py',
         'packaging/diagnostics/informativo-hourly-pcm.py', 'packaging/diagnostics/pcm_cold_spectral_guard.py',
         'packaging/diagnostics/pcm_cold_spectral_witness.py')
-    $mainBlob = '9653845d83b3b3b703c340e5e64cae969f8b5336'
-    $adjustment += '+enlatados-subcarpetas-614+marca-pcm-frio'
+    $mainBlob = 'a5dc106b7e3b004487b98be71f26d98f0112b468'
+    $adjustment += '+enlatados-subcarpetas-614+marca-pcm-frio+drenaje-boletin'
 }
 if ($changes.Count -ne $permitted.Count -or @($changes | Where-Object { $_ -notin $permitted }).Count -ne 0) {
     throw ('Product or workflow changes found against the exact 600-dev source: ' + ($changes -join ', '))
