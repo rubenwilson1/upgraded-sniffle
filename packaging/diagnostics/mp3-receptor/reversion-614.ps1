@@ -17,6 +17,7 @@ if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Baseline).Hash -ine '871cc2ffb
 Write-Host "SHA256 candidato: $((Get-FileHash -Algorithm SHA256 -LiteralPath $Candidate).Hash)"
 $oldLocal = $env:LOCALAPPDATA
 $oldRoaming = $env:APPDATA
+$oldQtPlatform = $env:QT_QPA_PLATFORM
 $root = Join-Path $env:RUNNER_TEMP ('mp3-roundtrip-' + [Guid]::NewGuid().ToString('N'))
 $bin = Join-Path $root 'app'
 $env:LOCALAPPDATA = Join-Path $root 'local'
@@ -39,25 +40,55 @@ function Install-Exact([string] $path,[string] $version,[string] $commit) {
 }
 function Invoke-OffAir([string] $label) {
     $fatal = Join-Path $profile 'error_inicio.txt'
+    $stages = Join-Path $profile 'tiempos_arranque.txt'
+    $log = Join-Path $stateRoot 'error.log'
+    foreach ($diag in @($fatal,$stages,$log)) {
+        if (Test-Path -LiteralPath $diag) { Remove-Item -LiteralPath $diag -Force }
+    }
     $p = Start-Process -FilePath $exe -ArgumentList @('--profile','Mp3ReceiverTest') -WorkingDirectory $bin -PassThru
+    $ready = $false
+    $entered = $false
     try {
         $deadline = [DateTime]::UtcNow.AddSeconds(45)
         do {
             Start-Sleep -Milliseconds 250
             $p.Refresh()
             if ($p.HasExited) { throw "$label se cerró: $($p.ExitCode)" }
-            if ($p.Responding -and $p.MainWindowTitle -match 'Mp3ReceiverTest') { break }
-        } while ([DateTime]::UtcNow -lt $deadline)
-        if (!$p.Responding -or $p.MainWindowTitle -notmatch 'Mp3ReceiverTest' -or (Test-Path -LiteralPath $fatal)) { throw "$label no abrió bien el perfil de prueba" }
+            if (Test-Path -LiteralPath $fatal) { throw "$label registró un error de inicio" }
+            if (!$entered -and (Test-Path -LiteralPath $log)) {
+                try {
+                    $entered = (Get-Content -LiteralPath $log -Raw) -match ('Arranque del programa: pid='+$p.Id+'\b')
+                } catch [System.IO.IOException] {}
+            }
+            $ready = ($p.MainWindowHandle -ne 0 -and $p.Responding -and
+                $p.MainWindowTitle -match 'Mp3ReceiverTest' -and $entered -and
+                (Test-Path -LiteralPath $stages))
+        } until ($ready -or [DateTime]::UtcNow -ge $deadline)
+        if (!$ready) { throw "$label no abrió bien el perfil de prueba" }
         Write-Host "Abrió y respondió en perfil de laboratorio: $label"
+    } catch {
+        $p.Refresh()
+        if (!$p.HasExited) {
+            Write-Host "Diagnóstico sintético: plataforma=$env:QT_QPA_PLATFORM pid=$($p.Id) hwnd=$($p.MainWindowHandle) título=$($p.MainWindowTitle) responde=$($p.Responding) marca=$entered"
+        }
+        foreach ($diag in @($fatal,$stages,$log)) {
+            if (Test-Path -LiteralPath $diag) {
+                Write-Host (Split-Path -Leaf $diag)
+                Get-Content -LiteralPath $diag -Tail 20 | ForEach-Object { Write-Host $_ }
+            }
+        }
+        throw
     } finally {
         if (!$p.HasExited) { Stop-Process -Id $p.Id -Force; if (!$p.WaitForExit(10000)) { throw 'El proceso de prueba no terminó' } }
     }
 }
 try {
+    # The workflow runs unrelated Qt checks offscreen. This check inspects a
+    # native window, so do not inherit the workflow's offscreen backend.
+    $env:QT_QPA_PLATFORM = 'windows'
     New-Item -ItemType Directory -Path $bin,$profile,$env:APPDATA | Out-Null
     $state = @{remote_audio=@{receivers=@(@{name='MP3 antiguo de prueba'; bitrate=2001282; buffer_ms=200})};
-               system=@{playlist_autoplay=$false;development_updates=$false}}
+               system=@{playlist_autoplay=$false;development_updates=$false;start_minimized=$false}}
     $state | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath $cfg -Encoding utf8NoBOM
     $original = [IO.File]::ReadAllBytes($cfg)
     $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash
@@ -82,4 +113,6 @@ try {
     Remove-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue
     $env:LOCALAPPDATA = $oldLocal
     $env:APPDATA = $oldRoaming
+    if ($null -eq $oldQtPlatform) { Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue }
+    else { $env:QT_QPA_PLATFORM = $oldQtPlatform }
 }
