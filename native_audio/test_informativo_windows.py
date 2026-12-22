@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class InformativoWindows(unittest.TestCase):
     def test_cold_anchor_171_ab_diagnostic(self):
         import ast, json, os, re
+        failures=[]
         from pathlib import Path
         folder=Path(__file__).resolve().parents[1]
         fixture=folder/'packaging'/'diagnostics'/'official-171-cold-ab.py'
@@ -28,13 +29,12 @@ class InformativoWindows(unittest.TestCase):
                                    capture_output=True,text=True,errors='replace',timeout=28)
                 print('MODE-171',mode,run.returncode,run.stdout,run.stderr,flush=True)
                 hit=re.search(r'MEASURED-PCM (\{[^\n]+\})',run.stdout)
-                self.assertIsNotNone(hit,(mode,run.stdout,run.stderr))
-                gap=ast.literal_eval(hit.group(1))['gap_samples']
+                gap=ast.literal_eval(hit.group(1))['gap_samples'] if hit else None
                 results[mode].append(gap)
-                if mode=='tail':
-                    self.assertEqual((run.returncode,gap),(0,0))
-                    self.assertRegex(run.stdout,r'wait-exit 0\.0')
+                if not hit or (mode=='tail' and (run.returncode!=0 or gap!=0 or not re.search(r'wait-exit 0\.0',run.stdout))):
+                    failures.append((mode,run.returncode,gap))
         print('LAB171-RESULTS',json.dumps(results),flush=True)
+        self.assertFalse(failures,failures)
 
     def test_manager_and_protected_hourly_audio(self):
         cases = (
