@@ -107,7 +107,7 @@ with tempfile.TemporaryDirectory(prefix='srb-fade-controls-', ignore_cleanup_err
         assert reopened.save_settings(engine) is not False
         assert assert_saved(.10) == original_signal
         reopened.close()
-        print('PASS controles visibles y teclado Qt: global, por carpeta y locución; 0,10 → 0,15 → 0,10')
+        print('PASS controles visibles y teclado Qt: global, por carpeta y locucion; 0,10 -> 0,15 -> 0,10')
     finally:
         engine.shutdown()
         logging.shutdown()
