@@ -10229,13 +10229,27 @@ class RadioAutomationMainWindow(QMainWindow):
         first_submit = getattr(outgoing, 'first_submit_at', None)
         # Use the same effective settings as that playback. Folder rules can
         # enable fades when the global default is off or pick a shorter overlap.
+        next_event = pending[0] if pending else {}
+        event_path = next_event.get('param') or ''
+        cue_anchor = getattr(outgoing, 'cue_anchor_from_eof', None)
+        # An ordinary M3U may already cross to the other deck. Its container is
+        # not audio, but its first decoded PCM must honor the verified outgoing
+        # point just as a direct file does. Leave unmarked, exclusive, ad and
+        # replacement-of-Principal modes on their existing paths.
+        marked_event_list = (bool(pending) and isinstance(first_submit, float)
+                             and _supports_event_m3u_principal(next_event.get('action'),
+                                 event_path, next_event.get('kind'))
+                             and not any(next_event.get(k) for k in (
+                                 'm3u_principal', 'immediate', 'block', '_publicidad',
+                                 '_publicidad_explicit_block', '_promo_quantity', '_informativo_due'))
+                             and cue_anchor is not None and cue_anchor(play_token) is not None)
         ordinary_event_bridge = (pending and deck_num == outgoing.deck_num
                                  and getattr(self, '_ordinary_overlap_track', lambda path: False)(
                                      getattr(outgoing, 'current_track', None))
-                                 and pending[0].get('action') == 'Reproducir Archivo de Audio...'
-                                 and pending[0].get('kind', 'Normal') == 'Normal'
-                                 and not pending[0].get('_enlatado_show')
-                                 and self._ordinary_overlap_track(pending[0].get('param')))
+                                 and next_event.get('action') == 'Reproducir Archivo de Audio...'
+                                 and next_event.get('kind', 'Normal') == 'Normal'
+                                 and not next_event.get('_enlatado_show')
+                                 and (marked_event_list or self._ordinary_overlap_track(event_path)))
         overlap = (outgoing.fade_parameters[2] if ordinary_event_bridge else
                    float(e.fade_settings.get('overlap', 0)) if pending and e.fade_settings.get('enabled') else 0.)
         effective_overlap = min(overlap, outgoing.duration_seconds / 2) if ordinary_event_bridge else overlap
