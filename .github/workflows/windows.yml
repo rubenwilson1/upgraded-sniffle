@@ -1,4 +1,4 @@
-name: Compilar Windows x64
+name: Validar candidato dev Fundidos y Lego
 on:
   workflow_dispatch:
     inputs:
@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: isolated-autointro-upgrade
+  group: isolated-fundidos-lego-614
   cancel-in-progress: false
 jobs:
   programme-regression:
@@ -330,8 +330,7 @@ jobs:
         shell: pwsh
         run: |
           $version = '1.70.${{ github.run_number }}-dev'
-          if ('${{ github.ref_name }}' -match '^desarrollo-(\d+\.\d+)$') { $version = "$($Matches[1]).${{ github.run_number }}-dev" }
-          elseif ('${{ github.ref_name }}' -like 'desarrollo-*') { $version += '-dev' }
+          if ([int]'${{ github.run_number }}' -le 614) { throw 'La numeración dev no supera 614' }
           Set-Content -Encoding ascii dist/ServiciosRadioBroadcaster/version.txt $version
           "SRB_VERSION=$version" >> $env:GITHUB_ENV
           @{version=$version; branch="${{ github.ref_name }}"; commit="${{ github.sha }}"} | ConvertTo-Json | Set-Content -Encoding utf8 dist/ServiciosRadioBroadcaster/build_info.json
@@ -351,12 +350,44 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Pruebas de preescucha y minimizado' }
           python -m unittest discover -s tests -p test_hide_shortcut.py -v
           if ($LASTEXITCODE -ne 0) { throw 'Pruebas de restauración de ventana' }
-      - name: Probar actualización y reversión en Windows aislado
+      - name: Ensayar fundidos, controles y compatibilidad de Lego
         shell: pwsh
         run: |
-          $baseline = Join-Path $env:RUNNER_TEMP 'baseline.exe'
-          $candidate = Get-Item 'installer-output/ServiciosRadioBroadcaster_Setup_DEV.exe'
-          ./packaging/startup-upgrade-smoke.ps1 -Baseline $baseline -Candidate $candidate.FullName -CandidateVersion $env:SRB_VERSION
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          foreach ($suite in @('test_acme_lego.py','test_fade_handoff.py','test_scheduled_audio_prep.py','test_podcast_event.py','test_podcast_fades.py','test_hourly_event_crossfade.py','test_delayed_music_handoff.py')) {
+            python -m unittest discover -s tests -p $suite -v
+            if ($LASTEXITCODE -ne 0) { throw "Prueba $suite" }
+          }
+          python -u packaging/diagnostics/fundidos-controles.py
+          if ($LASTEXITCODE -ne 0) { throw 'Controles de fundido' }
+          foreach ($trial in @('global','carpeta','sintonias-ida','sintonias-vuelta')) {
+            $argsTrial = switch ($trial) {
+              'global' { @('principal') }
+              'carpeta' { @('principal','--folder-type','Indicativo','--folder-subdir','--global-five') }
+              'sintonias-ida' { @('sintonias') }
+              'sintonias-vuelta' { @('sintonias-principal') }
+            }
+            python -u packaging/diagnostics/latency-playlist-pcm.py @argsTrial --out 0 --duration 5 --overlap .10 --music-cue 4.40
+            if ($LASTEXITCODE -ne 0) { throw "PCM $trial" }
+          }
+          $env:SRB_FIXTURE_EVENT_INPUT_CUE = '2.35'
+          $env:SRB_HOUR_EXPECT_LEAD = '.65'
+          foreach ($trial in @('playlist','folder')) {
+            python -u packaging/diagnostics/latency-event-bridges.py $trial 0
+            if ($LASTEXITCODE -ne 0) { throw "PCM Planificador $trial" }
+          }
+          $env:SRB_FIXTURE_BULLETIN = '1'
+          $env:SRB_HOUR_BULLETIN_SAME = '1'
+          $env:SRB_FIXTURE_HOUR_BLEND = '.10'
+          python -u packaging/diagnostics/latency-event-bridges.py hora 0
+          if ($LASTEXITCODE -ne 0) { throw 'PCM de locución → informativo' }
+      - name: Probar actualización y reversión a la 614 exacta
+        shell: pwsh
+        run: |
+          $baseline = Join-Path $env:RUNNER_TEMP 'srb-exact-614.exe'
+          Invoke-WebRequest -Uri 'https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v1.70.614-dev/ServiciosRadioBroadcaster_Setup_DEV.exe' -OutFile $baseline -TimeoutSec 180
+          $candidate = (Get-Item 'installer-output/ServiciosRadioBroadcaster_Setup_DEV.exe').FullName
+          ./packaging/diagnostics/dev-614-roundtrip.ps1 -Baseline $baseline -Candidate $candidate -CandidateVersion $env:SRB_VERSION -CandidateCommit $env:GITHUB_SHA
       - name: Cifrar el instalador para entrega privada
         shell: pwsh
         env:
