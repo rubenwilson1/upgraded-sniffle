@@ -1183,12 +1183,20 @@ class AudioPlayerDeck:
                 base = min(total_frames,max(0,round((resume_at or 0.)*samplerate)))
                 if base and file_stream is not None and track_reader is None and stream_resampler is None:
                     file_stream.seek(first_frame+base)
-                cue_frame = None
+                cue_lead = None
                 if cue_in_scope and not clipped and not tail_reserve and not virtual and handoff_cue.matches(local_path):
                     cue_frame = audible_anchor(handoff_cue, total_frames=total_frames,
                                                sample_rate=samplerate, advance=configured_advance,
                                                start_seconds=trim_origin_seconds)
-                cue_lead = None if cue_frame is None else (total_frames - cue_frame) / samplerate
+                    if cue_frame is not None:
+                        cue_lead = (total_frames - cue_frame) / samplerate
+                    else:
+                        # A verified cue refuses this crossing. Falling back
+                        # to the same requested lead from EOF can still cross
+                        # the protected audio. Prepare early, release at EOF.
+                        cue_lead = 0.
+                        logging.getLogger('programme').warning(
+                            'Fundido: el adelanto solicitado no respeta el punto protegido; entrada al terminar el audio.')
                 timeline = DeckTimeline(samplerate,total_frames-base,local_stream is None,reserve,stop_requested)
                 with self._stream_lock:
                     if my_token != self._play_token or stop_requested.is_set():
