@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: isolated-fundidos-lego-614
+  group: isolated-fundidos-lego-m3u-614
   cancel-in-progress: false
 jobs:
   programme-regression:
@@ -376,6 +376,20 @@ jobs:
             python -u packaging/diagnostics/latency-event-bridges.py $trial 0
             if ($LASTEXITCODE -ne 0) { throw "PCM Planificador $trial" }
           }
+          $env:SRB_FIXTURE_EVENT_M3U = '1'
+          foreach ($trial in @('playlist','folder')) {
+            python -u packaging/diagnostics/latency-event-bridges.py $trial 0
+            if ($LASTEXITCODE -ne 0) { throw "PCM Planificador M3U con pista marcada: $trial" }
+          }
+          $env:SRB_FIXTURE_M3U_PRINCIPAL = '1'
+          Remove-Item Env:SRB_HOUR_EXPECT_LEAD
+          $proof = python -u packaging/diagnostics/latency-event-bridges.py playlist 0
+          $proof | Write-Host
+          if ($LASTEXITCODE -ne 0) { throw 'PCM M3U que sustituye Principal' }
+          $summary = $proof | Select-Object -Last 1 | ConvertFrom-Json
+          if ([math]::Abs([int]$summary.nominal_gaps_ms[0]) -gt 50 -or $summary.pcm_gate_arms.Count -ne 0) { throw 'El M3U que sustituye Principal no esperó al final' }
+          Remove-Item Env:SRB_FIXTURE_EVENT_M3U,Env:SRB_FIXTURE_M3U_PRINCIPAL
+          $env:SRB_HOUR_EXPECT_LEAD = '.65'
           $env:SRB_FIXTURE_BULLETIN = '1'
           $env:SRB_HOUR_BULLETIN_SAME = '1'
           $env:SRB_FIXTURE_HOUR_BLEND = '.10'
