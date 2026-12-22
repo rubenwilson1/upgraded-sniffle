@@ -64,6 +64,8 @@ class FakeEventDeck:
         self._play_token = 100 + deck_num
         self.current_track = None
         self.calls = []
+        self.first_submit_at = None
+        self.fade_parameters = (0.0, 0.0, 0.1)
 
     def play_track(self, path, device, volume, **kwargs):
         self.calls.append((path, kwargs))
@@ -95,6 +97,7 @@ def bind_event_route():
         _hidden_event_playback=None,
         _resolve_playable_path=lambda raw, *a: (raw, False, None),
         _event_track_fades=lambda path: {},
+        _ordinary_overlap_track=lambda path: path == EVENT_TRACK,
         _mark_hidden_event=lambda: setattr(app, "_hidden_event_playback", {"evento": True}),
     )
     ns = {
