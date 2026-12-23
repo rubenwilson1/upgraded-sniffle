@@ -28,6 +28,7 @@ p.add_argument('--duration', type=float, default=7., help='fixture length; keep 
 p.add_argument('--cold', action='store_true')
 p.add_argument('--music-cue', type=float, help='verified cue in the disposable source file')
 p.add_argument('--cue-floor', type=float, default=0., help='protected boundary before which no overlap is allowed')
+p.add_argument('--emit-json', action='store_true', help='print a final JSON summary for Windows native tests')
 p.add_argument('--expect-eof', action='store_true', help='verified marker cannot be used without crossing the protected boundary')
 p.add_argument('--expect-marked-advance', type=float, default=.35, help='audible lead relative to a verified point, independent of --overlap')
 p.add_argument('--expect-unmarked-lead', type=float, help='audible lead from EOF for unchanged unmarked files')
@@ -255,6 +256,10 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
         print('PROBE',a.route,'manual',a.manual,'in_s',a.fade_in,'curve',a.curve,'silence_db',a.silence_db,'out_s',a.out,'overlap_s',a.overlap,'open_delay_s',a.delay,
               'overlap_pcm_ms',pcm_overlap,'start_vs_nominal_end_overlap_ms',nominal_overlap,'threshold_overlap_ms',(old_off-new_on)*10,
               'fade_begin_95pct_ms_before_nominal_end',ramp,'markers',end_marker,start_marker,'runs',old_on,old_off,new_on,new_off,'trace',trace,flush=True)
+        if a.emit_json:
+            outgoing_settings = next(row[4] for row in trace if row[0] == 'play')
+            print(json.dumps(dict(nominal_overlap_ms=nominal_overlap, outgoing_ramp_ms=ramp,
+                                  outgoing_settings=outgoing_settings)), flush=True)
     finally:
         encoder_manager.encoders=[]
         try:

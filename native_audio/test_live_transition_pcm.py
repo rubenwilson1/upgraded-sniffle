@@ -86,6 +86,23 @@ class LiveTransitionPCM(unittest.TestCase):
         self.assertGreaterEqual(data['voice_tail_rms_ratio'],.90,data)
         self.assertTrue(96 <= data['fine_overlap_ms']['0.003'] <= 105,data)
 
+    def test_folder_settings_and_protected_music_cue_share_the_same_path(self):
+        common = ['principal', '--duration', '8', '--out', '1', '--overlap', '1',
+                  '--folder-type', 'Indicativo', '--folder-subdir', '--global-five']
+        # A 5 s global setting is overridden by this folder's 1 s release.
+        # The cue chooses the first sample of the next item, not its gain ramp.
+        for floor, expected, measured in (('5.70', ['--expect-marked-advance', '.35'], 2150),
+                                          ('5.93', ['--expect-marked-advance', '.20'], 2000),
+                                          ('6.05', ['--expect-eof'], 0)):
+            with self.subTest(floor=floor):
+                data = self.run_lab('latency-playlist-pcm.py', [*common, '--music-cue', '6.20',
+                                                               '--cue-floor', floor, '--emit-json', *expected])
+                self.assertLessEqual(abs(data['nominal_overlap_ms'] - measured), 2, data)
+                self.assertEqual(data['outgoing_settings'][:3], [0., 1., 1.], data)
+                self.assertTrue(880 <= data['outgoing_ramp_ms'] <= 1040, data)
+        control = self.run_lab('latency-playlist-pcm.py', [*common, '--expect-unmarked-lead', '1', '--emit-json'])
+        self.assertEqual(control['outgoing_settings'][:3], [0., 1., 1.], control)
+
     def test_m3u_that_waits_for_end_does_not_acquire_a_crossfade(self):
         data = self.run_lab('latency-event-bridges.py', ['folder','150'], SRB_FIXTURE_PLANNER_FADE='.1',
                             SRB_FIXTURE_EVENT_M3U='1', SRB_FIXTURE_M3U_PRINCIPAL='1',SRB_FIXTURE_FINE_OVERLAP='1')

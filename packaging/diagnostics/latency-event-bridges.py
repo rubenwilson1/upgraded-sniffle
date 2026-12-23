@@ -130,8 +130,10 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
         e.folder_fades[0].update(out=.10, overlap=.10)
     if input_cue or return_cue:
         from fade_handoff import CUE_FILE_NAME, cue_for_path, load_verified_cues
+        # The bridge test verifies the 0.20 s fallback on a protected entry.
+        # The separate playlist assay checks 0.35 s where it fits.
         marks = [{'path': str(path), 'sha256': hashlib.sha256(Path(path).read_bytes()).hexdigest(),
-                  'point_seconds': float(point), 'protected_until_seconds': 0}
+                  'point_seconds': float(point), 'protected_until_seconds': max(0., float(point) - .25)}
                  for path, point in ((first, input_cue), (event, return_cue)) if point]
         manifest = root / CUE_FILE_NAME
         manifest.write_text(json.dumps({'version': 1, 'media': marks}), encoding='utf-8')
