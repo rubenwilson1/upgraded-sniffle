@@ -1896,7 +1896,7 @@ class BroadcastMasterBus:
             self._remote_last_sample.pop(source_id, None)
             for store in (self._sources, self._dry):
                 queue = store.pop(source_id, None)
-                if source_id.startswith(EFFECT_RETURN_PREFIX) and isinstance(queue, NativeAudioQueue):
+                if (source_id == "relay" or source_id.startswith(EFFECT_RETURN_PREFIX)) and isinstance(queue, NativeAudioQueue):
                     # The running driver can still hold this queue after it leaves the store.
                     while len(queue):
                         queue.drop()
@@ -12692,6 +12692,13 @@ class RadioAutomationMainWindow(QMainWindow):
                 if filepath.lower().endswith('.mp3') and (not math.isfinite(dur_sec) or dur_sec <= 0):
                     logging.getLogger('programme').warning('Locución horaria automática omitida: archivo sin audio utilizable: %s', filename)
                     return False
+                if self.relay_live and self.relay.detector is None:
+                    # The automatic spoken clock ends the live relay. Only a
+                    # later scheduled event may start that URL again.
+                    self.relay_live = False
+                    self._resume_after_relay_stop = False
+                    self.relay.stop_stream()
+                    self.audio_engine.master_bus.clear_source("relay")
                 self._interrupt_for_hourly_voice()
             else:
                 dur_sec = self._get_cached_duration(filepath, sync=True)
