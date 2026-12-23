@@ -28,7 +28,7 @@ class PublicidadWindows(unittest.TestCase):
                          'pips-superpuestos', 'otro-receptor-y-pase', 'tarde', 'bloque-secuencia-25', 'planificador-previo'):
             with self.subTest(scenario=scenario):
                 env = dict(os.environ, QT_QPA_PLATFORM='offscreen')
-                args = [scenario] + (['--delete-before-25'] if scenario == 'planificador-previo' else [])
+                args = [scenario] + (['--delete-before-25', '--follow-55'] if scenario == 'planificador-previo' else [])
                 result = subprocess.run([sys.executable, str(script), *args], env=env,
                                         capture_output=True, text=True, timeout=45)
                 print(result.stdout)
