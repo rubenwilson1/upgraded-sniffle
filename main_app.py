@@ -10069,8 +10069,9 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _tick_automatic_recording(self):
         recorder = self.audio_engine.recorder
-        def start():
-            ok, _, _ = recorder.start_recording()
+        def start(*, explicit=False):
+            options = {'split_files': False} if explicit else {}
+            ok, _, _ = recorder.start_recording(**options)
             logging.getLogger('programme').log(logging.INFO if ok else logging.WARNING,
                 'Grabación automática: %s', 'iniciada' if ok else 'no se pudo iniciar')
             return ok
@@ -10079,7 +10080,8 @@ class RadioAutomationMainWindow(QMainWindow):
             logging.getLogger('programme').info('Grabación automática: finalizada')
         self._recording_schedule.tick(native_clock.now(),
             self.audio_engine.system_settings.get(RECORDING_SCHEDULE_KEY), recorder, start, stop,
-            action_data=self.audio_engine.system_settings.get(RECORDING_ACTIONS_KEY))
+            action_data=self.audio_engine.system_settings.get(RECORDING_ACTIONS_KEY),
+            start_action=lambda: start(explicit=True))
 
     def _toggle_recording(self):
         recorder = self.audio_engine.recorder

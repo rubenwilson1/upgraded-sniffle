@@ -101,7 +101,7 @@ class RecordingSchedule:
         self.owned = False
         self.action_owned = False
 
-    def tick(self, now, data, recorder, start, stop, *, action_data=None):
+    def tick(self, now, data, recorder, start, stop, *, action_data=None, start_action=None):
         if data is not self._raw:
             self._raw = data
             self._settings = settings(data)
@@ -143,7 +143,7 @@ class RecordingSchedule:
                 stop()
             return
         if not self.owned and 'start' in pending and not recorder.is_recording:
-            self.action_owned = bool(start())
+            self.action_owned = bool((start_action or start)())
             if not self.action_owned:
                 self.suppressed.update(due)
             return

@@ -17,6 +17,7 @@ class LocalRecorder:
         self.bitrate = 192          # 64, 128, 192, 256, 320 kbps
         self.split_enabled = False
         self.split_interval_minutes = 60
+        self._split_files_override = None
         self.current_file = None
         self._soundfile = None
         self._native_writer = None
@@ -38,9 +39,10 @@ class LocalRecorder:
             self._soundfile.write(self._batch[:self._batch_frames])
             self._batch_frames = 0
 
-    def start_recording(self, rec_format=None, rec_bitrate=None):
+    def start_recording(self, rec_format=None, rec_bitrate=None, *, split_files=None):
         with self._control:
             self.stop_recording()
+            self._split_files_override = split_files
             result = self._open_recording(rec_format, rec_bitrate)
             if result[0]:
                 self._pending = NativeRecordingQueue.open()
@@ -197,7 +199,8 @@ class LocalRecorder:
                     break
                 pos = 0
                 while pos < len(data):
-                    limit = max(1, int(self.split_interval_minutes * 60 * self.sample_rate)) if self.split_enabled else None
+                    split = self.split_enabled if self._split_files_override is None else self._split_files_override
+                    limit = max(1, int(self.split_interval_minutes * 60 * self.sample_rate)) if split else None
                     if self._native_writer is not None:
                         written = self._native_writer.write(data, pos, limit)
                         if written:

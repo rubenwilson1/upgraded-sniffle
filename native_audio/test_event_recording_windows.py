@@ -58,6 +58,19 @@ class EventRecording(unittest.TestCase):
                               'test_range_requires_both_dates_and_increasing_datetime'):
             self.assertRegex(proof.stderr, rf'(?m)^{required_case} .* \.\.\. ok$')
 
+    def test_explicit_recording_actions_conflicts_and_midnight(self):
+        root = Path(__file__).resolve().parents[1]
+        proof = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests',
+                                '-p', 'test_recording_actions.py', '-v'], cwd=root,
+                               env=dict(os.environ, QT_QPA_PLATFORM='offscreen'), capture_output=True,
+                               text=True, timeout=35)
+        self.assertEqual(proof.returncode, 0, proof.stdout + '\n' + proof.stderr)
+        for case in ('test_group_crosses_midnight_only_at_explicit_action_and_right_date',
+                     'test_overlapping_groups_do_not_restart_and_explicit_stop_wins',
+                     'test_stop_does_nothing_to_manual_recording_or_when_idle'):
+            self.assertRegex(proof.stderr, rf'(?m)^{case} .* \.\.\. ok$')
+        print(proof.stderr.strip(), flush=True)
+
     def test_automatic_recording_and_legacy_flags(self):
         root = Path(__file__).resolve().parents[1]
         scripts = root / 'packaging' / 'diagnostics'
@@ -74,6 +87,8 @@ class EventRecording(unittest.TestCase):
                 if script == 'recording-schedule.py':
                     self.assertIn('intervalo continuo de 42 horas de reloj', result.stdout)
                     self.assertIn('PASS ACTION RECORDING: two WAV captures, protected manual recording, unchanged legacy rules', result.stdout)
+                    self.assertIn('PASS GROUP MP3:', result.stdout)
+                    self.assertIn('PASS GROUP RECORDING: multiple hours and minutes, weekday and date, explicit actions, no automatic split; manual split preserved', result.stdout)
                 print(result.stdout.strip(), flush=True)
 
     def test_hourly_real_audio_adheres_to_next_track_lead(self):

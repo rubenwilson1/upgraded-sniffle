@@ -25,7 +25,7 @@ else:
 profile=root/'roundtrip.json'
 action_key='automatic_recording_actions'
 legacy=dict(enabled=True, windows=[dict(name='Horario de prueba', start='23:30', end='00:15', days=[0]), dict(name='Continua de prueba', start='12:00',end='06:00',start_date='2026-12-24',end_date='2026-12-26')])
-actions=[dict(name='Inicio de prueba', action='start', times=['09:00','09:30'], days=[0], dates=[], active=True), dict(name='Fin de prueba', action='stop', times=['09:25','09:55'], days=[0], dates=[], active=False)]
+actions=[dict(name='Programa de prueba', action='start', times=['09:00','09:30'], days=[0], dates=[], active=True, group_id='programa-01'), dict(name='Programa de prueba', action='stop', times=['09:25','09:55'], days=[], dates=['2026-12-21'], active=True, group_id='programa-01')]
 try:
     if step=='seed':
         engine.system_settings[SETTINGS_KEY]=legacy

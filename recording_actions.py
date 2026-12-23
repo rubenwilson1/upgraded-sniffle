@@ -16,6 +16,48 @@ def parse_times(raw):
     return sorted(set(raw))
 
 
+
+def clock_grid(hours, minutes):
+    def values(text, limit, label):
+        parts = [value.strip() for value in text.split(',')]
+        if any(not re.fullmatch(r'[0-9]{1,2}', value) or int(value) > limit for value in parts):
+            raise ValueError(f'Escribe {label} de 0 a {limit} y usa comas para separarlos.')
+        return sorted({int(value) for value in parts})
+    hs, ms = values(hours, 23, 'horas'), values(minutes, 59, 'minutos')
+    return [f'{hour:02d}:{minute:02d}' for hour in hs for minute in ms]
+
+
+def as_grid(times):
+    if not times:
+        return '', '0'
+    hs = sorted({int(time[:2]) for time in times})
+    ms = sorted({int(time[3:]) for time in times})
+    if len(times) != len(hs) * len(ms):
+        return None
+    return ', '.join(map(str, hs)), ', '.join(map(str, ms))
+
+
+def action_groups(raw):
+    groups, by_id = [], {}
+    for row in action_rows(raw):
+        group_id = row.get('group_id')
+        if group_id is None or group_id not in by_id:
+            group = dict(name=row['name'], active=row['active'], slots=[])
+            if group_id is not None:
+                group['group_id'] = group_id
+                by_id[group_id] = group
+            groups.append(group)
+        else:
+            group = by_id[group_id]
+        group['slots'].append(row)
+    return groups
+
+
+def flatten_groups(groups):
+    return action_rows([dict(slot, name=group['name'], active=group['active'], group_id=group.get('group_id'))
+                        for group in groups for slot in group['slots']])
+
+
 def validated_action(row):
     if not isinstance(row, dict):
         raise ValueError('Regla de grabación inválida.')
@@ -34,8 +76,12 @@ def validated_action(row):
         raise ValueError('Hay una fecha inválida. Usa AAAA-MM-DD.') from None
     if not days and not dates:
         raise ValueError('Marca algún día o añade al menos una fecha.')
-    return dict(name=name, action=action, times=times, days=sorted(set(days)), dates=dates,
-                active=row.get('active', True) is True)
+    result = dict(name=name, action=action, times=times, days=sorted(set(days)), dates=dates,
+                  active=row.get('active', True) is True)
+    group_id = row.get('group_id')
+    if isinstance(group_id, str) and re.fullmatch(r'[a-z0-9-]{1,64}', group_id):
+        result['group_id'] = group_id
+    return result
 
 
 def action_rows(raw):

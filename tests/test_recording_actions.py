@@ -2,7 +2,7 @@ import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import unittest
 from PySide6.QtWidgets import QApplication
-from recording_actions import action_rows, parse_times, validated_action
+from recording_actions import action_groups, action_rows, as_grid, clock_grid, flatten_groups, parse_times, validated_action
 from recording_schedule_ui import RecordingSchedulePanel, RecordingWindowEditor
 
 
@@ -16,6 +16,27 @@ class RecordingActionTests(unittest.TestCase):
         for raw in ('', '09:00,', '09:00,,10:00', '9:00', '24:00', '01:60', '09:00;10:00'):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 parse_times(raw)
+
+    def test_minutes_and_hours_grid_validation_and_distinct_legacy_pairs(self):
+        self.assertEqual(clock_grid('12, 1, 12', '25, 55'), ['01:25', '01:55', '12:25', '12:55'])
+        self.assertEqual(as_grid(['01:25', '01:55', '12:25', '12:55']), ('1, 12', '25, 55'))
+        self.assertIsNone(as_grid(['01:25', '12:55']))
+        for hours, minutes in (('', '0'), ('1,,2', '0'), ('24', '0'), ('7', '60'), ('7', '0,'), ('-1', '5')):
+            with self.subTest(hours=hours, minutes=minutes), self.assertRaises(ValueError):
+                clock_grid(hours, minutes)
+
+    def test_rule_group_keeps_slots_and_disable_does_not_delete_old_rule(self):
+        legacy = dict(name='Igual', action='start', times=['05:00', '09:15'], days=[0])
+        grouped = [dict(name='Igual', group_id='test-01', action=action,
+                        times=times, days=days, dates=dates)
+                   for action, times, days, dates in (
+                       ('start', ['01:00', '12:00'], [0], []),
+                       ('stop', ['01:25', '12:25'], [], ['2026-12-24']))]
+        old, new = action_groups([legacy, *grouped])
+        self.assertEqual(len(old['slots']), 1)
+        self.assertEqual(len(new['slots']), 2)
+        new['active'] = False
+        self.assertEqual(flatten_groups([old, new]), action_rows([legacy, *[dict(row, active=False) for row in grouped]]))
 
     def test_keeps_both_actions_and_weekdays_or_dates_without_inventing_any(self):
         row = dict(name='Prueba temporal', action='stop', times='11:25, 12:25', days=[2, 0, 2], dates=['2026-12-23'])
@@ -108,6 +129,25 @@ class RecordingActionRuntimeTests(unittest.TestCase):
         for time in ('10:00', '10:10', '10:10:50', '10:00:10', '10:10:20'):
             self.tick('2026-12-21T'+time)
         self.assertEqual(self.effects, ['start','stop'])
+
+    def test_group_crosses_midnight_only_at_explicit_action_and_right_date(self):
+        self.rules = [dict(self.rule('start', '23:55', days=(), dates=('2026-12-21',)), group_id='late'),
+                      dict(self.rule('stop', '00:25', days=(), dates=('2026-12-22',)), group_id='late')]
+        for time in ('2026-12-21T23:55', '2026-12-22T00:00', '2026-12-22T00:24'):
+            self.tick(time)
+            self.assertTrue(self.recorder.is_recording, time)
+        self.tick('2026-12-22T00:25')
+        self.tick('2026-12-22T23:55')
+        self.assertEqual(self.effects, ['start', 'stop'])
+
+    def test_overlapping_groups_do_not_restart_and_explicit_stop_wins(self):
+        self.rules = [dict(self.rule('start', '09:00, 09:25, 09:30'), group_id='a'),
+                      dict(self.rule('start', '09:10, 09:25'), group_id='b'),
+                      dict(self.rule('stop', '09:25, 09:55'), group_id='b')]
+        for at in ('09:00', '09:10', '09:25', '09:25:30', '09:30', '09:55'):
+            self.tick('2026-12-21T' + at)
+        self.assertEqual(self.effects, ['start', 'stop', 'start', 'stop'])
+        self.assertFalse(self.recorder.is_recording)
 
     def test_edit_does_not_add_a_start_in_a_minute_already_seen(self):
         self.tick('2026-12-21T10:00')

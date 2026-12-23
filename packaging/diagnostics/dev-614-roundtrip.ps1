@@ -39,6 +39,26 @@ function Install-Exact([string] $path,[string] $version,[string] $commit) {
     if ($build.version -ne $version -or $build.commit -ne $commit) { throw 'Instalación de otra versión o revisión' }
     Write-Host "Instalado y verificado: $version $commit"
 }
+$recordingFixture = 'packaging/diagnostics/installed-recording-fixture.py'
+$recordingProfile = Join-Path $root 'recording-profile'
+$recordingCandidate = Test-Path -LiteralPath $recordingFixture
+function Invoke-ExactRecording([string] $phase) {
+    if (!$recordingCandidate) { return }
+    New-Item -ItemType Directory -Path $recordingProfile -Force | Out-Null
+    $savedPlatform = $env:QT_QPA_PLATFORM
+    try {
+        $env:QT_QPA_PLATFORM = 'offscreen'
+        $logs = & python -u -X faulthandler $recordingFixture $exe $phase $recordingProfile
+        $result = $LASTEXITCODE
+        $logs | Write-Host
+        if ($result -ne 0) { throw "Prueba de grabación instalada: $phase" }
+        $expected = 'PASS INSTALLED RECORDING ' + $phase + ' ' + (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+        if (($logs -join "`n") -notmatch [regex]::Escape($expected)) { throw "Grabación sin resultado verificable: $phase" }
+        if ($phase -eq 'audio' -and ($logs -join "`n") -notmatch 'PASS GROUP RECORDING:') { throw 'Gestor de grabación sin comprobación de captura' }
+    } finally {
+        $env:QT_QPA_PLATFORM = $savedPlatform
+    }
+}
 function Invoke-OffAir([string] $label) {
     $fatal = Join-Path $profile 'error_inicio.txt'
     $stages = Join-Path $profile 'tiempos_arranque.txt'
@@ -106,15 +126,19 @@ try {
     New-NetFirewallRule -DisplayName $rule -Direction Outbound -Program $exe -Action Block -Profile Any | Out-Null
     Install-Exact $Baseline $baselineVersion $baselineCommit
     Invoke-OffAir "$BaselineVersion antes del ensayo"
+    Invoke-ExactRecording seed
     Assert-ServerUnchanged
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $hash) { throw "$BaselineVersion alteró el perfil base" }
     Install-Exact $Candidate $CandidateVersion $CandidateCommit
-    Invoke-OffAir 'dev Fundidos y Lego'
+    Invoke-OffAir 'candidata dev'
+    Invoke-ExactRecording update
+    Invoke-ExactRecording audio
     Assert-ServerUnchanged
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $hash) { throw 'El candidato alteró el perfil sin guardar' }
     [IO.File]::WriteAllBytes($cfg,$original)
     Install-Exact $Baseline $baselineVersion $baselineCommit
     Invoke-OffAir "$BaselineVersion tras restaurar el perfil original"
+    Invoke-ExactRecording rollback
     Assert-ServerUnchanged
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $hash) { throw 'No se recuperó el perfil original' }
     Write-Host "PASS $BaselineVersion -> candidato -> $BaselineVersion y hash exacto del perfil anterior"
