@@ -1,12 +1,73 @@
 name: Programme regression
 on:
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
-  routing:
+  pitidos-retransmision:
     runs-on: windows-latest
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.13'
-      - run: python -m unittest discover -s tests -p test_programme_routing.py -v
+          python-version: '3.11'
+          architecture: x64
+      - name: Dependencias de audio
+        run: python -m pip install --quiet -r requirements.txt
+      - name: Compilar el mezclador original y comprobar FFmpeg
+        shell: pwsh
+        run: |
+          $ffmpeg = Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
+          if (!$ffmpeg) {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Instalación de FFmpeg' }
+            $ffmpeg = Get-ChildItem C:\ProgramData\chocolatey\lib\ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+            if (!$ffmpeg) { throw 'No se encontró FFmpeg' }
+            Copy-Item $ffmpeg.FullName ffmpeg.exe
+          } else { Copy-Item $ffmpeg.Source ffmpeg.exe }
+          $roots = @($env:OPENSSL_ROOT_DIR, "$env:ProgramFiles\OpenSSL-Win64", "$env:ProgramFiles\OpenSSL")
+          $active = Get-Command openssl.exe -ErrorAction SilentlyContinue
+          if ($active) { $roots += Split-Path (Split-Path $active.Source) }
+          $ssl = $roots | Where-Object { $_ -and (Test-Path "$_\include\openssl\ssl.h") -and (Test-Path "$_\bin\libssl-3-x64.dll") -and (Test-Path "$_\bin\libcrypto-3-x64.dll") } | Select-Object -First 1
+          if (!$ssl) { throw 'OpenSSL x64 no encontrado' }
+          $build = Join-Path $env:RUNNER_TEMP 'pitidos-nativo'
+          cmake -S native_audio -B $build -A x64 -DSRB_TIME_TESTS=ON -DSRB_ORIGIN_MEMORY_TLS=ON -DOPENSSL_ROOT_DIR="$ssl"
+          if ($LASTEXITCODE -ne 0) { throw 'CMake audio' }
+          cmake --build $build --target srb_audio --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'Compilación del mezclador' }
+          Copy-Item "$build/Release/srb_audio.dll" .
+          foreach ($dll in 'libssl-3-x64.dll','libcrypto-3-x64.dll') { Copy-Item "$ssl/bin/$dll" . }
+      - name: Contrastar 646, el cambio de señal y la combinación con voz
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          function Test-Pcm([string[]] $items) {
+            foreach ($case in $items) {
+              Write-Output "Caso: $case"
+              python -u packaging/diagnostics/pitidos-retransmision-pcm.py $case
+              if ($LASTEXITCODE -ne 0) { throw "PCM: $case" }
+            }
+          }
+          $base = Join-Path $env:RUNNER_TEMP 'srb-exact-646'
+          git worktree add --detach $base a5c4a5358853e43a3bfe96b4c1896dd75e956b13
+          if ($LASTEXITCODE -ne 0) { throw 'Base 646 no disponible' }
+          $pips = Join-Path $env:RUNNER_TEMP 'srb-only-pips'
+          git worktree add --detach $pips e405c2b6f51f37e39d19c4b4532a9853cbb047d6
+          if ($LASTEXITCODE -ne 0) { throw 'Candidato aislado de pips no disponible' }
+          foreach ($dir in $base,$pips) {
+            Copy-Item srb_audio.dll,libssl-3-x64.dll,libcrypto-3-x64.dll,ffmpeg.exe $dir
+          }
+          $env:SRB_TEST_SOURCE = $base
+          $env:SRB_EXPECT_FULL_PIPS = '0'
+          Test-Pcm -items @('pips-collision','pips-only','pips-collision-overlay')
+          $env:SRB_TEST_SOURCE = $pips
+          $env:SRB_EXPECT_FULL_PIPS = '1'
+          Test-Pcm -items @('pips-only','pips-collision','pips-replacement','pips-collision-overlay','pips-detector')
+          Remove-Item Env:SRB_TEST_SOURCE
+          Test-Pcm -items @('after-pips','pips-collision-voice','pips-only','pips-replacement','cut','detector')
+          python -m unittest native_audio.test_hourly_exclusion_weekdays native_audio.test_time_pips native_audio.test_native_engine native_audio.test_cycle_driver -q
+          if ($LASTEXITCODE -ne 0) { throw 'Regresiones de reloj y mezcla' }
