@@ -1,12 +1,80 @@
 name: Programme regression
 on:
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
-  routing:
+  comparar-fundido:
     runs-on: windows-latest
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.13'
-      - run: python -m unittest discover -s tests -p test_programme_routing.py -v
+          python-version: '3.11'
+          architecture: x64
+      - name: Dependencias de audio
+        run: python -m pip install --quiet -r requirements.txt
+      - name: Compilar el mezclador original y comprobar FFmpeg
+        shell: pwsh
+        run: |
+          $ffmpeg = Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
+          if (!$ffmpeg) {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Instalación de FFmpeg' }
+            $ffmpeg = Get-ChildItem C:\ProgramData\chocolatey\lib\ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+            if (!$ffmpeg) { throw 'No se encontró FFmpeg' }
+            Copy-Item $ffmpeg.FullName ffmpeg.exe
+          } else { Copy-Item $ffmpeg.Source ffmpeg.exe }
+          $roots = @($env:OPENSSL_ROOT_DIR, "$env:ProgramFiles\OpenSSL-Win64", "$env:ProgramFiles\OpenSSL")
+          $active = Get-Command openssl.exe -ErrorAction SilentlyContinue
+          if ($active) { $roots += Split-Path (Split-Path $active.Source) }
+          $ssl = $roots | Where-Object { $_ -and (Test-Path "$_\include\openssl\ssl.h") -and (Test-Path "$_\bin\libssl-3-x64.dll") -and (Test-Path "$_\bin\libcrypto-3-x64.dll") } | Select-Object -First 1
+          if (!$ssl) { throw 'OpenSSL x64 no encontrado' }
+          $build = Join-Path $env:RUNNER_TEMP 'fundido-ab-nativo'
+          cmake -S native_audio -B $build -A x64 -DSRB_TIME_TESTS=ON -DSRB_ORIGIN_MEMORY_TLS=ON -DOPENSSL_ROOT_DIR="$ssl"
+          if ($LASTEXITCODE -ne 0) { throw 'CMake audio' }
+          cmake --build $build --target srb_audio --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'Compilación del mezclador' }
+          Copy-Item "$build/Release/srb_audio.dll" .
+          foreach ($dll in 'libssl-3-x64.dll','libcrypto-3-x64.dll') { Copy-Item "$ssl/bin/$dll" . }
+      - name: Medir 646 y 653 exactas con la misma sonda sin empaquetar
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $base = Join-Path $env:RUNNER_TEMP 'srb-exact-646'
+          $feature = Join-Path $env:RUNNER_TEMP 'srb-exact-653'
+          git worktree add --detach $base a5c4a5358853e43a3bfe96b4c1896dd75e956b13
+          if ($LASTEXITCODE -ne 0) { throw 'Base 646 no disponible' }
+          git worktree add --detach $feature 9257494bd2a4eb05e16b75f829143a362f8d72b2
+          if ($LASTEXITCODE -ne 0) { throw 'Candidato 653 no disponible' }
+          foreach ($dir in $base,$feature) {
+            Copy-Item srb_audio.dll,libssl-3-x64.dll,libcrypto-3-x64.dll,ffmpeg.exe $dir
+          }
+          $rows = @()
+          for ($n=1; $n -le 8; $n++) {
+            $order = if (($n % 2) -eq 0) { @('653','646') } else { @('646','653') }
+            foreach ($version in $order) {
+              $env:SRB_TRIAL_ROOT = if ($version -eq '646') { $base } else { $feature }
+              $out = @(python -u packaging/diagnostics/latency-unmarked-observe.py principal --out .10 --duration 5 --overlap .10 --expect-unmarked-lead .10)
+              $rc = $LASTEXITCODE
+              $out | Write-Output
+              if ($rc -ne 0) { throw "Falló una premisa de la sonda: $version ensayo $n" }
+              $line = @($out | Where-Object { $_ -clike 'AB_RESULT *' })
+              if ($line.Count -ne 1) { throw 'Falta resultado PCM único' }
+              $row = $line[0].Substring(10) | ConvertFrom-Json
+              $row | Add-Member -NotePropertyName version -NotePropertyValue $version
+              $row | Add-Member -NotePropertyName trial -NotePropertyValue $n
+              $rows += $row
+              Write-Output ("AB_ROW " + ($row | ConvertTo-Json -Compress))
+            }
+          }
+          foreach ($version in '646','653') {
+            $group = @($rows | Where-Object { $_.version -eq $version })
+            if ($group.Count -ne 8) { throw 'Comparación incompleta' }
+            $summary = [ordered]@{version=$version; trials=$group.Count; original_guard_failures=@($group | Where-Object { !$_.original_guard }).Count; timestamp_failures=@($group | Where-Object { !$_.timestamp_gate }).Count; pcm_failures=@($group | Where-Object { !$_.pcm_gate }).Count}
+            Write-Output ("AB_SUMMARY " + ($summary | ConvertTo-Json -Compress))
+          }
