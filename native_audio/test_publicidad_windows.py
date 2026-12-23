@@ -21,6 +21,19 @@ class PublicidadWindows(unittest.TestCase):
                 print(result.stderr, file=sys.stderr)
                 self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
 
+    def test_receptor_inmediato_y_senal_horaria(self):
+        root = Path(__file__).resolve().parents[1]
+        script = root / 'packaging' / 'diagnostics' / 'publicidad-receptor-pcm.py'
+        for scenario in ('receptor-por-tono-25', 'pips-mismo-segundo', 'pips-y-dos-pases',
+                         'pips-superpuestos', 'otro-receptor-y-pase', 'tarde', 'bloque-secuencia-25'):
+            with self.subTest(scenario=scenario):
+                env = dict(os.environ, QT_QPA_PLATFORM='offscreen')
+                result = subprocess.run([sys.executable, str(script), scenario], env=env,
+                                        capture_output=True, text=True, timeout=45)
+                print(result.stdout)
+                print(result.stderr, file=sys.stderr)
+                self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
+
 
 if __name__ == '__main__':
     unittest.main()

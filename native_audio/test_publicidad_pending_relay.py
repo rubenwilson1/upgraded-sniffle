@@ -20,7 +20,7 @@ from publicidad_runtime import AdvertisingRuntime
 
 METHODS = ('_publicidad_clock', '_publicidad_queue_due', '_pending_event_dispatch_blocker',
            '_dispatch_pending_clock_event', '_check_pending_expiry', '_event_wait_expired',
-           '_take_explicit_publicidad', '_run_first_pending', '_dtmf_break',
+           '_take_explicit_publicidad', '_publicidad_drop_replaced_playback', '_run_first_pending', '_dtmf_break',
            '_queue_pending_events', '_finish_publicidad_manual_relay_break', '_execute_event_action', '_relay_changed')
 
 
@@ -50,7 +50,7 @@ class LiveRelayAdvertising(unittest.TestCase):
         app._dtmf_events = deque()
         app._publicidad_fired = set()
         app._publicidad_config = app._publicidad_config_data = lambda: self.config
-        app._protected_hourly_in_progress = app._automatic_time_is_playing = lambda: False
+        app._protected_hourly_in_progress = app._automatic_time_is_playing = app._publicidad_pips_conflict = lambda: False
         app._automatic_remote_busy = lambda: app.relay_live
         app._sort_pending_events_by_priority = app._drop_hourly_fade_out_for_events = lambda: None
         app._dtmf_active = False
