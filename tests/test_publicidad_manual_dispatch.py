@@ -18,7 +18,7 @@ SOURCE = Path(__file__).resolve().parents[1] / 'main_app.py'
 TREE = ast.parse(SOURCE.read_text(encoding='utf-8'))
 METHODS = {'_run_first_pending', '_take_explicit_publicidad', '_execute_publicidad_event',
            '_finish_publicidad_manual_relay_break', '_publicidad_tick', '_poll_tone_actions', '_dtmf_break',
-           '_publicidad_queue_due'}
+           '_publicidad_queue_due', '_publicidad_drop_replaced_playback', '_publicidad_started', '_publicidad_pips_conflict'}
 
 
 class ExplicitPublicidad(unittest.TestCase):
@@ -35,7 +35,7 @@ class ExplicitPublicidad(unittest.TestCase):
                       _dtmf_events=deque(), _publicidad_runtime=self.runtime, _event_lock=None, _publicidad_fired=set(),
                       _dtmf_active=False, relay_live=False, _tone_messages=queue.Queue(),
                       _publicidad_timer=NS(start=lambda: self.calls.append('timer-start'), stop=lambda: self.calls.append('timer-stop')),
-                      audio_engine=NS(system_settings={}, scheduler_paused=False,
+                      audio_engine=NS(system_settings={}, scheduler_paused=False, presenter_settings={}, toks_settings={},
                                       master_bus=NS(clear_source=lambda src: self.calls.append('clear ' + src))),
                       relay=NS(local_break=Event(), detector=object()))
         self.app._event_wait_expired = lambda ev: ev.get('expired', False)
@@ -49,6 +49,7 @@ class ExplicitPublicidad(unittest.TestCase):
         self.app._send_event_metadata = lambda *args: self.calls.append('metadata-relay')
         ns = dict(logging=logging, datetime=dt, os=os, queue=queue, INPUT_COUNT=3, LowMFSequenceDetector=type('MF', (), {}),
                   native_clock=NS(now=lambda: self.now), time=NS(monotonic=lambda: self.mono),
+                  native_scheduler=NS(rules_match_at=lambda rules, *_: rules),
                   accessibility=NS(speak_player=lambda inp, **kw: self.speech.append(inp)))
         for node in ast.walk(TREE):
             if isinstance(node, ast.FunctionDef) and node.name in METHODS:
@@ -64,6 +65,42 @@ class ExplicitPublicidad(unittest.TestCase):
         self.assertEqual(list(self.app._pending_scheduled_events), [self.ordinary])
         self.assertEqual(self.paths, ['cuña.wav'])
         self.assertEqual(self.calls, ['same local handoff', 'close-remote', 'timer-start'])
+
+    def test_shortcut_announces_started_only_on_first_pcm(self):
+        deck = self.app._publicidad_playing_deck = NS(_play_token=1, deck_num=1)
+        self.app._run_first_pending(require_focus=False, only_publicidad=True)
+        self.assertFalse(any(word.startswith('Reproduciendo') for word in self.speech))
+        self.app._run_first_pending(require_focus=False, only_publicidad=True)
+        self.assertEqual(self.speech[-1], 'La publicidad pendiente se está preparando')
+        self.app._publicidad_started(deck, 1, self.mono)
+        self.assertEqual(self.speech[-1], 'Reproduciendo publicidad pendiente: Publicidad')
+        self.app._publicidad_started(deck, 1, self.mono)
+        self.assertEqual(self.speech.count('Reproduciendo publicidad pendiente: Publicidad'), 1)
+
+    def test_replaced_token_does_not_hold_future_block_or_stop_its_owner(self):
+        self.app._run_first_pending(require_focus=False, only_publicidad=True)
+        deck = self.app._publicidad_playing_deck = NS(_play_token=2)
+        self.runtime.offer(dict(self.ads, name='Posterior'), self.block)
+        stopped = []
+        self.runtime.interrupt = stopped.append
+        self.app._publicidad_tick()
+        self.assertIsNone(self.runtime.state)
+        self.assertEqual(deck._play_token, 2)
+        self.assertEqual(stopped, [1])
+        self.assertEqual(len(self.runtime.pending), 1)
+        self.assertIn('timer-stop', self.calls)
+
+    def test_normal_hourly_pips_protect_only_their_window(self):
+        self.now = self.now.replace(minute=29, second=55)
+        self.app.audio_engine.toks_settings = {'enabled': True, 'half': True}
+        self.app._run_first_pending(require_focus=False, only_publicidad=True)
+        self.assertFalse(self.paths)
+        self.assertEqual(list(self.app._pending_scheduled_events), [self.ordinary, self.ads])
+        for mode in ('Reproducir en superposición', 'Desactivar toks horarios'):
+            self.app.audio_engine.toks_settings['exclusions'] = [{'mode': mode}]
+            self.assertFalse(self.app._publicidad_pips_conflict())
+        self.now = self.now.replace(minute=25, second=0)
+        self.assertFalse(self.app._publicidad_pips_conflict())
 
     def test_valid_dtmf_and_mf_each_use_the_same_path(self):
         for kind in ('DTMF', 'MF'):

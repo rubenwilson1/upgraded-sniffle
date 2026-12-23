@@ -63,11 +63,15 @@ class AdvertisingRuntime:
 
     def abort(self):
         """Detiene el bloque en curso y descarta los pendientes (Publicidad desactivada)."""
-        if self.current:
-            self.interrupt(self.current[0])
-            self.current = None
         self.pending.clear()
         self.requested = False
+        self.abandon_current()
+
+    def abandon_current(self):
+        """Release a replaced block without losing other eligible passes."""
+        if self.current:
+            self.interrupt(self.current[0])
+        self.current = None
         self.sequence.clear()
         self.actions.clear()
         self.state = None
