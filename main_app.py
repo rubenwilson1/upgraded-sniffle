@@ -1896,7 +1896,7 @@ class BroadcastMasterBus:
             self._remote_last_sample.pop(source_id, None)
             for store in (self._sources, self._dry):
                 queue = store.pop(source_id, None)
-                if source_id.startswith(EFFECT_RETURN_PREFIX) and isinstance(queue, NativeAudioQueue):
+                if (source_id == "relay" or source_id.startswith(EFFECT_RETURN_PREFIX)) and isinstance(queue, NativeAudioQueue):
                     # The running driver can still hold this queue after it leaves the store.
                     while len(queue):
                         queue.drop()
@@ -13154,6 +13154,13 @@ class RadioAutomationMainWindow(QMainWindow):
                     self.audio_engine.player_sintonias.stop()
                     self.audio_engine.player_intro.stop()
                     self._event_m3u_remaining = deque()
+                    if self.relay_live and self.relay.detector is None:
+                        # Normal pips end an already audible relay, without
+                        # resuming it or interfering with explicit return events.
+                        self.relay_live = False
+                        self._resume_after_relay_stop = False
+                        self.relay.stop_stream()
+                        bus.clear_source("relay")
                     deck = self.audio_engine.player_principal
                 logging.getLogger("programme").warning(
                     "Toks diag: disparo (modo=%s, deck=%s, fundido_armado=%s)",
@@ -13286,6 +13293,17 @@ class RadioAutomationMainWindow(QMainWindow):
             if self._protected_hourly_in_progress():
                 self._queue_pending_events(dict(ev, _after_hourly_voice=True) for ev in matching_events)
                 return bool(matching_events)
+            # Normal pips must finish before a newly due relay may start.
+            # Superposed pips do not put newly due relays in this wait.
+            normal_pips = getattr(bus, "hourly_tok_exclusive", None)
+            if normal_pips and normal_pips[0].is_playing and normal_pips[0]._play_token == normal_pips[1]:
+                relay_after_signal = [ev for ev in matching_events
+                                      if ev.get("action") == "Iniciar retransmisión" and ev.get("kind") != "Superpuesto"]
+                if relay_after_signal:
+                    self._queue_pending_events(dict(ev, _after_hourly_voice=True) for ev in relay_after_signal)
+                    matching_events = [ev for ev in matching_events if ev not in relay_after_signal]
+                    if not matching_events:
+                        return True
             for ev in matching_events[:]:
                 if ev.get("kind") == "Superpuesto" and (ev.get("immediate") or not priority_active):
                     self._execute_scheduled_event(ev)
