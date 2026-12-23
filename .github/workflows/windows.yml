@@ -362,24 +362,28 @@ jobs:
           python -u packaging/diagnostics/fundidos-controles.py
           if ($LASTEXITCODE -ne 0) { throw 'Controles de fundido' }
           Remove-Item Env:SRB_LAB_SPANISH_NUMBERS
-          python -u packaging/diagnostics/latency-playlist-pcm.py principal --out 0 --duration 5 --overlap .10 --music-cue 4.40
+          python -u packaging/diagnostics/latency-playlist-pcm.py principal --out .10 --duration 5 --overlap .10 --music-cue 4.40
           if ($LASTEXITCODE -ne 0) { throw 'PCM global' }
-          python -u packaging/diagnostics/latency-playlist-pcm.py principal --folder-type Indicativo --folder-subdir --global-five --out 0 --duration 5 --overlap .10 --music-cue 4.40
+          python -u packaging/diagnostics/latency-playlist-pcm.py principal --folder-type Indicativo --folder-subdir --global-five --out .10 --duration 5 --overlap .10 --music-cue 4.40
           if ($LASTEXITCODE -ne 0) { throw 'PCM carpeta' }
-          python -u packaging/diagnostics/latency-playlist-pcm.py sintonias --out 0 --duration 5 --overlap .10 --music-cue 4.40
+          python -u packaging/diagnostics/latency-playlist-pcm.py sintonias --out .10 --duration 5 --overlap .10 --music-cue 4.40
           if ($LASTEXITCODE -ne 0) { throw 'PCM sintonias ida' }
-          python -u packaging/diagnostics/latency-playlist-pcm.py sintonias-principal --out 0 --duration 5 --overlap .10 --music-cue 4.40
+          python -u packaging/diagnostics/latency-playlist-pcm.py sintonias-principal --out .10 --duration 5 --overlap .10 --music-cue 4.40
           if ($LASTEXITCODE -ne 0) { throw 'PCM sintonias vuelta' }
-          python -u packaging/diagnostics/latency-playlist-pcm.py principal --out 0 --duration 5 --overlap .10 --expect-unmarked-lead .10
+          python -u packaging/diagnostics/latency-playlist-pcm.py principal --out .10 --duration 5 --overlap .10 --expect-unmarked-lead .10
           if ($LASTEXITCODE -ne 0) { throw 'PCM sin punto: preservar el solapamiento configurado' }
+          foreach ($seconds in @('.10','1','3')) {
+            python -u packaging/diagnostics/latency-playlist-pcm.py principal --out $seconds --duration 8 --overlap .10 --expect-nominal-overlap $seconds
+            if ($LASTEXITCODE -ne 0) { throw "El global $seconds s no fijó salida y entrada a la vez" }
+          }
           $env:SRB_FIXTURE_EVENT_INPUT_CUE = '2.35'
-          $env:SRB_HOUR_EXPECT_LEAD = '.70'
+          $env:SRB_HOUR_EXPECT_LEAD = '.75'
           foreach ($trial in @('playlist','folder')) {
             python -u packaging/diagnostics/latency-event-bridges.py $trial 0
             if ($LASTEXITCODE -ne 0) { throw "PCM Planificador $trial" }
           }
           $env:SRB_FIXTURE_EVENT_RETURN_CUE = '1.20'
-          $env:SRB_FIXTURE_EVENT_EXPECT_RETURN_LEAD = '.40'
+          $env:SRB_FIXTURE_EVENT_EXPECT_RETURN_LEAD = '.45'
           python -u packaging/diagnostics/latency-event-bridges.py folder 0
           if ($LASTEXITCODE -ne 0) { throw 'PCM vuelta desde evento marcado' }
           Remove-Item Env:SRB_FIXTURE_EVENT_RETURN_CUE,Env:SRB_FIXTURE_EVENT_EXPECT_RETURN_LEAD
