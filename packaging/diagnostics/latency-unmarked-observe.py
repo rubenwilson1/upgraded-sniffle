@@ -136,11 +136,15 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
             if entry is None or Path(frame.f_locals.get('local_path') or '.') != second:
                 return original_wait(event,timeout)
             before=time.monotonic_ns()
+            fast_before=time.perf_counter_ns()
             result=original_wait(event,timeout)
+            fast_after=time.perf_counter_ns()
             after=time.monotonic_ns()
             wait_observations.append(dict(wait_requested_ms=round(1000*timeout,3),
                 wake_delta_ms=round(after/1e6-entry*1000,3),
                 wait_elapsed_ms=round((after-before)/1e6,3),
+                perf_wait_elapsed_ms=round((fast_after-fast_before)/1e6,3),
+                perf_uncertainty_ms=round((fast_after-fast_before)/1e6-1000*timeout,3),
                 wait_returned_stop=bool(result)))
             return result
         unmarked_release=[]
@@ -281,6 +285,7 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
                   wait=wait_observations[0], raw_submit_delta_ms=round(1000*(submitted_at-deadline),3),
                   content_overlap_independent_of_nominal_ms=pcm_overlap,
                   marker_start_old=start_old,marker_end_old=end_marker,marker_start_incoming=start_marker,
+                  clock_meta={name:vars(time.get_clock_info(name)) for name in ('monotonic','perf_counter')},
                   threshold_overlap_ms=(old_off-new_on)*10, earliest_pcm_identity=unmarked_release[0][2],
                   nominal_overlap_ms=nominal_overlap, pcm_overlap_ms=pcm_overlap, measurable_old_and_new=bool(len(stable)),
                   timestamp_gate=timestamp_ok, pcm_gate=edge_ok, original_guard=timestamp_ok and edge_ok)), flush=True)
