@@ -275,6 +275,8 @@ def test(case, root, *, fade_stop=False):
 
 
 if __name__ == '__main__':
+    if hasattr(sys.stderr, 'reconfigure'):
+        sys.stderr.reconfigure(encoding='utf-8')
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('case', choices=('baseline', 'cut', 'after-pips', 'excluded', 'detector', 'due', 'replacement',
                                     'pips-only', 'pips-overlay', 'pips-collision', 'pips-collision-overlay', 'pips-collision-voice', 'pips-replacement', 'pips-detector'))
