@@ -10004,7 +10004,9 @@ class RadioAutomationMainWindow(QMainWindow):
         self._check_pending_expiry()
         if require_focus and not (self.list_tracks.hasFocus() or self.deck_principal_list.hasFocus()):
             return
-        if self._automatic_time_is_playing() or ((only_publicidad or only_enlatados) and self._protected_hourly_in_progress()):
+        if (self._automatic_time_is_playing()
+                or ((only_publicidad or only_enlatados) and self._protected_hourly_in_progress())
+                or (only_publicidad and self._publicidad_pips_conflict())):
             accessibility.speak_player("Espere a que finalice la locución horaria", interrupt=True)
             return
         if only_publicidad:
@@ -10043,8 +10045,11 @@ class RadioAutomationMainWindow(QMainWindow):
             self._execute_immediate_event(ev)
         else:
             self._execute_scheduled_event(ev)
-        label = ("Reproduciendo publicidad pendiente: " if only_publicidad else
-                 "Lanzando programa enlatado: " if only_enlatados else "Ejecutando evento pendiente: ")
+        if only_publicidad:
+            # A queued request is not proof that a spot reached the audio deck.
+            # The explicit ad is announced by _publicidad_started on first PCM.
+            return
+        label = "Lanzando programa enlatado: " if only_enlatados else "Ejecutando evento pendiente: "
         accessibility.speak_player(label + ev.get("name", ""), interrupt=True)
 
     def _toggle_manual_ducking(self):
@@ -13018,6 +13023,7 @@ class RadioAutomationMainWindow(QMainWindow):
                                if ev.get("immediate") and not ev.get("_after_hourly_voice") and not ev.get("disabled", False)
                                and not (ev.get("_informativo_due") and ad_state and ad_state.get("presenter_turn") is not None)
                                and not ((ev.get('_enlatado_show') or ev.get('_publicidad')) and advertising_active)
+                               and not (ev.get('_publicidad') and self._publicidad_pips_conflict())
                                and (not self._event_lock or ev.get("kind") == "Superpuesto")
                                and (not ev.get("_promo_quantity") or not advertising_active)
                                and (ev.get("action") in _REMOTE_RECEPTION_ACTIONS or not getattr(self, "_immediate_fade_active", False))), None)
@@ -13891,6 +13897,10 @@ class RadioAutomationMainWindow(QMainWindow):
             if getattr(getattr(self, '_publicidad_runtime', None), 'state', None) is not None:
                 self._queue_pending_events([dict(ev, _after_hourly_voice=True)])
                 return
+        if ev.get('_publicidad') and self._publicidad_pips_conflict():
+            if not self._event_wait_expired(ev):
+                self._queue_pending_events([ev])
+            return
         if not ev.get("_manual_dispatch") and self._protected_hourly_in_progress():
             self._queue_pending_events([dict(ev, _after_hourly_voice=True)])
             return
@@ -17457,15 +17467,29 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             self._finish_publicidad_manual_relay_break()
         self._publicidad_timer.stop()
 
+    def _publicidad_drop_replaced_playback(self, runtime):
+        if runtime is None or runtime.state is None or runtime.current is None:
+            return False
+        deck = getattr(self, "_publicidad_playing_deck", None)
+        token = runtime.current[0]
+        if deck is None or deck._play_token == token:
+            return False
+        # The deck was replaced (e.g. by the hourly pips). Its old token will
+        # never signal normal completion. Do not stop the new owner or replay
+        # the interrupted pass or its closing actions out of turn.
+        logging.getLogger("programme").warning(
+            "Publicidad: bloque interrumpido; el deck cambió de token %s a %s", token, deck._play_token)
+        runtime.abandon_current()
+        self._publicidad_playing_deck = None
+        self._publicidad_custom_fade_deck = None
+        self._finish_publicidad_manual_relay_break()
+        self._publicidad_timer.stop()
+        return True
+
     def _publicidad_tick(self):
         runtime = getattr(self, "_publicidad_runtime", None)
-        if runtime is not None and runtime.state and runtime.current is not None:
-            deck = getattr(self, "_publicidad_playing_deck", None)
-            if (runtime.state.get("presenter_turn") is not None and deck is not None
-                    and deck._play_token != runtime.current[0]):
-                # An external switch/stop replaced the managed playback. A later
-                # timed closure must not introduce a stale return on that programme.
-                runtime.state.pop("presenter_turn", None)
+        if self._publicidad_drop_replaced_playback(runtime):
+            return
         if runtime is None or not runtime.timer(native_clock.now()):
             if getattr(self, "_publicidad_manual_relay_break", False):
                 self._finish_publicidad_manual_relay_break()
@@ -17480,6 +17504,11 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         runtime.started(token, at)
         if not first or block_state.get("actual_start") is None:
             return
+        name = runtime.block.get("name") or ""
+        logging.getLogger("programme").warning("Publicidad: primer PCM del bloque %s (deck=%s token=%s)",
+                                                name, deck.deck_num, token)
+        if runtime.block.get("explicit_request"):
+            accessibility.speak_player("Reproduciendo publicidad pendiente: " + name, interrupt=True)
         settings = self.audio_engine.presenter_settings.get("rules", ())
         owner = self._presenter_shift_owner(settings, native_clock.now()) if settings else None
         if owner is not None and presentador.pause_uses_advertising(owner[1]) and not self.relay_live:
@@ -17744,7 +17773,12 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             say("Publicidad desactivada")
             return None
         runtime = getattr(self, "_publicidad_runtime", None)
-        if (runtime is not None and runtime.state is not None) or self._dtmf_active or getattr(self, "_immediate_fade_active", False):
+        self._publicidad_drop_replaced_playback(runtime)
+        if runtime is not None and runtime.state is not None:
+            say("Ya hay una reproducción pendiente en curso" if runtime.state.get("actual_start") is not None
+                else "La publicidad pendiente se está preparando")
+            return None
+        if self._dtmf_active or getattr(self, "_immediate_fade_active", False):
             say("Ya hay una reproducción pendiente en curso")
             return None
         now = native_clock.now()
@@ -17817,10 +17851,11 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         if explicit is not None and not self.relay_live:
             self._cancel_remote_event_playback()
         descriptor = {key: value for key, value in ev.items() if key != "_publicidad_explicit_block"}
-        runtime.offer(descriptor, block, front=explicit is not None)
-        if runtime.trigger(publicidad.PLAY_ADVERTISING, now, hourly_voice=self._protected_hourly_in_progress(),
+        runtime.offer(descriptor, dict(block, explicit_request=True) if explicit is not None else block,
+                      front=explicit is not None)
+        if runtime.trigger(publicidad.PLAY_ADVERTISING, now, hourly_voice=self._protected_hourly_in_progress() or self._publicidad_pips_conflict(),
                            exclusions=block.get("exclusions", {}), expired=self._event_wait_expired):
-            logging.getLogger("programme").warning("Publicidad: empieza el bloque %s", ev.get("name"))
+            logging.getLogger("programme").warning("Publicidad: bloque admitido, preparando audio: %s", ev.get("name"))
             self._publicidad_timer.start()
         elif explicit is not None:
             self._finish_publicidad_manual_relay_break()
@@ -17991,6 +18026,23 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             log.warning("Presentador: %s a las %s; no se modificó el pase %s",
                         clip["pause_clock_label"], now.strftime("%H:%M:%S"), queue_head.get("name", ""))
 
+    def _publicidad_pips_conflict(self):
+        """A normal hourly signal owns the deck; an overlay does not."""
+        engine = self.audio_engine
+        state = getattr(engine.master_bus, 'hourly_tok_exclusive', None)
+        if state is not None and state[0].is_playing and state[0]._play_token == state[1]:
+            return True
+        now = native_clock.now()
+        toks = engine.toks_settings
+        if (now.second != 55 or not toks.get('enabled', False) or self._event_lock
+                or not ((now.minute == 29 and toks.get('half', True)) or (now.minute == 59 and toks.get('hour', True)))):
+            return False
+        # Publicidad sees the same clock tick before _clock_due_events can
+        # register the pips. Keep the queued pass on its original deadline.
+        rules = native_scheduler.rules_match_at(toks.get('exclusions', []), now, (29, 59))
+        return not any(rule.get('mode') in ('Desactivar toks horarios', 'Reproducir en superposición')
+                       for rule in rules)
+
     def _publicidad_clock(self):
         try:
             if not self.audio_engine.system_settings.get("publicidad_enabled", True):
@@ -18006,7 +18058,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             runtime = getattr(self, "_publicidad_runtime", None)
             if runtime is not None and runtime.pending and runtime.state is None:
                 runtime.trigger(publicidad.PLAY_ADVERTISING, now,
-                                hourly_voice=self._protected_hourly_in_progress(),
+                                hourly_voice=self._protected_hourly_in_progress() or self._publicidad_pips_conflict(),
                                 exclusions=config.get("block", {}).get("exclusions", {}),
                                 expired=self._event_wait_expired)
         except Exception:
