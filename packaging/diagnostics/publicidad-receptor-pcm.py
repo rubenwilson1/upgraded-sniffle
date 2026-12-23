@@ -23,6 +23,7 @@ p.add_argument('case', choices=('inmediato', 'retardado', 'sin-cunas', 'tarde',
                                'pips-mismo-segundo', 'pips-pase-posterior', 'pips-y-dos-pases',
                                'otro-receptor-25', 'otro-receptor-y-pase', 'receptor-por-tono-25',
                                'pips-superpuestos', 'pips-referencia', 'monitor-manual-25', 'bloque-secuencia-25', 'planificador-previo'))
+p.add_argument('--follow-55', action='store_true', help='measure a second later pass without restarting the fixture')
 p.add_argument('--observe', action='store_true', help='report baseline even if a regression is present')
 p.add_argument('--delete-before-25', action='store_true', help='remove the spent 18:55 event from the isolated Planner before 19:25')
 p.add_argument('--witness-activation-first',action='store_true',help='test alternative tick order without modifying programme policy')
@@ -80,7 +81,7 @@ with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors
                              immediate=True,
                              schedules=[dict(days=[receive_at.weekday()],time=receive_at.time().isoformat())])]
     assert not a.witness_activation_first or a.case=='otro-receptor-25'
-    assert not a.delete_before_25 or prior_planner_audio
+    assert not (a.delete_before_25 or a.follow_55) or prior_planner_audio
     if second_receiver:
         other=router.receivers[1]
         other.username='lab';other.token='lab';other.address='127.0.0.1:9'
@@ -111,6 +112,8 @@ with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors
         cfg['times'].append(dict(cfg['times'][0], name='Publicidad independiente a las 19:25', time=at_25.time().isoformat()))
         cfg['spots'][0]['scheduled_slots']['hours']=[18,19]
         cfg['spots'][0]['scheduled_slots']['minutes']=[25,55]
+        if a.follow_55:
+            cfg['times'].append(dict(cfg['times'][-1], name='Publicidad independiente a las 19:55', time='19:55:00'))
     full_sequence=a.case=='bloque-secuencia-25'
     if full_sequence:
         clips={}
@@ -213,6 +216,7 @@ with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors
                 clock[0]=at_25+dt.timedelta(milliseconds=offset_ms)
                 w._on_clock_tick();pump(.19)
         boundary = None
+        later_boundary = None
         if prior_planner_audio:
             with lock:
                 boundary=len(heard)*frames
@@ -234,6 +238,23 @@ with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors
                 clock[0]=at_25+dt.timedelta(milliseconds=offset_ms)
                 w._on_clock_tick();pump(.19)
             print('Ctrl+Alt+P tras 19:25:',ask_pending(),flush=True)
+            if a.follow_55:
+                with lock:
+                    later_boundary=len(heard)*frames
+                # Advance both the civil clock and the runtime's elapsed time
+                # without touching any deck, receiver or configuration.
+                runtime=w._publicidad_runtime
+                startup_clock=runtime.clock
+                runtime.clock=lambda:startup_clock()+1800
+                clock[0]=at_25.replace(minute=54,second=59)
+                w._publicidad_tick()
+                print('19:54:59: bloque activo', bool(runtime.state),flush=True)
+                follow=at_25.replace(minute=55)
+                for offset_ms in range(-200,1200,200):
+                    clock[0]=follow+dt.timedelta(milliseconds=offset_ms)
+                    w._on_clock_tick();pump(.19)
+                print('Ctrl+Alt+P tras 19:55:',ask_pending(),flush=True)
+
         if with_pips:
             if a.case=='pips-pase-posterior' or second_pass:
                 for offset_ms in range(-200,1200,200):
@@ -284,7 +305,13 @@ with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors
             samples=pcm[:boundary]
             signal=np.linalg.norm(samples[:len(samples)//n*n].reshape(-1,n)@np.linalg.pinv(plan_basis).T,axis=1)
             original_ms=int(np.sum(signal>.09))*10
-            second_ms=int(np.sum(ad[(boundary+n-1)//n:]>.09))*10
+            stop_bin=(later_boundary+n-1)//n if later_boundary is not None else None
+            second_ms=int(np.sum(ad[(boundary+n-1)//n:stop_bin]>.09))*10
+            if stop_bin is not None:
+                later_ms=int(np.sum(ad[stop_bin:]>.09))*10
+                print('Publicidad 19:55:',later_ms,'ms',flush=True)
+                if not a.observe:
+                    assert later_ms>=430
             occupied=bool(getattr(getattr(w,'_publicidad_runtime',None),'state',None))
             print('Archivo Planificador 18:55:',original_ms,'ms; Publicidad 19:25:',second_ms,'ms; bloque activo:',occupied,flush=True)
             assert original_ms>=500
