@@ -9355,6 +9355,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._playlist_export_target = self.deck_principal_list
         QApplication.instance().focusChanged.connect(self._remember_playlist_export_target)
         self.btn_playlist_export = QPushButton('Exportar lista…')
+        self.btn_playlist_export.setFocusPolicy(Qt.NoFocus)  # Ratón, menú y Ctrl+Mayús+E; no añade una parada de Tab.
         self.btn_playlist_export.setAccessibleName('Exportar lista')
         self.btn_playlist_export.setAccessibleDescription('Exporta el último reproductor seleccionado a TXT, PDF o Word. Atajo: Control, Mayúsculas y E.')
         self.btn_playlist_export.clicked.connect(self._playlist_export)
@@ -9366,11 +9367,9 @@ class RadioAutomationMainWindow(QMainWindow):
         self.list_tracks.setAccessibleName("Datos internos de Principal")
         main_layout.addWidget(group_playlist)
 
-        # Tres reproductores y Exportar lista. Grabar no entra en el recorrido con Tab.
+        # Tab y Mayús+Tab recorren solo los tres reproductores.
         self.setTabOrder(self.deck_principal_list, self.deck_sintonias_list)
         self.setTabOrder(self.deck_sintonias_list, self.deck_auxiliar_list)
-        self.setTabOrder(self.deck_auxiliar_list, self.btn_playlist_export)
-        self.setTabOrder(self.btn_playlist_export, self.deck_principal_list)
 
         self.setCentralWidget(central_widget)
         self._setup_global_actions()
