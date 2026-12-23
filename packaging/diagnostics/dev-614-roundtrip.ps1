@@ -94,6 +94,11 @@ try {
                remote_audio=@{receivers=@(@{name='Receptor sintético';bitrate=2001282;buffer_ms=200})};
                system=@{playlist_autoplay=$false;development_updates=$false;start_minimized=$false;
                         enlatados=@{enabled=$false;shows=@()}}}
+    if ($BaselineVersion -eq '1.70.646-dev') {
+        $state.folder_fades[0].overlap = .65
+        $state.folder_fades[0].out = .65
+        $state.system.publicidad_enabled = $false
+    }
     $state | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath $cfg -Encoding utf8NoBOM
     $profileJson = Join-Path $profile 'server_config.json'
     [IO.File]::WriteAllText($profileJson, '{"default_bind_host":"127.0.0.1","default_max_listeners":7,"encoders":{},"tls":{},"distribution":{}}')
@@ -101,27 +106,52 @@ try {
     function Assert-ServerUnchanged {
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $profileJson).Hash -ne $serverHash) { throw 'Cambió la configuración del servidor sintético' }
     }
+    $adsJson = Join-Path $profile 'publicidad-borrador.json'
+    $adsHash = $null
+    if ($BaselineVersion -eq '1.70.646-dev') {
+        # Existing advertising setup stays byte-for-byte unchanged; the profile
+        # above keeps advertising disabled and the firewall blocks all emission.
+        [IO.File]::WriteAllText($adsJson, '{"spots":[],"times":[{"name":"Pase sintético","days":"1,2,3,4,5,6,7","time":"19:25:00","immediate":true}],"block":{"actions":[{"kind":"MF","value":"11","after":1}],"exclusions":{"dates":["2026-12-27"],"days":[],"hours":[2]}},"fillers":[],"general":[]}')
+        $adsHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $adsJson).Hash
+    }
+    function Assert-PublicidadUnchanged {
+        if ($adsHash -and (Get-FileHash -Algorithm SHA256 -LiteralPath $adsJson).Hash -ne $adsHash) {
+            throw 'Cambió la configuración preexistente de Publicidad'
+        }
+    }
     $original = [IO.File]::ReadAllBytes($cfg)
     $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash
     New-NetFirewallRule -DisplayName $rule -Direction Outbound -Program $exe -Action Block -Profile Any | Out-Null
     Install-Exact $Baseline $baselineVersion $baselineCommit
     Invoke-OffAir "$BaselineVersion antes del ensayo"
     Assert-ServerUnchanged
+    Assert-PublicidadUnchanged
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $hash) { throw "$BaselineVersion alteró el perfil base" }
     Install-Exact $Candidate $CandidateVersion $CandidateCommit
     Invoke-OffAir 'dev Fundidos y Lego'
     Assert-ServerUnchanged
+    Assert-PublicidadUnchanged
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $hash) { throw 'El candidato alteró el perfil sin guardar' }
     [IO.File]::WriteAllBytes($cfg,$original)
     Install-Exact $Baseline $baselineVersion $baselineCommit
     Invoke-OffAir "$BaselineVersion tras restaurar el perfil original"
     Assert-ServerUnchanged
+    Assert-PublicidadUnchanged
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $hash) { throw 'No se recuperó el perfil original' }
     Write-Host "PASS $BaselineVersion -> candidato -> $BaselineVersion y hash exacto del perfil anterior"
+    if ($adsHash) { Write-Host "PASS Publicidad preexistente: SHA256 sin cambios ($adsHash)" }
 } finally {
     Remove-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue
     $env:LOCALAPPDATA = $oldLocal
     $env:APPDATA = $oldRoaming
     if ($null -eq $oldQtPlatform) { Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue }
     else { $env:QT_QPA_PLATFORM = $oldQtPlatform }
+}
+
+# This branch advances the already delivered 646. Keep the original 633 test,
+# then also install over, start, and roll back to the exact 646 that users have.
+if ($BaselineVersion -eq '1.70.633-dev' -and $env:GITHUB_REF_NAME -eq 'validar-dev-publicidad-minutos-646') {
+    $baseline646 = Join-Path $env:RUNNER_TEMP 'srb-exact-646.exe'
+    Invoke-WebRequest -Uri 'https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v1.70.646-dev/ServiciosRadioBroadcaster_Setup_DEV.exe' -OutFile $baseline646 -TimeoutSec 180
+    & $PSCommandPath -Baseline $baseline646 -BaselineVersion '1.70.646-dev' -BaselineCommit a5c4a5358853e43a3bfe96b4c1896dd75e956b13 -BaselineHash 345c484c544446f197bce2bd35ea10a576f9988b7ca1e9640708fea3bcabb51e -Candidate $Candidate -CandidateVersion $CandidateVersion -CandidateCommit $CandidateCommit
 }
