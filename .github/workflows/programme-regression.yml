@@ -1,12 +1,53 @@
 name: Programme regression
 on:
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
-  routing:
+  publicidad-receptor:
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.13'
-      - run: python -m unittest discover -s tests -p test_programme_routing.py -v
+          python-version: '3.11'
+          architecture: x64
+      - name: Dependencias de audio
+        run: python -m pip install --quiet -r requirements.txt
+      - name: Compilar el mezclador nativo sin cambios
+        shell: pwsh
+        run: |
+          $roots = @($env:OPENSSL_ROOT_DIR, "$env:ProgramFiles\OpenSSL-Win64", "$env:ProgramFiles\OpenSSL")
+          $active = Get-Command openssl.exe -ErrorAction SilentlyContinue
+          if ($active) { $roots += Split-Path (Split-Path $active.Source) }
+          $ssl = $roots | Where-Object { $_ -and (Test-Path "$_\include\openssl\ssl.h") -and (Test-Path "$_\bin\libssl-3-x64.dll") -and (Test-Path "$_\bin\libcrypto-3-x64.dll") } | Select-Object -First 1
+          if (!$ssl) { throw 'OpenSSL x64 no encontrado' }
+          $build = Join-Path $env:RUNNER_TEMP 'publicidad-nativo'
+          cmake -S native_audio -B $build -A x64 -DSRB_TIME_TESTS=ON -DSRB_ORIGIN_MEMORY_TLS=ON -DOPENSSL_ROOT_DIR="$ssl"
+          if ($LASTEXITCODE -ne 0) { throw 'CMake audio' }
+          cmake --build $build --target srb_audio --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'Compilación del mezclador' }
+          Copy-Item "$build/Release/srb_audio.dll" .
+          foreach ($dll in 'libssl-3-x64.dll','libcrypto-3-x64.dll') { Copy-Item "$ssl/bin/$dll" . }
+      - name: Contrastar reproducción real de 19:25 y conservar la señal
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $base = Join-Path $env:RUNNER_TEMP 'srb-exact-646'
+          git worktree add --detach $base a5c4a5358853e43a3bfe96b4c1896dd75e956b13
+          if ($LASTEXITCODE -ne 0) { throw 'No se pudo abrir 646' }
+          Copy-Item srb_audio.dll,libssl-3-x64.dll,libcrypto-3-x64.dll $base
+          $env:SRB_TEST_SOURCE = $base
+          $baselineLog = @(python -u packaging/diagnostics/publicidad-receptor-pcm.py planificador-previo --observe)
+          $baselineCode = $LASTEXITCODE
+          $baselineLog | Write-Output
+          if ($baselineCode -ne 0 -or (($baselineLog -join "`n") -notmatch 'Publicidad 19:25: 0 ms; bloque activo: True')) { throw 'No se reprodujo la incidencia exacta en 646' }
+          Remove-Item Env:SRB_TEST_SOURCE
+          python -m unittest tests.test_publicidad tests.test_publicidad_manual_dispatch native_audio.test_publicidad_pending_relay native_audio.test_time_pips -q
+          if ($LASTEXITCODE -ne 0) { throw 'Regresiones Publicidad y señal' }
+          python -m unittest native_audio.test_publicidad_windows.PublicidadWindows.test_receptor_inmediato_y_senal_horaria -v
+          if ($LASTEXITCODE -ne 0) { throw 'No pasó el PCM de Publicidad y señal' }
