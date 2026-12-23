@@ -122,14 +122,12 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
         e.folder_fades=[dict(folder=str(root), type='Música')]
     if mode == 'folder':
         e.fade_settings.update(enabled=False, overlap=0.)
-        e.folder_fades = [dict(folder=str(root), type='Música', enabled=True, **{'in':0., 'out':.5, 'overlap':.25})]
+        e.folder_fades = [dict(folder=str(root), type='Música', enabled=True, **{'in':0., 'out':.25, 'overlap':.25})]
         assert e.fades_for(first)['enabled'], e.folder_fades
     input_cue = os.environ.get('SRB_FIXTURE_EVENT_INPUT_CUE')
     return_cue = os.environ.get('SRB_FIXTURE_EVENT_RETURN_CUE')
-    if input_cue and mode == 'folder':
-        e.folder_fades[0]['overlap'] = .10
-    if return_cue and mode == 'folder':
-        e.folder_fades[0]['out'] = .10
+    if (input_cue or return_cue) and mode == 'folder':
+        e.folder_fades[0].update(out=.10, overlap=.10)
     if input_cue or return_cue:
         from fade_handoff import CUE_FILE_NAME, cue_for_path, load_verified_cues
         marks = [{'path': str(path), 'sha256': hashlib.sha256(Path(path).read_bytes()).hexdigest(),
@@ -306,7 +304,8 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
         print(json.dumps(dict(mode=mode, handoff_trace=handoff_trace, fine_overlap_ms=precise, list_music_seconds=1800 if long_m3u and m3u else None,
             first_event_sha256=hashlib.sha256(Path(event).read_bytes()).hexdigest() if long_m3u else None,simulated_slow_open_ms=round(slow*1000),
             pcm_gate_arms=gate_arms, audible_gaps_ms=gaps, nominal_gaps_ms=nominal,
-            voice_tail_rms_ratio=round(levels[spans[0][0]+round(durations[0]*100)-20,0]/levels[spans[0][0]+80,0],3),
+            voice_tail_rms_ratio=(round(levels[spans[0][0]+round(durations[0]*100)-20,0]/levels[spans[0][0]+80,0],3)
+                                  if hourly else None),
             starts_ms=[a*10 for a,_ in spans],list_reads=list_opens,opens=opens,prepared_pcm_used=used_prepared,plays=plays),ensure_ascii=False),flush=True)
     finally:
         encoder_manager.encoders=[]
