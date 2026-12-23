@@ -4010,10 +4010,14 @@ class MultiDeckAudioEngine:
             return {"enabled":False,"in":0,"out":0,"overlap":0}
         if os.path.basename(path).startswith(("DTMF_ZERO_", "MF_ZERO_")) and os.path.basename(os.path.dirname(path)) == "tonos_dtmf":
             return {"enabled":False,"in":0,"out":0,"overlap":0}
-        rule = self.folder_rule(path)
-        if rule is not None:
-            return {**self.fade_settings, **rule}
-        return {**self.fade_settings, "overlap": self.fade_settings.get("out", 0)}
+        return self.fades_with_folder_rule(self.folder_rule(path))
+
+    def fades_with_folder_rule(self, rule=None):
+        """Use the configured output for the fade and overlap without rewriting old rules."""
+        effective = {**self.fade_settings, **(rule or {})}
+        seconds = folder_fade_seconds(rule or {}, self.fade_settings.get("out", 0))
+        effective.update(out=seconds, overlap=seconds)
+        return effective
 
     def should_trim_silence(self, path):
         """Detector de silencio único (inicio y final): opción global activa y la carpeta no lo excluye. Cualquier tipo de pista."""
@@ -6037,6 +6041,11 @@ class VSTParamsDialog(QDialog):
                 break
 
 
+def folder_fade_seconds(rule, default):
+    """Prefer explicit output, including 0. Only inherit when no duration was saved."""
+    return rule.get("out", rule.get("overlap", default))
+
+
 class GlobalFadeSettings(dict):
     """Fundidos globales: un solo valor manda la salida y la entrada.
 
@@ -7991,16 +8000,21 @@ class AudioSettingsDialog(QDialog):
             exclude_silence.setChecked(old.get("exclude_silence", False))
             form.addRow(exclude_silence)
             fields = {}
-            for key,label in (("in","Fundido de entrada (segundos)"),("out","Fundido de salida (segundos)"),("overlap","Fundido cruzado (segundos)")):
-                spin = OverlapSecondsSpinBox() if key == "overlap" else QDoubleSpinBox()
-                spin.setRange(0,30)
-                if key != "overlap":
+            default_out = self.fade_fields["out"].value()
+            old_out = folder_fade_seconds(old, default_out)
+            for key, label, value in (
+                    ("in", "Fundido de entrada (segundos)", old.get("in", self.fade_fields["in"].value())),
+                    ("out", "Fundido de salida (segundos)", old_out)):
+                spin = OverlapSecondsSpinBox() if key == "out" else QDoubleSpinBox()
+                spin.setRange(0, 30)
+                if key == "in":
                     spin.setDecimals(2)
                     spin.setSingleStep(0.1)
-                spin.setValue(old.get(key,self.engine.fade_settings[key]))
+                spin.setValue(value)
                 spin.setAccessibleName(label)
-                form.addRow(label,spin)
-                fields[key]=spin
+                form.addRow(label, spin)
+                fields[key] = spin
+            shown_out = fields["out"].value()
             kind = QComboBox()
             kind.addItems(["Música","Indicativo","Promo","Publicidad","Otros contenidos"])
             kind.setCurrentText(old.get("type","Música"))
@@ -8021,7 +8035,15 @@ class AudioSettingsDialog(QDialog):
             form.addRow(buttons)
             if sub.exec()!=QDialog.Accepted:
                 return
-            rule=dict(name=name.text().strip(),folder=os.path.abspath(folder.text().strip()),recursive=recursive.isChecked(),enabled=enabled.isChecked(),type=kind.currentText(),exclude_silence=exclude_silence.isChecked(),**{k:v.value() for k,v in fields.items()})
+            output = fields["out"].value()
+            rule = dict(old, name=name.text().strip(), folder=os.path.abspath(folder.text().strip()),
+                        recursive=recursive.isChecked(), enabled=enabled.isChecked(),
+                        type=kind.currentText(), exclude_silence=exclude_silence.isChecked())
+            rule["in"] = fields["in"].value()
+            if index < 0 or output != shown_out:
+                # Keep old unequal values available for a rollback when the user
+                # did not edit this duration. New edits work in either version.
+                rule.update(out=output, overlap=output)
             if index<0:
                 rules.append(rule)
             else:
@@ -11431,22 +11453,25 @@ class RadioAutomationMainWindow(QMainWindow):
         origin_rule = e.folder_rule(raw_entry) if raw_entry.startswith(RANDOM_PREFIX) or os.path.isdir(raw_entry) else None
         fades = e.fades_for(track_text)
         if origin_rule is not None and e.folder_rule(track_text) is None:
-            fades = {**e.fade_settings, **origin_rule}
-        self._current_track_fades = dict(fades)
-        self._current_fade_origin = raw_entry
+            fades = e.fades_with_folder_rule(origin_rule)
         _playing_now = [d for d in e.principal_decks if d.is_playing]
         _free_deck = next((d for d in e.principal_decks if not d.is_playing), None)
-        _fade_secs = float(e.fade_settings.get("out", 0)) if e.fade_settings.get("enabled") else 0.0
+        outgoing = _playing_now[0] if len(_playing_now) == 1 else None
+        outgoing_fades = self._switch_fades_for(outgoing) if outgoing is not None else {}
+        # Keep the previous manual policy for unclassified tracks and the clock.
+        custom_switch = bool(outgoing_fades.get("folder"))
+        if not custom_switch:
+            outgoing_fades = e.fade_settings
         if self._crossfading:
             e.player_principal = next(deck for deck in e.principal_decks if deck is not e.player_principal)
-        elif _playing_now and _free_deck is not None and _fade_secs > 0 and len(_playing_now) == 1:
-            # Cambio manual de pista (o salto) sobre una pista que suena: la
-            # anterior baja con el fundido global de salida en el otro deck
-            # en vez de cortarse en seco (Rubén, dic 2026).
-            self._stop_decks_with_fade([*_playing_now])
+        elif outgoing is not None and _free_deck is not None and outgoing_fades.get("enabled") and outgoing_fades.get("out", 0) > 0:
+            # The outgoing deck, not the newly selected folder, supplies the fade.
+            self._stop_decks_with_fade([outgoing], use_track_fades=custom_switch)
             e.player_principal = _free_deck
         else:
             e.stop_principal()
+        self._current_track_fades = dict(fades)
+        self._current_fade_origin = raw_entry
         self._intro_timer.stop()
         e.player_intro.stop()
         e.master_bus.clear_source(e.player_intro.source_id)
@@ -13333,6 +13358,13 @@ class RadioAutomationMainWindow(QMainWindow):
                 return True
         return False
 
+    def _switch_fades_for(self, deck):
+        e = self.audio_engine
+        path = getattr(deck, "current_track", None)
+        current = getattr(self, "_current_track_fades", None)
+        return (current if deck is e.player_principal and current is not None
+                else e.fades_for(path) if path else e.fade_settings)
+
     def _stop_decks_with_fade(self, decks, *, use_track_fades=False):
         """Stop only the captured play tokens; switches use the outgoing track's fade."""
         e = self.audio_engine
@@ -13350,11 +13382,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._fade_out_decks_then(seconds, finish, decks=group, curve=fades.get("curve", "linear"))
         if use_track_fades:
             for deck in decks:
-                path = getattr(deck, "current_track", None)
-                current = getattr(self, "_current_track_fades", None)
-                fades = (current if deck is e.player_principal and current is not None
-                         else e.fades_for(path) if path else e.fade_settings)
-                stop_group([deck], fades)
+                stop_group([deck], self._switch_fades_for(deck))
             return
         # The ordinary stop command keeps its original global policy.
         stop_group(decks, e.fade_settings)
@@ -18224,7 +18252,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                     origin = getattr(self, '_current_fade_origin', '')
                     rule = self.audio_engine.folder_rule(origin) if origin else None
                     if rule is not None:
-                        fades = {**self.audio_engine.fade_settings, **rule}
+                        fades = self.audio_engine.fades_with_folder_rule(rule)
                 self._current_track_fades = dict(fades)
                 deck.fade_curve = fades.get("curve", self.audio_engine.fade_settings.get("curve", "linear"))
                 deck.fade_parameters = tuple(float(fades[k]) if fades["enabled"] else 0.0 for k in ("in", "out", "overlap"))

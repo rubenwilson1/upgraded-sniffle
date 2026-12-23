@@ -282,7 +282,7 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                 tracks=[('jingle.wav',.11,.22),('cuna.wav',.19,.33)]
                 if not first_jingle: tracks.reverse()
                 assert [(r[0],r[2],r[3]) for r in calls]==tracks,calls
-                wanted=.26 if first_jingle else .18
+                wanted=.22 if first_jingle else .33
                 assert calls[1][-1]==0.,calls
                 if a.observe_missing_cross:
                     assert calls[0][-1]==0 and not len(both),(calls,both)

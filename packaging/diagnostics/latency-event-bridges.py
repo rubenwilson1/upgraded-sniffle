@@ -129,7 +129,7 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
     if input_cue and mode == 'folder':
         e.folder_fades[0]['overlap'] = .10
     if return_cue and mode == 'folder':
-        e.folder_fades[0]['out'] = 0.
+        e.folder_fades[0]['out'] = .10
     if input_cue or return_cue:
         from fade_handoff import CUE_FILE_NAME, cue_for_path, load_verified_cues
         marks = [{'path': str(path), 'sha256': hashlib.sha256(Path(path).read_bytes()).hexdigest(),

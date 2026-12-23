@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory(prefix='srb-fade-controls-', ignore_cleanup_err
     music.mkdir()
     engine.folder_fades = [dict(name='Regla de prueba', type='Música', folder=str(music),
                                 enabled=True, recursive=True, exclude_silence=False,
-                                overlap=.10, **{'in': 0., 'out': 0.})]
+                                overlap=.80, **{'in': 0., 'out': .10})]
     engine.fade_settings.update(out=.10, overlap=.10)
     engine.time_fades.update(overlap=.10)
     synthetic_profile = Path(m.CONFIG_JSON_PATH)
@@ -97,10 +97,15 @@ with tempfile.TemporaryDirectory(prefix='srb-fade-controls-', ignore_cleanup_err
                 win.findChild(m.QListWidget).setCurrentRow(0)
                 next(button for button in win.findChildren(QPushButton) if button.text() == 'Editar carpeta').click()
             else:
-                cross = next(spin for spin in win.findChildren(QDoubleSpinBox) if spin.accessibleName() == 'Fundido cruzado (segundos)')
+                spins = win.findChildren(QDoubleSpinBox)
+                assert {spin.accessibleName() for spin in spins} == {
+                    'Fundido de entrada (segundos)', 'Fundido de salida (segundos)'}
+                output = next(spin for spin in spins if spin.accessibleName() == 'Fundido de salida (segundos)')
                 if before == .10:
-                    check_zero_and_steps(cross)
-                enter(cross, 'Fundido cruzado (segundos)', before, after)
+                    check_zero_and_steps(output)
+                enter(output, 'Fundido de salida (segundos)', before, after)
+                if screenshot := os.environ.get('SRB_LAB_FOLDER_SCREENSHOT'):
+                    assert win.grab().save(screenshot)
             win.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
             return win.result()
         with patch.object(QDialog, 'exec', exec_case):
@@ -110,7 +115,7 @@ with tempfile.TemporaryDirectory(prefix='srb-fade-controls-', ignore_cleanup_err
     def assert_saved(expected):
         state = json.loads(synthetic_profile.read_text(encoding='utf-8'))
         hour = state['time_announcement']
-        assert state['fades']['overlap'] == hour['fades']['overlap'] == state['folder_fades'][0]['overlap'] == expected
+        assert state['fades']['overlap'] == hour['fades']['overlap'] == state['folder_fades'][0]['overlap'] == state['folder_fades'][0]['out'] == expected
         return hour['toks']
 
     try:
@@ -122,6 +127,15 @@ with tempfile.TemporaryDirectory(prefix='srb-fade-controls-', ignore_cleanup_err
         enter(d.fade_fields['out'], 'Fundido de salida (segundos)', .10, .15)
         check_zero_and_steps(d.time_advance)
         enter(d.time_advance, 'Adelanto de la siguiente pista en segundos', .10, .15)
+        # Opening and accepting an old rule without changing its duration must
+        # leave both raw keys recoverable for an older executable.
+        edit_rule(d, .10, .10)
+        assert (d.folder_fade_rules[0]['out'],d.folder_fade_rules[0]['overlap']) == (.10,.80)
+        representative = str(music/'audio.wav')
+        assert engine.fades_for(representative)['overlap'] == .10
+        assert engine.fades_with_folder_rule({'overlap':.23})['out'] == .23
+        assert engine.fades_with_folder_rule({'out':0.,'overlap':.8})['overlap'] == 0.
+        assert engine.fades_with_folder_rule({'enabled':False,'out':.30})['enabled'] is False
         edit_rule(d, .10, .15)
         assert d.save_settings(engine) is not False
         d.close()
@@ -141,7 +155,7 @@ with tempfile.TemporaryDirectory(prefix='srb-fade-controls-', ignore_cleanup_err
         assert reopened.save_settings(engine) is not False
         assert assert_saved(.10) == original_signal
         reopened.close()
-        print('PASS controles visibles y teclado Qt: un solo valor global fija salida y solapamiento; 0,10 a 1,00 por flechas; 0,15 escrito guarda y restaura')
+        print('PASS controles visibles y teclado Qt: un solo valor global y por carpeta fija salida y solapamiento; 0,10 a 1,00 por flechas; 0,15 escrito guarda y restaura')
     finally:
         engine.shutdown()
         logging.shutdown()

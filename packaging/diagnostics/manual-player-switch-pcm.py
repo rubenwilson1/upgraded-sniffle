@@ -45,10 +45,13 @@ with tempfile.TemporaryDirectory(prefix='srb-player-switch-', ignore_cleanup_err
         x=.25*np.sin(2*np.pi*f*np.arange(fs*4)/fs)
         sf.write(str(path),np.column_stack((x,x)),fs)
     if case=='folder':
-        e.folder_fades=[dict(folder=str(first.parent),type='Música',enabled=True,curve='linear',**{'in':0,'out':.4,'overlap':.4})]
+        e.folder_fades=[dict(folder=str(first.parent),type='Música',enabled=True,curve='linear',**{'in':0,'out':.4,'overlap':.10})]
     principal=first if mode=='principal-sintonias' else second
     sintonias=second if mode=='principal-sintonias' else first
-    w.list_tracks.clear(); w.list_tracks.add_track_path(str(principal));w.list_tracks.setCurrentRow(0)
+    w.list_tracks.clear()
+    for track in ((first, second) if mode=='principal-principal' else (principal,)):
+        w.list_tracks.add_track_path(str(track))
+    w.list_tracks.setCurrentRow(0)
     item=QListWidgetItem(sintonias.name);item.setData(Qt.UserRole,str(sintonias));w.deck_sintonias_list.addItem(item);w.deck_sintonias_list.setCurrentRow(0)
     chunks=[]; lock=threading.Lock()
     class Sink:
@@ -71,13 +74,18 @@ with tempfile.TemporaryDirectory(prefix='srb-player-switch-', ignore_cleanup_err
         until=time.monotonic()+seconds
         while time.monotonic()<until:app.processEvents();time.sleep(.004)
     try:
-        start(first_name);pump(1.0);start(second_name);pump(1.55)
+        start(first_name);pump(1.0)
+        if mode=='principal-principal':
+            w.list_tracks.setCurrentRow(1)
+        start(second_name);pump(1.55)
         with lock:pcm=np.concatenate(chunks)
         size=round(fs*.01);t=np.arange(size)/fs; bands=np.array([f(2*np.pi*h*t) for h in freqs for f in (np.sin,np.cos)]).T
         levels=np.linalg.norm((pcm[:len(pcm)//size*size].reshape(-1,size)@np.linalg.pinv(bands).T).reshape(-1,2,2),axis=2)
         a,b=[np.flatnonzero(levels[:,i]>.03) for i in (0,1)]
         assert len(a)>20 and len(b)>20,levels.max(axis=0)
         ramp=10*sum(.03<level<.22 for level in levels[a[0]+20:a[-1]+1,0]); gap=(b[0]-a[-1]-1)*10
+        if mode=='principal-principal' and case=='folder' and int(delay)==0:
+            assert 260 <= ramp <= 430 and gap < -250, (ramp,gap)
         print(json.dumps(dict(direction=mode,case=case,open_delay_ms=int(delay),overlap_ms=max(0,-int(gap)),gap_ms=max(0,int(gap)),outgoing_ramp_ms=int(ramp),decoder_delay_applied=bool(delayed))),flush=True)
     finally:
         encoder_manager.encoders=[];e.shutdown()
