@@ -1,4 +1,4 @@
-name: Validar candidato dev Fundidos y Lego
+name: Validar candidato dev Minutos de Publicidad
 on:
   workflow_dispatch:
     inputs:
@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: isolated-voice-and-normal-pips-dev-646
+  group: isolated-publicidad-minutos-dev-655
   cancel-in-progress: false
 jobs:
   programme-regression:
@@ -345,6 +345,16 @@ jobs:
             python -u packaging/diagnostics/pitidos-retransmision-pcm.py $case
             if ($LASTEXITCODE -ne 0) { throw "PCM de reloj y retransmisión: $case" }
           }
+      - name: Medir en PCM los días y minutos de Publicidad
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          foreach ($probe in @('23 19 25','24 00 25','24 19 25','24 19 55','25 19 25','25 19 55','26 07 25','26 07 55')) {
+            $d,$h,$m = $probe -split ' '
+            python -u packaging/diagnostics/publicidad-minutos-pcm.py inmediato --day $d --hour $h --minute $m
+            if ($LASTEXITCODE -ne 0) { throw "PCM de Minutos: $probe" }
+          }
       - name: Crear instalador
         shell: pwsh
         run: |
@@ -431,6 +441,13 @@ jobs:
           Invoke-WebRequest -Uri 'https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v1.70.646-dev/ServiciosRadioBroadcaster_Setup_DEV.exe' -OutFile $baseline -TimeoutSec 180
           $candidate = (Get-Item 'installer-output/ServiciosRadioBroadcaster_Setup_DEV.exe').FullName
           ./packaging/diagnostics/dev-614-roundtrip.ps1 -Baseline $baseline -BaselineVersion 1.70.646-dev -BaselineCommit a5c4a5358853e43a3bfe96b4c1896dd75e956b13 -BaselineHash 345c484c544446f197bce2bd35ea10a576f9988b7ca1e9640708fea3bcabb51e -Candidate $candidate -CandidateVersion $env:SRB_VERSION -CandidateCommit $env:GITHUB_SHA
+      - name: Probar actualización y reversión desde la 655 pública exacta
+        shell: pwsh
+        run: |
+          $baseline = Join-Path $env:RUNNER_TEMP 'srb-exact-655.exe'
+          Invoke-WebRequest -Uri 'https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v1.70.655-dev/ServiciosRadioBroadcaster_Setup_DEV.exe' -OutFile $baseline -TimeoutSec 180
+          $candidate = (Get-Item 'installer-output/ServiciosRadioBroadcaster_Setup_DEV.exe').FullName
+          ./packaging/diagnostics/dev-614-roundtrip.ps1 -Baseline $baseline -BaselineVersion 1.70.655-dev -BaselineCommit 9c26c3311bd42ca5b67eafc83e10a91492556b0b -BaselineHash 2bbcee8b5dc87c00e330011cb7c29b90bb6c5e9989b616aefc17f3afbe8e2ab7 -Candidate $candidate -CandidateVersion $env:SRB_VERSION -CandidateCommit $env:GITHUB_SHA
       - name: Cifrar el instalador para entrega privada
         shell: pwsh
         env:
