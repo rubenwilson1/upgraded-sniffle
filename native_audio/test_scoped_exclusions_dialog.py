@@ -6,9 +6,12 @@ from unittest.mock import patch
 
 if sys.platform != 'win32':
     os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QMessageBox, QPushButton
 
-from programme_exclusions import ExclusionsDialog, ScopedRuleDialog, excluded
+from programme_exclusions import ExclusionsDialog, ScopedRuleDialog, excluded, publicidad_minute_excluded
+from publicidad import first_pending_publicidad
 from podcast_fades_ui import FeedFadeRuleDialog
 
 
@@ -43,6 +46,58 @@ class ScopedEditors(unittest.TestCase):
         self.assertFalse(excluded(dt.datetime(2026,12,18,11),editor.result_config))
         self.assertIn(4,editor.result_config['days'])  # safe older version
         self.assertEqual(legacy,{'hours':[2],'days':[],'dates':[]})
+
+    def test_publicidad_minutes_precise_date_and_keyboard_roundtrip(self):
+        legacy = {'hours': [2], 'days': [6], 'dates': ['2026-12-27']}
+        editor = ExclusionsDialog(None, 'Publicidad', legacy, allow_minutes=True)
+        editor.show()
+        self.app.processEvents()
+        failures = []
+        def enter():
+            rule = self.app.activeModalWidget()
+            try:
+                self.assertIsInstance(rule, ScopedRuleDialog)
+                rule.scope.setFocus()
+                QTest.keyClick(rule.scope, Qt.Key_End)
+                for field, value in zip(rule.date.fields, ('24', '12', '2026')):
+                    field.setFocus(); QTest.keyClicks(field, value)
+                rule.span.setFocus(); QTest.keyClick(rule.span, Qt.Key_End)
+                QTest.keyClick(rule.span, Qt.Key_Tab)
+                self.assertIs(rule.focusWidget(), rule.minutes)
+                self.assertEqual(rule.minutes.accessibleName(), 'Minutos de cada hora (00 a 59, separados por comas)')
+                QTest.keyClicks(rule.minutes, '25')
+                self.assertIn('2026-12-24; minutos 25 de cada hora', rule.summary.accessibleName())
+                snap = os.environ.get('SRB_PUBLICIDAD_MINUTES_SNAPSHOT')
+                if snap:
+                    self.app.processEvents(); rule.grab().save(snap)
+                ok = rule.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok)
+                ok.setFocus(); QTest.keyClick(ok, Qt.Key_Space)
+            except Exception as exc:
+                failures.append(exc)
+                rule.reject()
+        add = next(b for b in editor.findChildren(QPushButton) if b.text() == 'Añadir regla…')
+        QTimer.singleShot(0, enter)
+        add.setFocus(); QTest.keyClick(add, Qt.Key_Space)
+        if failures:
+            raise failures[0]
+        save = editor.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok)
+        save.setFocus(); QTest.keyClick(save, Qt.Key_Space)
+        self.assertEqual(editor.result(), QDialog.Accepted)
+        saved = editor.result_config
+        self.assertEqual({k:saved[k] for k in legacy}, legacy)
+        self.assertFalse(excluded(dt.datetime(2026,12,24,12,25), saved))
+        self.assertTrue(publicidad_minute_excluded(dt.datetime(2026,12,24,12,25), saved))
+        self.assertFalse(publicidad_minute_excluded(dt.datetime(2027,12,24,12,25), saved))
+        self.assertFalse(publicidad_minute_excluded(dt.datetime(2026,12,24,12,55), saved))
+        other = dict(_publicidad=True, _publicidad_scheduled_at=dt.datetime(2026,12,24,11,55))
+        suppressed = dict(_publicidad=True, _publicidad_scheduled_at=dt.datetime(2026,12,24,12,25))
+        self.assertIs(first_pending_publicidad([suppressed,other], now=dt.datetime(2026,12,24,12,25),
+                                               exclusions=saved, expired=lambda ev: False), other)
+        reopened = ExclusionsDialog(None, 'Publicidad', saved, allow_minutes=True)
+        self.assertTrue(any('2026-12-24; minutos 25' in reopened.items.item(i).text()
+                            for i in range(reopened.items.count())))
+        ordinary = ScopedRuleDialog(None,{},date_fields=True)
+        self.assertEqual(ordinary.span.count(),2)
 
     def test_feed_rule_editor_does_not_fetch_and_keeps_explicit_zero(self):
         editor = FeedFadeRuleDialog(None,{},dict(**{'in':.1,'out':.2}),set())
