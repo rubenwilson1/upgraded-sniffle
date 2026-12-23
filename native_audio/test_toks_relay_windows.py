@@ -39,4 +39,16 @@ class ToksRelayPcm(unittest.TestCase):
         self.assert_audio('conflicto')
 
     def test_normal_con_fundido(self):
-        self.assert_audio('normal')
+        # A normal signal ends a scheduled relay. Exercise a real local HTTP
+        # stream so stopping the relay also stops its PCM, unlike the legacy
+        # overlay fixture's permanent synthetic feed into the mixer.
+        root = Path(__file__).resolve().parents[1]
+        harness = root / 'packaging' / 'diagnostics' / 'pitidos-retransmision-pcm.py'
+        proof = subprocess.run([sys.executable, '-u', '-X', 'faulthandler', str(harness),
+                                'pips-only', '--fade-stop'], cwd=root,
+                               env=dict(os.environ, QT_QPA_PLATFORM='offscreen', SRB_EXPECT_FULL_PIPS='1'),
+                               capture_output=True, text=True, timeout=50)
+        self.assertEqual(proof.returncode, 0, proof.stdout + '\n' + proof.stderr)
+        for output in ('Master 1', 'encoder'):
+            self.assertIn('Fundido previo activo ' + output, proof.stdout)
+        print(proof.stdout.strip(), flush=True)

@@ -18,7 +18,7 @@ import soundfile as sf
 from PySide6.QtWidgets import QApplication
 
 
-def test(case, root):
+def test(case, root, *, fade_stop=False):
     os.environ.update(LOCALAPPDATA=str(root), APPDATA=str(root), SRB_MAIN_DATA_DIR=str(root))
     sys.argv[:] = [sys.argv[0], '--profile', 'LaboratorioLocucionRetransmision']
     sys.path.insert(0, os.environ.get('SRB_TEST_SOURCE', str(Path(__file__).resolve().parents[2])))
@@ -51,14 +51,14 @@ def test(case, root):
     excluded = case in ('excluded', 'pips-only', 'pips-overlay', 'pips-collision', 'pips-collision-overlay', 'pips-replacement', 'pips-detector')
     candidate = os.environ.get('SRB_EXPECT_FULL_PIPS') == '1'
     expires = candidate and case in ('cut', 'after-pips', 'replacement', 'pips-only')
-    first_due = (pips_time if with_pips else clock_time) - dt.timedelta(seconds=2)
+    first_due = (pips_time if with_pips else clock_time) - dt.timedelta(seconds=7 if fade_stop else 2)
     clock = [first_due - dt.timedelta(seconds=1)]
     m.native_clock.now = lambda: clock[0]
     m.native_clock.offset_us = lambda: 0
     engine.time_announcement_enabled = True
     engine.automatic_time_minutes = [30]
     engine.automatic_time_exclusions = ([dict(days=[clock_time.weekday()], schedules=[[20, 30]])] if excluded else [])
-    engine.toks_settings.update(enabled=with_pips, half=True, hour=True, fade_stop=False, volume=20)
+    engine.toks_settings.update(enabled=with_pips, half=True, hour=True, fade_stop=fade_stop, previous_fade_duration=4., volume=20)
     if case in ('pips-overlay', 'pips-collision-overlay'):
         engine.toks_settings['exclusions'] = [dict(days=[clock_time.weekday()], schedules=[[20, 29]], mode='Reproducir en superposición')]
     voice = root / 'locucion.wav'
@@ -166,6 +166,13 @@ def test(case, root):
             assert first_process is not None and requests == ['/original.wav']
         pump(.4)
         anchor = pips_time if with_pips else clock_time
+        if fade_stop:
+            deadline = bus.toks_fade_deadline
+            assert deadline and bus.toks_fade_duration == 4. and window.relay_live
+            wait = deadline - time.monotonic()
+            assert 0.5 < wait <= 8, wait
+            pump(wait)
+            assert window.relay_live and window.relay.process is first_process
         queued_during_voice = None
         for step in range(45 if with_pips else 18):
             tick(anchor + dt.timedelta(milliseconds=200 * step))
@@ -181,7 +188,7 @@ def test(case, root):
             assert len(launched)==2 and launched[-1][1] >= pips_time + dt.timedelta(seconds=5.4)
             assert window.relay_live and window.relay.process is not first_process and requests == ['/original.wav','/scheduled.wav']
         elif expires:
-            assert not window.relay_live and window.relay.stop_event.is_set()
+            assert (not window.relay_live and window.relay.stop_event.is_set()), 'El relé anterior sigue activo tras la señal normal'
             assert requests == ['/original.wav'] and len(launched) == 1
         elif initially_live:
             assert window.relay_live and window.relay.process is first_process and requests == ['/original.wav']
@@ -194,6 +201,8 @@ def test(case, root):
             pcm = np.concatenate(samples)
             level = np.linalg.norm((pcm[:len(pcm) // n * n].reshape(-1, n) @ inv).reshape(-1, 4, 2), axis=2)
             relay, spoken, pip, newcomer = level.T
+            if fade_stop:
+                print('Fundido previo activo', name, '4 s', flush=True)
             voice_idx = np.flatnonzero(spoken > .075)
             carrier_idx = np.flatnonzero(relay > .08)
             both = int(np.count_nonzero(relay[voice_idx] > .08)) * 10
@@ -212,6 +221,12 @@ def test(case, root):
                         assert carrier_idx[0] > pulses[-1][-1] and len(launched)==1 and launched[0][1]>=pips_time+dt.timedelta(seconds=5.4)
                     if case in ('pips-only','after-pips'):
                         assert carrier_idx[-1]<=pulses[0][0]+1 and len(launched)==1
+                    if fade_stop:
+                        boundary = pulses[0][0]
+                        assert np.count_nonzero(relay[:boundary] > .23) >= 30
+                        assert float(np.percentile(relay[boundary+2:], 95)) < .03
+                        assert float(np.median(relay[boundary-35:boundary-10])) < .06
+                        print('PASS fundido previo, señal completa y sin recuperación', name, flush=True)
                     if case == 'pips-replacement':
                         new_frames=np.flatnonzero(newcomer>.08)
                         print('Rango relay anterior:',(int(carrier_idx[0])*10,int(carrier_idx[-1])*10),
@@ -263,5 +278,9 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('case', choices=('baseline', 'cut', 'after-pips', 'excluded', 'detector', 'due', 'replacement',
                                     'pips-only', 'pips-overlay', 'pips-collision', 'pips-collision-overlay', 'pips-collision-voice', 'pips-replacement', 'pips-detector'))
+    p.add_argument('--fade-stop', action='store_true', help='exercise normal pips with the preceding four-second fade')
+    args = p.parse_args()
+    if args.fade_stop and args.case != 'pips-only':
+        p.error('--fade-stop requires pips-only')
     with tempfile.TemporaryDirectory(prefix='srb-hourly-relay-', ignore_cleanup_errors=True) as temp:
-        test(p.parse_args().case, Path(temp))
+        test(args.case, Path(temp), fade_stop=args.fade_stop)
