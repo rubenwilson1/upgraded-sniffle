@@ -106,15 +106,23 @@ class EventRecording(unittest.TestCase):
     def test_preview_eq_agc_ok_persists_and_receiver_has_two_combos(self):
         root=Path(__file__).resolve().parents[1]
         script=root/'packaging'/'diagnostics'/'preescucha-guardar-ok.py'
-        for command,marker in (([str(script)],'PREVIEW-OK-PASS'),
-                               (['-m','unittest','-v','tests.test_remote_pcm_format_picker'],'Ran 2 tests')):
-            with self.subTest(case=marker):
+        picker_cases = ('test_mp3_only_choices_preserve_existing_and_require_explicit_migration',
+                        'test_saved_legacy_formats_survive_other_edits_an_explicit_choice_migrates_only_one',
+                        'test_keyboard_explicit_transition_cancel_and_reopen',
+                        'test_all_wire_ids_and_frequencies_round_trip')
+        for command,markers in (([str(script)],('PREVIEW-OK-PASS',)),
+                                (['-m','unittest','-v','tests.test_remote_pcm_format_picker'],picker_cases)):
+            with self.subTest(case=markers[0]):
                 proc=subprocess.run([sys.executable,'-u',*command],cwd=root,
                     env=dict(os.environ,QT_QPA_PLATFORM='offscreen'),capture_output=True,
                     text=True,errors='replace',timeout=35)
                 self.assertEqual(proc.returncode,0,proc.stdout+'\n'+proc.stderr)
                 output=proc.stdout+'\n'+proc.stderr
-                self.assertIn(marker,output)
+                for marker in markers:
+                    if marker.startswith('test_'):
+                        self.assertRegex(output, rf'(?m)^{marker} \([^\r\n]+\) \.\.\. ok$')
+                    else:
+                        self.assertIn(marker,output)
                 print(output.strip(),flush=True)
 
     def test_informativo_folder_advances_previous_hourly_voice(self):
