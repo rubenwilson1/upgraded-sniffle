@@ -78,6 +78,9 @@ with tempfile.TemporaryDirectory(prefix='srb-fade-controls-', ignore_cleanup_err
         for tenth in range(1, 11):
             QTest.keyClick(edit, Qt.Key_Up)
             assert math.isclose(spin.value(), tenth/10, abs_tol=1e-9), (spin.text(), spin.value())
+            assert spin.text() == spin.locale().toString(tenth/10, 'f', 1), spin.text()
+        spin.setValue(.15)
+        assert spin.text() == spin.locale().toString(.15, 'f', 2), spin.text()
         for key, expected in ((Qt.Key_Up, .20), (Qt.Key_Down, .10)):
             spin.setValue(.15)
             QTest.keyClick(edit, key)

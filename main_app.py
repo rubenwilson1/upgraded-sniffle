@@ -6078,6 +6078,11 @@ class OverlapSecondsSpinBox(QDoubleSpinBox):
         self.setDecimals(2)
         self.setSingleStep(.10)
 
+    def textFromValue(self, value):
+        # Lectura corta: 0,1 / 0,2 / 1,0; la centésima escrita se conserva (0,15).
+        text = self.locale().toString(value, 'f', 2)
+        return text[:-1] if text.endswith('0') else text
+
     def stepBy(self, steps):
         if not steps:
             return
