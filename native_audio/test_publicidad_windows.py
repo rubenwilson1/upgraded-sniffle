@@ -25,7 +25,7 @@ class PublicidadWindows(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         script = root / 'packaging' / 'diagnostics' / 'publicidad-receptor-pcm.py'
         for scenario in ('receptor-por-tono-25', 'pips-mismo-segundo', 'pips-y-dos-pases',
-                         'pips-superpuestos', 'otro-receptor-y-pase', 'tarde', 'bloque-secuencia-25'):
+                         'pips-superpuestos', 'otro-receptor-y-pase', 'tarde', 'bloque-secuencia-25', 'planificador-previo'):
             with self.subTest(scenario=scenario):
                 env = dict(os.environ, QT_QPA_PLATFORM='offscreen')
                 result = subprocess.run([sys.executable, str(script), scenario], env=env,
