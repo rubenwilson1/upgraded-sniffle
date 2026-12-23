@@ -1,4 +1,4 @@
-import logging, os, sys
+import importlib.util, logging, os, sys, time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -19,6 +19,12 @@ with TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         setattr(m.RadioAutomationMainWindow,method,lambda *_,**__:None)
     m.sd.query_devices=lambda *_,**__:[]
     m.accessibility.speak_player=lambda *_,**__:None
+    speech = None
+    if sys.platform == 'win32' and os.environ.get('RUNNER_TEMP'):
+        spec = importlib.util.spec_from_file_location('srb_nvda_lab', Path(__file__).with_name('nvda-speech-lab.py'))
+        lab = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(lab)
+        speech = lab.SpeechLab()
     app=QApplication([])
     window=m.RadioAutomationMainWindow()
     for timer in ('_presenter_timer','_tone_timer','clock_timer'):
@@ -94,16 +100,26 @@ with TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             (Qt.ControlModifier, 'Pisadores automáticos', 'Perfiles de pisadores automáticos')):
         source = tabs.currentWidget().listing
         source.setFocus(); app.processEvents()
+        if speech:
+            until = time.monotonic() + 1.0
+            while time.monotonic() < until:
+                app.processEvents(); time.sleep(.02)
+            speech_start = speech.mark()
         QTest.keyClick(source, Qt.Key_Tab, flags); app.processEvents()
         assert tabs.tabText(tabs.currentIndex()) == expected_title
         assert app.focusWidget() is tabs.tabBar()
         print('CTRL-NAV tab announced:',expected_title,flush=True)
         measured.append(windows_witness('ctrl-tab-from-list',expected_title,expected_list,
                                         (expected_title,'TabItemControl',True)))
+        if speech:
+            speech.verify(speech_start, expected_title, excluded=expected_list)
+            speech_start = speech.mark()
         QTest.keyClick(tabs.tabBar(),Qt.Key_Tab);app.processEvents()
         assert app.focusWidget() is tabs.currentWidget().listing
         measured.append(windows_witness('tab-after-ctrl-nav',expected_title,expected_list,
                                         (expected_list,'ListControl',True)))
+        if speech:
+            speech.verify(speech_start, expected_list)
     if sys.platform == 'win32':
         assert all(measured), measured
         print('WINDOWS-UIA coverage of both named elements:', measured, flush=True)
