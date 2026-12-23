@@ -27,7 +27,9 @@ p.add_argument('--delay', type=float, default=0)
 p.add_argument('--duration', type=float, default=7., help='fixture length; keep above 0.5 s')
 p.add_argument('--cold', action='store_true')
 p.add_argument('--music-cue', type=float, help='verified cue in the disposable source file')
-p.add_argument('--expect-marked-advance', type=float, default=.20, help='audible lead relative to a verified point, independent of --overlap')
+p.add_argument('--cue-floor', type=float, default=0., help='protected boundary before which no overlap is allowed')
+p.add_argument('--expect-eof', action='store_true', help='verified marker cannot be used without crossing the protected boundary')
+p.add_argument('--expect-marked-advance', type=float, default=.35, help='audible lead relative to a verified point, independent of --overlap')
 p.add_argument('--expect-unmarked-lead', type=float, help='audible lead from EOF for unchanged unmarked files')
 p.add_argument('--expect-nominal-overlap', type=float, help='unmarked overlap in seconds produced by the single global value')
 p.add_argument('--queued', action='store_true', help='add the next Principal file to the real queue')
@@ -101,7 +103,7 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
             manifest = root / CUE_FILE_NAME
             manifest.write_text(json.dumps({'version': 1, 'media': [{
                 'path': str(first), 'sha256': hashlib.sha256(first.read_bytes()).hexdigest(),
-                'point_seconds': a.music_cue, 'protected_until_seconds': 0,
+                'point_seconds': a.music_cue, 'protected_until_seconds': a.cue_floor,
             }]}), encoding='utf-8')
             e.verified_music_cues = load_verified_cues(manifest)
             cue = cue_for_path(e.verified_music_cues, str(first))
@@ -230,7 +232,7 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
         ramp=round((source_end-(old_on+stable[-1])*n)*1000/fs) if len(stable) else None
         nominal_overlap=round(1000*(source_end-start_marker[0])/fs) if min(start_old[1],start_marker[1])>=.2 and not a.manual else None
         if a.music_cue is not None:
-            wanted = round(1000 * (duration - a.music_cue + a.expect_marked_advance))
+            wanted = 0 if a.expect_eof else round(1000 * (duration - a.music_cue + a.expect_marked_advance))
             assert nominal_overlap is not None and abs(nominal_overlap - wanted) <= 2, (wanted, nominal_overlap, trace)
         if a.expect_unmarked_lead is not None:
             wanted = round(1000 * a.expect_unmarked_lead)

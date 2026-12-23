@@ -50,9 +50,20 @@ def audible_anchor(cue, *, total_frames, sample_rate, advance, start_seconds=0):
     return target if 0 <= safe_after <= target <= point < total_frames else None
 
 
-# Approved timing of the first incoming sample on marked programme audio.
+def preferred_audible_anchor(cue, *, total_frames, sample_rate, advance, preferred=None, start_seconds=0):
+    """Try an earlier entry only when it leaves the same protected floor intact."""
+    coordinates = dict(total_frames=total_frames, sample_rate=sample_rate, start_seconds=start_seconds)
+    if preferred is not None:
+        frame = audible_anchor(cue, advance=preferred, **coordinates)
+        if frame is not None:
+            return frame
+    return audible_anchor(cue, advance=advance, **coordinates)
+
+
+# Timing of the first incoming sample on marked programme audio.
 # This is not an envelope duration or an overlap measured from file EOF.
 PROGRAMME_MUSIC_CUE_ADVANCE = .20
+PROGRAMME_MUSIC_PREFERRED_ADVANCE = .35
 
 
 CUE_FILE_NAME = 'puntos-musicales.json'

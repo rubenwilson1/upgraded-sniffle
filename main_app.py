@@ -56,7 +56,8 @@ import presentador
 import informativo
 from programme_exclusions import (DateExclusionFields, ExclusionsDialog, describe_exclusion_dates,
                                   excluded, programme_status, weekly_slots)
-from fade_handoff import CUE_FILE_NAME, PROGRAMME_MUSIC_CUE_ADVANCE, cue_for_path, load_verified_cues
+from fade_handoff import (CUE_FILE_NAME, PROGRAMME_MUSIC_CUE_ADVANCE, PROGRAMME_MUSIC_PREFERRED_ADVANCE,
+                          cue_for_path, load_verified_cues)
 import podcast_fades
 from timelist import parse_two_digit_list, cartesian_pairs
 from playlist_export import FILTER as PLAYLIST_EXPORT_FILTER, resolve_destination as export_destination, write_playlist as write_playlist_export
@@ -11498,6 +11499,7 @@ class RadioAutomationMainWindow(QMainWindow):
             silence_db=e.fade_settings.get("silence_db", -50),
             handoff_cue=cue_for_path(getattr(e, 'verified_music_cues', {}), track_text) if fades['enabled'] and fades['overlap'] > 0 else None,
             handoff_cue_advance=PROGRAMME_MUSIC_CUE_ADVANCE,
+            handoff_cue_preferred_advance=PROGRAMME_MUSIC_PREFERRED_ADVANCE,
             **handoff_audio,
         )
         self._playing_resolved_path = track_text
@@ -12226,6 +12228,7 @@ class RadioAutomationMainWindow(QMainWindow):
             if sintonias_fades['overlap'] > 0:
                 sintonias_fades['handoff_cue'] = cue_for_path(getattr(self.audio_engine, 'verified_music_cues', {}), resolved)
                 sintonias_fades['handoff_cue_advance'] = PROGRAMME_MUSIC_CUE_ADVANCE
+                sintonias_fades['handoff_cue_preferred_advance'] = PROGRAMME_MUSIC_PREFERRED_ADVANCE
             self.audio_engine.player_sintonias.play_track(
                 resolved,
                 -2,
@@ -14433,6 +14436,7 @@ class RadioAutomationMainWindow(QMainWindow):
             if cue is not None:
                 options['handoff_cue'] = cue
                 options['handoff_cue_advance'] = PROGRAMME_MUSIC_CUE_ADVANCE
+                options['handoff_cue_preferred_advance'] = PROGRAMME_MUSIC_PREFERRED_ADVANCE
         return options
 
     def _replace_principal_for_event_m3u(self, entries, source, first_row):
