@@ -6101,6 +6101,28 @@ class OverlapSecondsSpinBox(QDoubleSpinBox):
         self.setValue((grid + steps) / 10)
 
 
+class _LocucionesTabs(QTabWidget):
+    """Keep the tab title in focus before entering either editor's list."""
+    def keyPressEvent(self, event):
+        modifiers = event.modifiers()
+        if (event.key() in (Qt.Key_Tab, Qt.Key_Backtab) and modifiers & Qt.ControlModifier
+                and self.count() > 1 and self.currentIndex() >= 0):
+            step = -1 if event.key() == Qt.Key_Backtab or modifiers & Qt.ShiftModifier else 1
+            for distance in range(1, self.count()):
+                target = (self.currentIndex() + step * distance) % self.count()
+                if not self.isTabEnabled(target) or not self.isTabVisible(target):
+                    continue
+                if self.widget(target).property('focusTabBeforeList'):
+                    # A Ctrl+Tab from inside another page otherwise restores
+                    # that page's first child before the tab can be announced.
+                    self.tabBar().setFocus(Qt.ShortcutFocusReason)
+                    self.setCurrentIndex(target)
+                    event.accept()
+                    return
+                break
+        super().keyPressEvent(event)
+
+
 class AudioSettingsDialog(QDialog):
     def _active_focus_controls(self):
         controls = []
@@ -7130,7 +7152,8 @@ class AudioSettingsDialog(QDialog):
             self, parent.audio_engine.presenter_settings.setdefault("rules", []), _presenter_saved,
             lambda text: accessibility.speak_player(text, interrupt=True),
             on_exclusions=parent._edit_presenter_exclusions)
-        locuciones_tabs = QTabWidget()
+        locuciones_tabs = _LocucionesTabs()
+        self.presenter_panel.setProperty("focusTabBeforeList", True)
         locuciones_tabs.setAccessibleName("Subpestañas de Locuciones")
         locuciones_tabs.addTab(tab_time_ann, "Locuciones horarias")
         locuciones_tabs.addTab(tab_toks, "Tocks horarios")
@@ -7139,6 +7162,7 @@ class AudioSettingsDialog(QDialog):
         self.auto_pisadores_panel = AutoPisadoresPanel(
             self, parent.audio_engine.presenter_settings.setdefault("pisadores", []), _presenter_saved,
             lambda text: accessibility.speak_player(text, interrupt=True))
+        self.auto_pisadores_panel.setProperty("focusTabBeforeList", True)
         locuciones_tabs.addTab(self.auto_pisadores_panel, "Pisadores automáticos")
         from publicidad_ui import PublicidadPanel
         publicidad_config = parent._publicidad_config_data()
