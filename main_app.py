@@ -17731,6 +17731,8 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         """Secuencia viva del bloque: jingles, apertura, cuñas, tonos, rellenos y cierre."""
         import publicidad
         block_cfg = config.get("block", {})
+        if publicidad.publicidad_minute_excluded(schedule.get("_publicidad_scheduled_at"), block_cfg.get("exclusions", {})):
+            return None
         rotation = getattr(self, "_publicidad_rotation", None)
         if rotation is None:
             rotation = self._publicidad_rotation = {}
@@ -17892,7 +17894,12 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 self._resume_programme_if_idle()
             return
         now = native_clock.now()
-        block = explicit if explicit is not None else self._publicidad_build_block(self._publicidad_config_data(), ev, now)
+        config = self._publicidad_config_data() if explicit is None else None
+        if config is not None and publicidad.publicidad_minute_excluded(
+                ev.get('_publicidad_scheduled_at'), config.get('block', {}).get('exclusions', {})):
+            logging.getLogger('programme').warning('Publicidad: %s excluida por fecha y minuto', ev.get('name'))
+            return
+        block = explicit if explicit is not None else self._publicidad_build_block(config, ev, now)
         if block is None:
             accessibility.speak_player(f"Publicidad {ev.get('name', '')}: sin cuñas aptas; no suena el bloque", interrupt=False)
             return
@@ -17936,7 +17943,8 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             for civil_day in dates:
                 scheduled = civil_day.replace(hour=at.hour, minute=at.minute, second=at.second, microsecond=0)
                 late = (now - scheduled).total_seconds()
-                if civil_day.weekday() not in days or late < 0 or excluded(scheduled, exclusions):
+                if (civil_day.weekday() not in days or late < 0 or excluded(scheduled, exclusions)
+                        or publicidad.publicidad_minute_excluded(scheduled, exclusions)):
                     continue
                 if late >= 60 and not (manual_lookup and observed is not None and observed <= scheduled
                                        and 0 < wait <= 3600 and late < wait):
@@ -18002,10 +18010,12 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 or e.player_sintonias.is_playing or any(other.is_playing for other in e.principal_decks if other is not deck)
                 or any(other.is_playing for other in self._overlay_decks) or not deck.is_playing):
             return
-        from programme_exclusions import exclusion_reason
+        from programme_exclusions import exclusion_reason, publicidad_minute_excluded
         exclusions = config.get("block", {}).get("exclusions", {})
         scheduled = queue_head.get("_publicidad_scheduled_at")
         blocked = exclusion_reason(now, exclusions) or (exclusion_reason(scheduled, exclusions) if scheduled else None)
+        if publicidad_minute_excluded(scheduled, exclusions):
+            blocked = "fecha y minuto programados"
         log = logging.getLogger("programme")
         if blocked or self._event_wait_expired(queue_head):
             queue_head["_presenter_notice_done"] = True

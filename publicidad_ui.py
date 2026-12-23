@@ -6,7 +6,7 @@ import re
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
     QGridLayout, QGroupBox, QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 import publicidad
-from programme_exclusions import ExclusionsDialog, excluded, programme_status, weekly_slots
+from programme_exclusions import ExclusionsDialog, excluded, programme_status, publicidad_minute_excluded, weekly_slots
 
 
 def windows(text):
@@ -529,7 +529,7 @@ class PublicidadPanel(QWidget):
 
     def _exclusions(self):
         dialog=ExclusionsDialog(self, 'Publicidad', self.draft['block'].get('exclusions',{}),
-                                recurring=weekly_slots(self.draft['times']))
+                                recurring=weekly_slots(self.draft['times']), allow_minutes=True)
         if dialog.exec()==QDialog.Accepted and dialog.changed:
             self.draft['block']['exclusions']=dialog.result_config
             self.refresh()
@@ -758,6 +758,8 @@ class PublicidadPanel(QWidget):
             block=self.draft['block']
             if excluded(now,block.get('exclusions',{})):
                 self.output.addItem('Publicidad desactivada por exclusión de día, fecha u hora.');return
+            if publicidad_minute_excluded(now,block.get('exclusions',{})):
+                self.output.addItem('Pase de Publicidad excluido por fecha y minuto.');return
             steps,pending=publicidad.preview(block,self.draft['spots'],now)
         except ValueError:
             self.output.addItem('La fecha y hora de la prueba no son válidas.');return
