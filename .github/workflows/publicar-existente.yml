@@ -1,30 +1,81 @@
-name: Publicar instalador existente
+name: Publicar solo el instalador dev 639 verificado
 on:
   workflow_dispatch:
 permissions:
   actions: read
   contents: read
+concurrency:
+  group: publish-exact-srb-dev-639
+  cancel-in-progress: false
 jobs:
   publish:
+    if: github.ref == 'refs/heads/validar-dev-fundidos-referencia-015'
     runs-on: ubuntu-latest
+    timeout-minutes: 12
     steps:
-      - name: Verificar token
-        env:
-          GH_TOKEN: ${{ secrets.UPDATE_TOKEN }}
-        run: |
-          test -n "$GH_TOKEN" || { echo "::error::UPDATE_TOKEN no disponible"; exit 1; }
-          gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16941712598'
-          run-id: '49669212465'
+          artifact-ids: '17608984176'
+          run-id: '51200940692'
           github-token: ${{ github.token }}
           path: setup
-      - name: Publicar
+      - name: Recuperar exactamente el instalador probado
+        env:
+          SRB_INSTALLER_KEY: ${{ secrets.SRB_CMS_639_ONCE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$SRB_INSTALLER_KEY"
+          mapfile -t matches < <(find setup -type f)
+          test "${#matches[@]}" -eq 1
+          cms=${matches[0]}
+          test "$(basename "$cms")" = ServiciosRadioBroadcaster_Setup_DEV.cms
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$SRB_INSTALLER_KEY" > "$key"
+          unset SRB_INSTALLER_KEY
+          install -d "$RUNNER_TEMP/srb639"
+          asset="$RUNNER_TEMP/srb639/ServiciosRadioBroadcaster_Setup_DEV.exe"
+          openssl cms -decrypt -binary -inform DER -in "$cms" -inkey "$key" -out "$asset"
+          test "$(stat -c %s "$asset")" = 287838361
+          printf '%s  %s\n' 6e7f901cc95d0090af97e576b4a0c6d2815b9e1c859fbe3c0b7bdb5b9c5b9564 "$asset" | sha256sum -c
+      - name: Publicar únicamente en desarrollo y comprobar los dos canales
         env:
           GH_TOKEN: ${{ secrets.UPDATE_TOKEN }}
+        shell: bash
         run: |
-          file=$(find setup -type f -name '*.exe' -print -quit)
-          test -n "$file"
-          printf '%s  %s\n' 1948a3a09e4d7297cf7b19cc082a0477f7de83745f8dbc7d23fb8eb5f56f9495 "$file" | sha256sum -c
-          gh release create v1.70.503-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.503-dev" --notes "Servicios de Radio Procesor: procesador multibanda propio con pantalla accesible (menú Configuración), una sola configuración editable y casillas por salida, grabación, servidor remoto y encoder, excluyentes con el VST. La preescucha puede aplicarlo sin tocar la emisión. Además, Ctrl+M silencia solo la mezcla general de Monitor 1: el receptor remoto monitorizado sigue oyéndose aunque comparta salida física. Probado actualizando desde la 500-dev con el perfil intacto y reversión verificada." --prerelease --latest=false
+          set -euo pipefail
+          test -n "$GH_TOKEN"
+          repo=rubenwilson1/ServiciosRadioBroadcaster-Updates
+          tag=v1.70.639-dev
+          name=ServiciosRadioBroadcaster_Setup_DEV.exe
+          asset="$RUNNER_TEMP/srb639/$name"
+          digest=6e7f901cc95d0090af97e576b4a0c6d2815b9e1c859fbe3c0b7bdb5b9c5b9564
+          size=287838361
+          baseline=sha256:a68f4bcceb9549b6dc2fcb57138b810b08083850342ca667c622ff2d7f0a3c3b
+          stable=sha256:f9d1e03b3eb5de32227c1ff0876956baa5dbd1bf0c69a4db82c583edecdde7ab
+          trap 'rm -f "$asset"' EXIT
+          printf '%s  %s\n' "$digest" "$asset" | sha256sum -c
+          preserved() {
+            gh api "repos/$repo/releases/latest" | jq -e --arg d "$stable" '.tag_name=="v1.70.156" and (.draft|not) and (.prerelease|not) and any(.assets[]; .name=="ServiciosRadioBroadcaster_Setup.exe" and .digest==$d)'
+            gh api "repos/$repo/releases/tags/v1.70.633-dev" | jq -e --arg d "$baseline" --arg n "$name" '.tag_name=="v1.70.633-dev" and (.draft|not) and .prerelease and any(.assets[]; .name==$n and .digest==$d)'
+          }
+          current_dev() {
+            gh api "repos/$repo/releases?per_page=100" | jq -r '[.[]|select((.draft|not) and .prerelease and (.tag_name|test("^v1\\.70\\.[0-9]+-dev$")))]|sort_by(.tag_name|capture("^v1\\.70\\.(?<n>[0-9]+)-dev$").n|tonumber)|last|.tag_name'
+          }
+          verify() {
+            gh release view "$tag" --repo "$repo" --json tagName,isDraft,isPrerelease,assets,url | jq -e --arg tag "$tag" --argjson draft "$1" --arg n "$name" --arg d "sha256:$digest" --argjson size "$size" '.tagName==$tag and .isDraft==$draft and .isPrerelease and (.assets|length)==1 and .assets[0].name==$n and .assets[0].digest==$d and .assets[0].size==$size and .assets[0].state=="uploaded"'
+          }
+          preserved
+          test "$(current_dev)" = v1.70.633-dev
+          gh api "repos/$repo/releases?per_page=100" | jq -e --arg tag "$tag" 'all(.[]; .tag_name!=$tag) and all(.[]; (.tag_name|test("^v1\\.7[1-9]\\."))|not)'
+          gh release create "$tag" "$asset" --repo "$repo" --title 'Servicios Radio Broadcaster v1.70.639-dev' --notes '' --target 059021fdf3dfe180dbbe55fc9e3e8d162a0b851a --draft --prerelease --latest=false
+          verify true
+          preserved
+          test "$(current_dev)" = v1.70.633-dev
+          gh release edit "$tag" --repo "$repo" --draft=false --prerelease=true --latest=false
+          verify false
+          preserved
+          test "$(current_dev)" = "$tag"
+          gh release view "$tag" --repo "$repo" --json tagName,url,isDraft,isPrerelease,assets
