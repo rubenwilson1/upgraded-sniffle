@@ -4,7 +4,7 @@ on:
 permissions:
   contents: read
 jobs:
-  señal-con-fundido:
+  senal-con-fundido:
     runs-on: windows-latest
     timeout-minutes: 22
     steps:
