@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: isolated-fundidos-lego-m3u-614
+  group: isolated-publicidad-minutos-646
   cancel-in-progress: false
 jobs:
   programme-regression:
