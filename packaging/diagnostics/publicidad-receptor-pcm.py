@@ -24,6 +24,7 @@ p.add_argument('case', choices=('inmediato', 'retardado', 'sin-cunas', 'tarde',
                                'otro-receptor-25', 'otro-receptor-y-pase', 'receptor-por-tono-25',
                                'pips-superpuestos', 'monitor-manual-25', 'bloque-secuencia-25', 'planificador-previo'))
 p.add_argument('--observe', action='store_true', help='report baseline even if a regression is present')
+p.add_argument('--delete-before-25', action='store_true', help='remove the spent 18:55 event from the isolated Planner before 19:25')
 p.add_argument('--witness-activation-first',action='store_true',help='test alternative tick order without modifying programme policy')
 a = p.parse_args()
 with_pips = a.case.startswith('pips-')
@@ -79,6 +80,7 @@ with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors
                              immediate=True,
                              schedules=[dict(days=[receive_at.weekday()],time=receive_at.time().isoformat())])]
     assert not a.witness_activation_first or a.case=='otro-receptor-25'
+    assert not a.delete_before_25 or prior_planner_audio
     if second_receiver:
         other=router.receivers[1]
         other.username='lab';other.token='lab';other.address='127.0.0.1:9'
@@ -215,6 +217,17 @@ with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors
             assert not receiver.automatic_active and receiver.enabled
             clock[0]=restore;w._on_clock_tick();pump(.4)
             assert receiver.automatic_active and links==[0]
+            if a.delete_before_25:
+                clock[0]=at_25.replace(minute=16,second=58)
+                planner=m.RadioScheduler(e,w);planner.show();planner.activateWindow();pump(.04)
+                row=next(i for i in range(planner.list_events.count())
+                         if planner.list_events.item(i).text()=='Archivo del Planificador')
+                planner.list_events.setCurrentRow(row)
+                QTest.keyClick(planner.list_events,Qt.Key_Delete)
+                pump(.04);planner.close();w.activateWindow();pump(.04)
+                assert not any(ev['name']=='Archivo del Planificador' for ev in e.scheduled_events)
+                assert 'Evento eliminado' in words
+                print('19:16:58: fila del Planificador eliminada y guardada',flush=True)
             for offset_ms in range(-200,1200,200):
                 clock[0]=at_25+dt.timedelta(milliseconds=offset_ms)
                 w._on_clock_tick();pump(.19)
