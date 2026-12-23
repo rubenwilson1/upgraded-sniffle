@@ -226,8 +226,17 @@ with TemporaryDirectory(prefix='srb-rec-hours-') as local:
             group.name.setFocus()
             QTest.keyClicks(group.name, 'Programa de prueba')
             QTest.keyClick(group.name, Qt.Key_Tab)
-            assert app.focusWidget() is group.active
+            focused = app.focusWidget()
+            assert focused is group.active, (type(focused).__name__, focused.accessibleName() if focused else '')
+            QTest.keyClick(group.active, Qt.Key_Space)
+            assert not group.active.isChecked()
+            QTest.keyClick(group.active, Qt.Key_Space)
+            assert group.active.isChecked()
+            QTest.keyClick(group.active, Qt.Key_Tab)
+            assert app.focusWidget() is group.listing
+            QTest.keyClick(group.listing, Qt.Key_Tab)
             add_slot = next(b for b in group.findChildren(QPushButton) if b.text() == 'Añadir horario')
+            assert app.focusWidget() is add_slot
             errors = []
             def fill_slot(action, hours, minutes, date_only=False):
                 editor = app.activeModalWidget()

@@ -189,6 +189,7 @@ class RecordingRuleEditor(QDialog):
         self.name.setAccessibleName('Nombre de la regla de grabación')
         form.addRow('Nombre de la regla:', self.name)
         self.active = QCheckBox('Regla activa', self)
+        self.active.setFocusPolicy(Qt.StrongFocus)
         self.active.setChecked(group.get('active', True))
         form.addRow(self.active)
         layout.addLayout(form)
@@ -200,9 +201,11 @@ class RecordingRuleEditor(QDialog):
         self.listing.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         layout.addWidget(self.listing)
         buttons = QHBoxLayout()
+        row_buttons = []
         for label, action in (('Añadir horario', 'add'), ('Editar horario', 'edit'), ('Quitar horario', 'remove')):
             button = QPushButton(label, self)
             buttons.addWidget(button)
+            row_buttons.append(button)
             button.clicked.connect(lambda checked=False, action=action: self.change(action))
             if action != 'add':
                 button.setEnabled(False)
@@ -219,6 +222,12 @@ class RecordingRuleEditor(QDialog):
         done.accepted.connect(self._save)
         done.rejected.connect(self.reject)
         layout.addWidget(done)
+        focus_order = (self.name, self.active, self.listing, *row_buttons,
+                       done.button(QDialogButtonBox.Ok), done.button(QDialogButtonBox.Cancel))
+        for control in focus_order:
+            control.setFocusPolicy(Qt.StrongFocus)
+        for before, after in zip(focus_order, focus_order[1:]):
+            QWidget.setTabOrder(before, after)
         self.refresh(0)
         self.name.setFocus()
 
