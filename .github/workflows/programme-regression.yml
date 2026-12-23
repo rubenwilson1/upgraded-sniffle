@@ -24,7 +24,10 @@ jobs:
           $compiled = Join-Path $build 'Release'
           git worktree add --detach $native 02f58e2f1a5e2440f9a184213b3d44de7da11c89
           if ($LASTEXITCODE -ne 0) { throw 'No se pudo abrir 647' }
-          $ssl = @($env:OPENSSL_ROOT_DIR, "$env:ProgramFiles\OpenSSL-Win64") | Where-Object { $_ -and (Test-Path "$_\include\openssl\ssl.h") -and (Test-Path "$_\bin\libssl-3-x64.dll") } | Select-Object -First 1
+          $roots = @($env:OPENSSL_ROOT_DIR, "$env:ProgramFiles\OpenSSL-Win64", "$env:ProgramFiles\OpenSSL")
+          $active = Get-Command openssl.exe -ErrorAction SilentlyContinue
+          if ($active) { $roots += Split-Path (Split-Path $active.Source) }
+          $ssl = $roots | Where-Object { $_ -and (Test-Path "$_\include\openssl\ssl.h") -and (Test-Path "$_\bin\libssl-3-x64.dll") -and (Test-Path "$_\bin\libcrypto-3-x64.dll") } | Select-Object -First 1
           if (!$ssl) { throw 'OpenSSL x64 no encontrado' }
           cmake -S "$native/native_audio" -B $build -A x64 -DSRB_TIME_TESTS=ON -DSRB_ORIGIN_MEMORY_TLS=ON -DOPENSSL_ROOT_DIR="$ssl"
           if ($LASTEXITCODE -ne 0) { throw 'CMake audio' }
