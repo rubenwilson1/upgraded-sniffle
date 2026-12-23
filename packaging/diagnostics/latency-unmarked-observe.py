@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
     root=Path(tmp)
     os.environ.update(LOCALAPPDATA=tmp, APPDATA=tmp, SRB_MAIN_DATA_DIR=tmp)
     sys.argv[:]=[sys.argv[0], '--profile', 'PlayerHandoffLab']
-    sys.path.insert(0,os.environ.get('SRB_TRIAL_ROOT',str(Path(__file__).resolve().parents[2])))
+    sys.path.insert(0,(os.environ.get('SRB_TRIAL_ROOT') or str(Path(__file__).resolve().parents[2])))
     import accessibility_manager
     with patch.object(accessibility_manager.AccessibilityManager, '_init_speech', lambda self: None):
         import main_app as m
@@ -126,6 +126,23 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
             e.track_type=lambda path: 'Publicidad' if str(path)==str(second) else track_type(path)
         original_open=player.sf.SoundFile; original_play=player.AudioPlayerDeck.play_track
         trace=[]; t0=time.monotonic(); delayed=set()
+        wait_observations=[]
+        original_wait=threading.Event.wait
+        def observe_wait(event, timeout=None):
+            frame=sys._getframe(1)
+            if frame.f_code.co_name != '_run' or frame.f_globals is not player.__dict__:
+                return original_wait(event,timeout)
+            entry=frame.f_locals.get('entry_at')
+            if entry is None or Path(frame.f_locals.get('local_path') or '.') != second:
+                return original_wait(event,timeout)
+            before=time.monotonic_ns()
+            result=original_wait(event,timeout)
+            after=time.monotonic_ns()
+            wait_observations.append(dict(wait_requested_ms=round(1000*timeout,3),
+                wake_delta_ms=round(after/1e6-entry*1000,3),
+                wait_elapsed_ms=round((after-before)/1e6,3),
+                wait_returned_stop=bool(result)))
+            return result
         unmarked_release=[]
         unmarked_deadlines=[]
         incoming_submit=[]
@@ -159,7 +176,7 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
                     delayed.add(thread)
                     time.sleep(a.delay)
             return original_open(path,*args,**kwargs)
-        with patch.object(player.sf,'SoundFile',open_file), patch.object(player.AudioPlayerDeck,'play_track',play):
+        with patch.object(player.sf,'SoundFile',open_file), patch.object(player.AudioPlayerDeck,'play_track',play), patch.object(threading.Event,'wait',observe_wait):
             if a.route=='sintonias' and not a.manual:
                 w._priority_queue=[(2,str(spare if a.change_queue else second))]
             elif a.change_queue:
@@ -259,7 +276,12 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
             one_block_ms = int(np.ceil(1024*1000/fs))
             timestamp_ok = -1 <= submit_late_ms <= 40
             edge_ok = nominal_overlap is not None and 0 < nominal_overlap and abs(nominal_overlap + submit_late_ms - wanted) <= one_block_ms + 10
+            assert len(wait_observations)==1, (wait_observations, trace)
             print('AB_RESULT '+json.dumps(dict(requested_ms=wanted, block_ms=one_block_ms, submit_late_ms=submit_late_ms,
+                  wait=wait_observations[0], raw_submit_delta_ms=round(1000*(submitted_at-deadline),3),
+                  content_overlap_independent_of_nominal_ms=pcm_overlap,
+                  marker_start_old=start_old,marker_end_old=end_marker,marker_start_incoming=start_marker,
+                  threshold_overlap_ms=(old_off-new_on)*10, earliest_pcm_identity=unmarked_release[0][2],
                   nominal_overlap_ms=nominal_overlap, pcm_overlap_ms=pcm_overlap, measurable_old_and_new=bool(len(stable)),
                   timestamp_gate=timestamp_ok, pcm_gate=edge_ok, original_guard=timestamp_ok and edge_ok)), flush=True)
         if a.expect_nominal_overlap is not None:
