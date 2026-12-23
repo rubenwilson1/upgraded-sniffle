@@ -94,6 +94,10 @@ try {
                remote_audio=@{receivers=@(@{name='Receptor sintético';bitrate=2001282;buffer_ms=200})};
                system=@{playlist_autoplay=$false;development_updates=$false;start_minimized=$false;
                         enlatados=@{enabled=$false;shows=@()}}}
+    if ($BaselineVersion -eq '1.70.646-dev') {
+        $state.folder_fades[0].overlap = .65
+        $state.folder_fades[0].out = .65
+    }
     $state | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath $cfg -Encoding utf8NoBOM
     $profileJson = Join-Path $profile 'server_config.json'
     [IO.File]::WriteAllText($profileJson, '{"default_bind_host":"127.0.0.1","default_max_listeners":7,"encoders":{},"tls":{},"distribution":{}}')
@@ -124,4 +128,12 @@ try {
     $env:APPDATA = $oldRoaming
     if ($null -eq $oldQtPlatform) { Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue }
     else { $env:QT_QPA_PLATFORM = $oldQtPlatform }
+}
+
+# This branch advances the already delivered 646. Keep the original 633 test,
+# then also install over, start, and roll back to the exact 646 that users have.
+if ($BaselineVersion -eq '1.70.633-dev' -and $env:GITHUB_REF_NAME -eq 'validar-dev-exportar-tab-646') {
+    $baseline646 = Join-Path $env:RUNNER_TEMP 'srb-exact-646.exe'
+    Invoke-WebRequest -Uri 'https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v1.70.646-dev/ServiciosRadioBroadcaster_Setup_DEV.exe' -OutFile $baseline646 -TimeoutSec 180
+    & $PSCommandPath -Baseline $baseline646 -BaselineVersion '1.70.646-dev' -BaselineCommit a5c4a5358853e43a3bfe96b4c1896dd75e956b13 -BaselineHash 345c484c544446f197bce2bd35ea10a576f9988b7ca1e9640708fea3bcabb51e -Candidate $Candidate -CandidateVersion $CandidateVersion -CandidateCommit $CandidateCommit
 }
