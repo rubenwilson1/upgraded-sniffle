@@ -1,11 +1,14 @@
 import hashlib
+import json
 import logging
+import os
 from pathlib import Path
 import queue
 import shutil
 import socket
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -18,14 +21,26 @@ from dtmf_detector import DTMFDetector
 from mf_detector import LowMFSequenceDetector
 from remote_audio import RemoteAudioRouter
 from remote_controller import RemoteAudioController
-from remote_mp3 import MP3_FORMATS, RemoteMP3Decoder, RemoteMP3Encoder
+from remote_mp3 import LEGACY_MP3_FORMATS, MP3_FORMATS, RemoteMP3Decoder, RemoteMP3Encoder
 from remote_pcm import PCM_FORMATS, wire_bitrate
-from remote_transport import (MP3_ORIGIN_OK, PCM_ORIGIN_OK, check_origin_reply,
-                              read_packet, request_token, write_packet, RemoteFormatError)
+from remote_transport import (MP3_ORIGIN_OK, PCM_ORIGIN_OK, DirectAudioReceiver, authenticate,
+                              check_origin_reply, read_packet, request_token, write_packet, RemoteFormatError)
 from remote_users import RemoteUsers
 
 
 class CodecTests(unittest.TestCase):
+    def test_receiver_selector_profile_compatibility(self):
+        checkout = Path(__file__).resolve().parents[1]
+        result = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests',
+                                 '-p', 'test_remote_pcm_format_picker.py', '-v'], cwd=checkout,
+                                env=dict(os.environ, QT_QPA_PLATFORM='offscreen'), capture_output=True,
+                                text=True, errors='replace', timeout=45)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('test_saved_legacy_formats_survive_other_edits', result.stderr)
+        self.assertIn('test_all_wire_ids_and_frequencies_round_trip', result.stderr)
+        self.assertIn('test_keyboard_explicit_transition_cancel_and_reopen', result.stderr)
+        print('PASS MP3 RECEIVER SELECTORS: labels, fixed format IDs, explicit migration, saved receivers intact', flush=True)
+
     def test_all_advertised_wire_profiles_and_packet_independence(self):
         self.assertTrue(set(MP3_FORMATS).isdisjoint(PCM_FORMATS))
         for code, (rate, channels, bitrate) in MP3_FORMATS.items():
@@ -41,7 +56,7 @@ class CodecTests(unittest.TestCase):
                     self.assertEqual(dec.decode(p)[0].shape,(n,2))
 
     def test_reliable_disconnection_tones_and_no_plain_programme_trigger(self):
-        for code in (2000081,2000082,2001282,2003202):
+        for code in (2000081,2000082,2001282,2003202,2100321,2100322,2100641,2101282):
             enc=RemoteMP3Encoder(code); rate,_,_=MP3_FORMATS[code]; n=enc.frame_size
             dec=RemoteMP3Decoder(code); mf=LowMFSequenceDetector([11],3,5,rate,-50)
             dtmf=DTMFDetector('45',rate,duration_ms=80)
@@ -64,6 +79,50 @@ class CodecTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which('openssl'),'ephemeral loopback cert required')
 class EndpointTests(unittest.TestCase):
+    def test_previous_origin_does_not_silently_accept_new_profile(self):
+        with tempfile.TemporaryDirectory() as root:
+            key, cert = Path(root,'key.pem'), Path(root,'cert.pem')
+            subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1',
+                            '-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1',
+                            '-keyout',str(key),'-out',str(cert)],check=True,capture_output=True)
+            origin_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            origin_ctx.load_cert_chain(cert,key)
+            receiver_ctx = ssl.create_default_context(cafile=str(cert))
+            users = RemoteUsers(str(Path(root,'test_users.json')))
+            users.put('fixture','disposable',maximum=320000,create=True)
+            state, requests, errors = [], [], []
+            with socket.socket() as listener:
+                listener.bind(('127.0.0.1',0))
+                listener.listen()
+                listener.settimeout(5)
+                def old_origin():
+                    try:
+                        sock, _ = listener.accept()
+                        with origin_ctx.wrap_socket(sock, server_side=True) as stream:
+                            # The preceding release's format map and authentication rule.
+                            with patch('remote_transport.MP3_FORMATS', LEGACY_MP3_FORMATS):
+                                try:
+                                    requests.append(authenticate(stream, users, 0)[0])
+                                except RemoteFormatError:
+                                    requests.append('unsupported')
+                    except Exception as exc:
+                        errors.append(exc)
+                thread = threading.Thread(target=old_origin)
+                thread.start()
+                packets = []
+                receiver = DirectAudioReceiver('127.0.0.1', listener.getsockname()[1], 'disposable',
+                    packets.append, receiver_ctx, state.append, single_attempt=True, bitrate=2101282, username='fixture')
+                self.assertEqual(json.loads(receiver.token)['bitrate'], 2101282)
+                receiver.run()
+                thread.join(7)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(errors, [])
+                self.assertEqual(requests, ['unsupported'])
+                self.assertEqual(packets, [])
+                self.assertNotIn('conectada', state)
+                self.assertTrue(any('El origen no aceptó MP3' in status for status in state), state)
+                print('PASS MP3 LEGACY ORIGIN: refuses a new ID explicitly; no wrong-rate fallback', flush=True)
+
     def test_direct_and_opaque_bridge_mp3_keep_legacy_server_pcm(self):
         with tempfile.TemporaryDirectory() as root:
             key,cert=Path(root,'key.pem'),Path(root,'cert.pem')
@@ -82,7 +141,7 @@ class EndpointTests(unittest.TestCase):
                 server.start_server('127.0.0.1',0,sc,store)
                 deadline=time.monotonic()+3
                 while server.server.listener is None and time.monotonic()<deadline:time.sleep(.01)
-                port=server.server.listener.getsockname()[1]; code=2001282
+                port=server.server.listener.getsockname()[1]; code=2101282
                 connected=[threading.Event() for _ in range(4)]
                 def watch(i):return lambda s: connected[i].set() if s.startswith('conectada') else None
                 for bitrate, message in ((1536000, 'PCM ya no se admite'), (128000, 'Opus no se convierten')):
@@ -91,17 +150,24 @@ class EndpointTests(unittest.TestCase):
                 self.assertFalse(client.receivers)
                 client.start_receiver(1,'127.0.0.1',port,'disposable',context=cc,username='fixture',bitrate=code,on_state=watch(1))
                 self.assertTrue(connected[1].wait(4))
-                self.assertEqual(server.server.active_bitrates(),{code})
+                old_code=2000081  # Existing low-rate mono receiver, no migration.
+                client.start_receiver(0,'127.0.0.1',port,'disposable',context=cc,username='fixture',bitrate=old_code,on_state=watch(0))
+                self.assertTrue(connected[0].wait(4))
+                self.assertEqual(server.server.active_bitrates(),{old_code,code})
                 def send():
                     q=np.arange(960)/48000
                     for _ in range(22):
                         src.remote_send_queue.put(np.stack((.35*np.sin(2*np.pi*500*q),.17*np.sin(2*np.pi*800*q)),axis=1).astype(np.float32))
                         time.sleep(.008)
-                send(); audio={1:[]}
+                send(); audio={0:[],1:[]}
                 while any(len(v)<4 for v in audio.values()):
                     i,b,sr=received.get(timeout=4);self.assertEqual(sr,48000);audio[i].append(b)
-                self.assertEqual(audio[1][0].shape,(1152,2))
+                self.assertTrue(1200 < audio[1][0].shape[0] < 1260)
+                self.assertEqual(audio[1][0].shape[1], 2)
                 self.assertGreater(np.max(np.abs(np.concatenate(audio[1]))),.15)
+                old_audio=np.concatenate(audio[0])
+                self.assertGreater(np.max(np.abs(old_audio)),.08)
+                self.assertTrue(np.array_equal(old_audio[:,0],old_audio[:,1]))
                 with cc.wrap_socket(socket.create_connection(('127.0.0.1',port),timeout=3),server_hostname='localhost') as legacy:
                     write_packet(legacy,b'{"user":"fixture","password":"disposable","bitrate":1536000}');self.assertEqual(read_packet(legacy),PCM_ORIGIN_OK)
                 with self.assertRaisesRegex(RemoteFormatError, 'Comprueba que admita MP3'):
@@ -116,7 +182,8 @@ class EndpointTests(unittest.TestCase):
                         while True:
                             i,decoded,sr=received.get(timeout=4)
                             if i==2 and np.max(np.abs(decoded))>.15:break
-                        self.assertEqual(decoded.shape,(1152,2))
+                        self.assertGreater(decoded.shape[0], 1200)
+                        self.assertEqual(decoded.shape[1],2)
                         client.stop_receiver(2);server.stop_bridge_sender(('fixture.invalid',8766,'test-room-123456'))
                 finally:a.close();b.close()
                 a,b=socket.socketpair()
@@ -135,7 +202,8 @@ class EndpointTests(unittest.TestCase):
                             i,decoded,sr=received.get(timeout=max(.01,deadline-time.monotonic()))
                             if i==3 and np.max(np.abs(decoded))>.15:break
                         else:self.fail('No MP3 audio from automatic bridge fallback')
-                        self.assertEqual(decoded.shape,(1152,2))
+                        self.assertGreater(decoded.shape[0], 1200)
+                        self.assertEqual(decoded.shape[1],2)
                         client.stop_receiver(3);server.stop_bridge_sender(('fixture.invalid',8766,'test-room-123456'))
                 finally:a.close();b.close()
             finally:client.close();server.close()

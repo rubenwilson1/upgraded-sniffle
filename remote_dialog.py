@@ -1,11 +1,13 @@
+from PySide6.QtCore import QSignalBlocker
 """Accessible configuration for the ten remote reception slots."""
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QFormLayout, QComboBox,
     QLineEdit, QDoubleSpinBox, QCheckBox, QDialogButtonBox, QLabel, QWidget)
 
-from remote_pcm import PCM_FORMATS, MP3_FORMATS
+from remote_pcm import PCM_FORMATS
+from remote_mp3 import MP3_FORMATS, FIXED_MP3_FORMATS
 
-_MP3_BY_BITRATE_CHANNEL = {(bitrate, channels): (code, rate)
-                            for code, (rate, channels, bitrate) in MP3_FORMATS.items()}
+_MP3_BY_BITRATE_CHANNEL = {(bitrate, channels): code
+                            for code, (_, channels, bitrate) in FIXED_MP3_FORMATS.items()}
 _MP3_BITRATES = sorted({bitrate for bitrate, _ in _MP3_BY_BITRATE_CHANNEL})
 
 class RemoteEventSilenceFields:
@@ -90,13 +92,15 @@ class RemoteReceptionDialog(QDialog):
         self.channel.addItem("Estéreo",2)
         self.format_warning = QLabel()
         self.format_warning.setWordWrap(True)
+        self.format_warning.setMinimumHeight(3 * self.format_warning.fontMetrics().lineSpacing())
+        self.setMinimumWidth(440)
         self.bridge_fields = {}
         self.form = form
         self.volume = QDoubleSpinBox()
         self.volume.setRange(0, 100)
         self.volume.setSuffix(" %")
         for label, widget in (("Nombre", self.name), ("Modo de conexión", self.mode), ("Dirección del servidor", self.address),
-                              ("Usuario", self.username), ("Contraseña", self.token), ("Bitrate MP3 y frecuencia", self.bitrate),
+                              ("Usuario", self.username), ("Contraseña", self.token), ("Bitrate MP3", self.bitrate),
                               ("Canales de audio", self.channel), ("Volumen", self.volume)):
             widget.setAccessibleName(label)
             form.addRow(label, widget)
@@ -161,7 +165,7 @@ class RemoteReceptionDialog(QDialog):
         layout.addWidget(buttons)
         self.slot.currentIndexChanged.connect(self.change_slot)
         self.bitrate.currentIndexChanged.connect(self.update_format_warning)
-        self.channel.currentIndexChanged.connect(self.update_rate_labels)
+        self.channel.currentIndexChanged.connect(self.update_format_warning)
         self.load_slot()
 
     def update_mode(self, *args):
@@ -171,26 +175,20 @@ class RemoteReceptionDialog(QDialog):
             self.form.setRowVisible(field, mode != "direct")
 
     def selected_mp3_code(self):
-        pair = _MP3_BY_BITRATE_CHANNEL.get((self.bitrate.currentData(), self.channel.currentData()))
-        return pair[0] if pair else None
-
-    def update_rate_labels(self, *args):
-        channel = self.channel.currentData()
-        for index in range(self.bitrate.count()):
-            bitrate = self.bitrate.itemData(index)
-            selected = _MP3_BY_BITRATE_CHANNEL.get((bitrate, channel))
-            if selected:
-                rate_label = f" ({selected[1]} Hz)"
-            else:
-                rates = {rate for (b,_),(_,rate) in _MP3_BY_BITRATE_CHANNEL.items() if b == bitrate}
-                rate_label = f" ({next(iter(rates))} Hz)" if len(rates)==1 else ""
-            self.bitrate.setItemText(index,f"MP3 {bitrate//1000} kbps{rate_label}")
-        self.update_format_warning()
+        return _MP3_BY_BITRATE_CHANNEL.get((self.bitrate.currentData(), self.channel.currentData()))
 
     def update_format_warning(self, *args):
         data = self.drafts["receivers"][self.index]
+        saved_code = data.get("bitrate")
+        old_format = saved_code in MP3_FORMATS and saved_code not in FIXED_MP3_FORMATS
+        self.channel.setEnabled(not old_format or self.bitrate.currentData() is not None)
         if self.selected_mp3_code() is not None:
-            message = ""
+            message = ("El origen debe admitir el nuevo formato MP3."
+                       if self.selected_mp3_code() != saved_code else "")
+        elif data.get("bitrate") in MP3_FORMATS:
+            _, _, previous = MP3_FORMATS[data["bitrate"]]
+            message = (f"Perfil MP3 anterior ({previous//1000} kbps). La conexión conserva su formato. "
+                       "Para cambiarlo, selecciona el bitrate y los canales. El origen debe admitir el formato nuevo.")
         elif data.get("bitrate") in PCM_FORMATS:
             message = "Esta recepción estaba configurada en PCM. Selecciona el bitrate MP3 y los canales para conectarla."
         else:
@@ -238,11 +236,19 @@ class RemoteReceptionDialog(QDialog):
         self.fingerprint.setText(data.get("fingerprint", ""))
         self.fingerprint.hide()
         self.mode.setCurrentIndex(max(0, self.mode.findData(data["mode"])))
-        # PCM y Opus quedan guardados para volver a una versión anterior.
-        saved = MP3_FORMATS.get(data.get("bitrate",128000))
-        self.channel.setCurrentIndex(self.channel.findData(saved[1]) if saved else -1)
-        self.bitrate.setCurrentIndex(self.bitrate.findData(saved[2]) if saved else -1)
-        self.update_rate_labels()
+        # Merely visiting a slot must not silently replace an older wire ID.
+        code = data.get("bitrate", 128000)
+        saved = MP3_FORMATS.get(code)
+        with QSignalBlocker(self.bitrate), QSignalBlocker(self.channel):
+            if self.bitrate.count() > len(_MP3_BITRATES):
+                self.bitrate.removeItem(0)
+            self.channel.setCurrentIndex(self.channel.findData(saved[1]) if saved else -1)
+            if saved and code not in FIXED_MP3_FORMATS:
+                self.bitrate.insertItem(0, f"MP3 {saved[2]//1000} kbps (guardado)")
+                self.bitrate.setCurrentIndex(0)
+            else:
+                self.bitrate.setCurrentIndex(self.bitrate.findData(saved[2]) if saved else -1)
+        self.update_format_warning()
         for key, check in self.monitor_checks.items():
             check.setChecked(key in data.get("monitor_destinations", []))
         self.update_mode()
