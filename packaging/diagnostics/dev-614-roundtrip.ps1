@@ -98,6 +98,14 @@ try {
         $state.folder_fades[0].overlap = .65
         $state.folder_fades[0].out = .65
         $state.system.publicidad_enabled = $false
+        $state.time_announcement.minutes = @(0,30)
+        $state.time_announcement.exclusions = @(@{days=@(2);schedules=@(@(20,30))},
+                                                @{dates=@('2026-12-24');schedules=@(@(18,30))})
+        $state.time_announcement.toks.generated = 1
+        $state.time_announcement.toks.exclusions = @(@{days=@(2);schedules=@(@(20,29));mode='Reproducir en superposición'})
+        $state.scheduler = @{paused=$true;events=@(
+            @{name='Retransmisión sintética';kind='Normal';action='Iniciar retransmisión';param='http://127.0.0.1:9/original.wav';disabled=$true;dtmf_enabled=$true;dtmf_code='9';schedules=@(@{days=@(2);time='20:00:00'})},
+            @{name='Vuelta sintética';kind='Normal';action='Iniciar retransmisión';param='http://127.0.0.1:9/return.wav';disabled=$true;schedules=@(@{days=@(2);time='20:30:01'})})}
     }
     $state | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath $cfg -Encoding utf8NoBOM
     $profileJson = Join-Path $profile 'server_config.json'
@@ -128,7 +136,7 @@ try {
     Assert-PublicidadUnchanged
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $hash) { throw "$BaselineVersion alteró el perfil base" }
     Install-Exact $Candidate $CandidateVersion $CandidateCommit
-    Invoke-OffAir 'dev Fundidos y Lego'
+    Invoke-OffAir $CandidateVersion
     Assert-ServerUnchanged
     Assert-PublicidadUnchanged
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $hash) { throw 'El candidato alteró el perfil sin guardar' }
@@ -139,19 +147,14 @@ try {
     Assert-PublicidadUnchanged
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $hash) { throw 'No se recuperó el perfil original' }
     Write-Host "PASS $BaselineVersion -> candidato -> $BaselineVersion y hash exacto del perfil anterior"
-    if ($adsHash) { Write-Host "PASS Publicidad preexistente: SHA256 sin cambios ($adsHash)" }
+    if ($adsHash) {
+        Write-Host "PASS Publicidad preexistente: SHA256 sin cambios ($adsHash)"
+        Write-Host 'PASS perfil sintético: exclusiones de voz, modo de señal, detector, horario y vuelta programada sin cambios'
+    }
 } finally {
     Remove-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue
     $env:LOCALAPPDATA = $oldLocal
     $env:APPDATA = $oldRoaming
     if ($null -eq $oldQtPlatform) { Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue }
     else { $env:QT_QPA_PLATFORM = $oldQtPlatform }
-}
-
-# This branch advances the already delivered 646. Keep the original 633 test,
-# then also install over, start, and roll back to the exact 646 that users have.
-if ($BaselineVersion -eq '1.70.633-dev' -and $env:GITHUB_REF_NAME -eq 'validar-dev-publicidad-minutos-646') {
-    $baseline646 = Join-Path $env:RUNNER_TEMP 'srb-exact-646.exe'
-    Invoke-WebRequest -Uri 'https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v1.70.646-dev/ServiciosRadioBroadcaster_Setup_DEV.exe' -OutFile $baseline646 -TimeoutSec 180
-    & $PSCommandPath -Baseline $baseline646 -BaselineVersion '1.70.646-dev' -BaselineCommit a5c4a5358853e43a3bfe96b4c1896dd75e956b13 -BaselineHash 345c484c544446f197bce2bd35ea10a576f9988b7ca1e9640708fea3bcabb51e -Candidate $Candidate -CandidateVersion $CandidateVersion -CandidateCommit $CandidateCommit
 }
