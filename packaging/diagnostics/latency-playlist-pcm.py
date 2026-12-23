@@ -127,11 +127,14 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
         original_open=player.sf.SoundFile; original_play=player.AudioPlayerDeck.play_track
         trace=[]; t0=time.monotonic(); delayed=set()
         unmarked_release=[]
+        unmarked_deadlines=[]
+        incoming_submit=[]
         if a.expect_unmarked_lead is not None:
             release = w._file_transition_release
             def inspect_release(outgoing, incoming, token, overlap, fallback):
                 result = release(outgoing, incoming, token, overlap, fallback)
                 if outgoing.current_track == str(first):
+                    unmarked_deadlines.append(fallback)
                     unmarked_release.append((outgoing.cue_anchor_from_eof(token),
                         round((outgoing.first_submit_at + outgoing.duration_seconds - fallback)*1000),
                         result is fallback))
@@ -140,6 +143,13 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
         def play(deck,path,*args,**kwargs):
             trace.append(('play',Path(path).name,round((time.monotonic()-t0)*1000),kwargs.get('earliest_pcm_at') is not None,
                           tuple(kwargs.get(k) for k in ('fade_in','fade_out','overlap','fade_curve','trim_silence','silence_db'))))
+            if a.expect_unmarked_lead is not None and str(path)==str(second):
+                on_first = kwargs.get('on_first_pcm')
+                def first_pcm(token, when):
+                    incoming_submit.append(when)
+                    if on_first is not None:
+                        on_first(token, when)
+                kwargs['on_first_pcm'] = first_pcm
             return original_play(deck,path,*args,**kwargs)
         def open_file(path,*args,**kwargs):
             if str(path)==str(second):
@@ -238,16 +248,21 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
         if a.expect_unmarked_lead is not None:
             wanted = round(1000 * a.expect_unmarked_lead)
             assert a.music_cue is None and unmarked_release == [(None, wanted, True)], (wanted, unmarked_release, trace)
-            # The legacy route schedules from the mix clock rather than arming a
-            # sample boundary. Its PCM edge can fall on either side by one 1024
-            # sample block plus measurement resolution. The marked assertion above
-            # stays at 2 ms and this unmarked test independently asserts the exact
-            # requested deadline and that the cue path never took over.
+            # This route wakes a Python worker against monotonic time, not an
+            # armed PCM boundary. Check its exact deadline above, measure time
+            # from that deadline to the first PCM submit, and allow one 1024
+            # frame block plus 10 ms of measurement slack around that edge.
+            # A long host delay cannot mask a regression: cap it independently.
+            deadline, = unmarked_deadlines
+            submitted_at, = incoming_submit
+            submit_late_ms = round(1000 * (submitted_at - deadline))
+            assert -1 <= submit_late_ms <= 40, (submit_late_ms, trace)
             one_block_ms = int(np.ceil(1024*1000/fs))
             assert (nominal_overlap is not None and 0 < nominal_overlap and
-                    abs(nominal_overlap - wanted) <= one_block_ms + 10), (wanted, nominal_overlap, one_block_ms, trace)
-            print('PASS sin punto: solicitud exacta, ruta antigua intacta, PCM dentro de un bloque:',
-                  unmarked_release, 'PCM', nominal_overlap, 'ms', flush=True)
+                    abs(nominal_overlap + submit_late_ms - wanted) <= one_block_ms + 10), (
+                        wanted, nominal_overlap, submit_late_ms, one_block_ms, trace)
+            print('PASS sin punto: solicitud exacta, ruta antigua intacta; PCM', nominal_overlap,
+                  'ms, primera entrega al mezclador', submit_late_ms, 'ms después del plazo', flush=True)
         if a.expect_nominal_overlap is not None:
             wanted = round(1000 * a.expect_nominal_overlap)
             one_block_ms = int(np.ceil(1024*1000/fs))
