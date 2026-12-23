@@ -12692,6 +12692,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 if filepath.lower().endswith('.mp3') and (not math.isfinite(dur_sec) or dur_sec <= 0):
                     logging.getLogger('programme').warning('Locución horaria automática omitida: archivo sin audio utilizable: %s', filename)
                     return False
+                self._end_relay_for_exclusive_clock()
                 self._interrupt_for_hourly_voice()
             else:
                 dur_sec = self._get_cached_duration(filepath, sync=True)
@@ -13154,13 +13155,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     self.audio_engine.player_sintonias.stop()
                     self.audio_engine.player_intro.stop()
                     self._event_m3u_remaining = deque()
-                    if self.relay_live and self.relay.detector is None:
-                        # Normal pips end an already audible relay, without
-                        # resuming it or interfering with explicit return events.
-                        self.relay_live = False
-                        self._resume_after_relay_stop = False
-                        self.relay.stop_stream()
-                        bus.clear_source("relay")
+                    self._end_relay_for_exclusive_clock()
                     deck = self.audio_engine.player_principal
                 logging.getLogger("programme").warning(
                     "Toks diag: disparo (modo=%s, deck=%s, fundido_armado=%s)",
@@ -13441,6 +13436,14 @@ class RadioAutomationMainWindow(QMainWindow):
             return True
         state = getattr(self, "_protected_hourly_voice", None)
         return bool(state and state[0].is_playing and state[0]._play_token == state[1])
+
+    def _end_relay_for_exclusive_clock(self):
+        if not self.relay_live or self.relay.detector is not None:
+            return
+        self.relay_live = False
+        self._resume_after_relay_stop = False
+        self.relay.stop_stream()
+        self.audio_engine.master_bus.clear_source("relay")
 
     def _interrupt_for_hourly_voice(self):
         self._planner_m3u_owner = None
