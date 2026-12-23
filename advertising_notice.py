@@ -5,7 +5,7 @@ import tempfile
 
 import presentador
 import publicidad
-from programme_exclusions import excluded
+from programme_exclusions import excluded, publicidad_minute_excluded
 from scheduled_audio_prep import ScheduledAudioPrep, safe_local_audio
 
 
@@ -42,7 +42,8 @@ def final_scheduled_break(config, slot, now, scheduled):
             except (ValueError, TypeError, KeyError):
                 continue
             if (candidate.weekday() in weekday and max(scheduled, now) < candidate < end
-                    and not excluded(candidate, exclusions) and available_spot(config, candidate, candidate)):
+                    and not excluded(candidate, exclusions)
+                    and not publicidad_minute_excluded(candidate, exclusions) and available_spot(config, candidate, candidate)):
                 return False
         day += dt.timedelta(days=1)
     return True

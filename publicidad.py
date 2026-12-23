@@ -1,7 +1,7 @@
 """Vistas previas de publicidad; este módulo no abre la salida de emisión."""
 import os
 from datetime import date, time
-from programme_exclusions import excluded
+from programme_exclusions import excluded, publicidad_minute_excluded
 
 
 def inside(now, days, start, end):
@@ -95,7 +95,8 @@ def legacy_jingle_path(block, key):
 
 
 def preview(block, spots, now, *, list_tracks=None, sample=None, rotation=None, scheduled_at=None):
-    if excluded(now, block.get("exclusions", {})):
+    exclusions = block.get("exclusions", {})
+    if excluded(now, exclusions) or publicidad_minute_excluded(scheduled_at if scheduled_at is not None else now, exclusions):
         return [], []
     from copy import deepcopy
     active = expand_spots(spots, now, list_tracks=list_tracks, sample=sample, rotation=deepcopy(rotation),
@@ -296,7 +297,7 @@ def hidden_event(schedule, block_file):
 def eligible_schedules(schedules, scheduled_at, exclusions):
     """Una exclusión descarta el pase antes de convertirlo en evento pendiente."""
     from datetime import time
-    if excluded(scheduled_at, exclusions):
+    if excluded(scheduled_at, exclusions) or publicidad_minute_excluded(scheduled_at, exclusions):
         return []
     return [row for row in schedules if time.fromisoformat(row['time']) == scheduled_at.time()
             and scheduled_at.weekday() in (tuple(int(d)-1 for d in row['days'].split(','))
@@ -320,7 +321,8 @@ def first_pending_publicidad(events, *, now, exclusions, expired):
         return None
     eligible = ((ev.get('_queued_at', float('inf')), index, ev)
                 for index, ev in enumerate(events)
-                if ev.get('_publicidad') and not ev.get('disabled', False) and not expired(ev))
+                if ev.get('_publicidad') and not ev.get('disabled', False) and not expired(ev)
+                and not publicidad_minute_excluded(ev.get('_publicidad_scheduled_at'), exclusions))
     chosen = min(eligible, key=lambda row: row[:2], default=None)
     return None if chosen is None else chosen[2]
 
@@ -331,7 +333,8 @@ def detector_ad_request(action, pending_blocks, *, hourly_voice, now, exclusions
         return 'otra acción', None
     if excluded(now, exclusions):
         return 'publicidad excluida', None
-    pending_blocks = [block for block in pending_blocks if not wait_expired(block, elapsed(block))]
+    pending_blocks = [block for block in pending_blocks if not wait_expired(block, elapsed(block))
+                      and not publicidad_minute_excluded(block.get('_publicidad_scheduled_at'), exclusions)]
     if not pending_blocks:
         return 'sin bloque de publicidad pendiente', None
     if hourly_voice:

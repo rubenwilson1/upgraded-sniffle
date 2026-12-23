@@ -48,7 +48,7 @@ class ExplicitPublicidad(unittest.TestCase):
         self.app._set_deck_status = lambda *args: self.calls.append('status-relay')
         self.app._send_event_metadata = lambda *args: self.calls.append('metadata-relay')
         ns = dict(logging=logging, datetime=dt, os=os, queue=queue, INPUT_COUNT=3, LowMFSequenceDetector=type('MF', (), {}),
-                  native_clock=NS(now=lambda: self.now), time=NS(monotonic=lambda: self.mono),
+                  native_clock=NS(now=lambda: self.now), time=NS(monotonic=lambda: self.mono, time=lambda: self.now.timestamp()),
                   accessibility=NS(speak_player=lambda inp, **kw: self.speech.append(inp)))
         for node in ast.walk(TREE):
             if isinstance(node, ast.FunctionDef) and node.name in METHODS:
@@ -56,6 +56,24 @@ class ExplicitPublicidad(unittest.TestCase):
                 setattr(self.app, node.name, partial(ns[node.name], self.app))
         self.app._execute_immediate_event = lambda ev: (self.calls.append('same local handoff'), self.app._execute_publicidad_event(ev))
         self.app._execute_scheduled_event = lambda ev: (self.calls.append('same relay handoff'), self.app._execute_publicidad_event(ev))
+
+    def test_date_minutes_skip_only_matching_scheduled_passes_in_late_clock_and_lookup(self):
+        from programme_exclusions import PUBLICIDAD_MINUTE_DATES
+        self.now = datetime(2026,12,24,12,25,0)
+        config = {'block':{'exclusions':{PUBLICIDAD_MINUTE_DATES: [{'dates':['2026-12-24'], 'minutes':[25]}]}},
+                  'times':[dict(name='25',time='12:25:00',days='3,4,5',immediate=True),
+                           dict(name='55',time='11:55:00',days='3,4,5',wait_minutes=45)]}
+        self.app._publicidad_observed_at = self.now - dt.timedelta(hours=1)
+        delivered = []
+        self.app._queue_pending_events = lambda gen: delivered.extend(gen)
+        self.app._publicidad_queue_due(self.now, config)
+        self.assertEqual(delivered, [])
+        self.app._publicidad_queue_due(self.now, config, manual_lookup=True)
+        self.assertEqual([ev['name'] for ev in delivered], ['55'])
+        delivered.clear()
+        for day in (23,25):
+            self.app._publicidad_queue_due(self.now.replace(day=day), config)
+        self.assertEqual([ev['name'] for ev in delivered], ['25','25'])
 
     def test_shortcut_uses_local_handoff_once_and_leaves_general_queue(self):
         self.assertIn('("Ctrl+Alt+P", lambda: self._run_first_pending(require_focus=False, only_publicidad=True))', SOURCE.read_text(encoding="utf-8"))

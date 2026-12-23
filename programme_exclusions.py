@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
 DAYS = ('Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo')
 SCOPED = 'scoped_v1'
 SCOPED_ANNUAL = 'scoped_v2'
+PUBLICIDAD_MINUTE_DATES = 'publicidad_minute_dates_v1'
 MONTHS = ('enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio',
           'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre')
 
@@ -49,6 +50,43 @@ def parse_hours(text):
     if any(not re.fullmatch(r'[0-9]{1,2}', value) or int(value) > 23 for value in values):
         raise ValueError('Escribe horas completas de 00 a 23, separadas por comas.')
     return sorted({int(value) for value in values})
+
+
+
+def parse_minutes(text):
+    values = [part.strip() for part in text.split(',')]
+    if not all(re.fullmatch(r'[0-9]{1,2}', value) and int(value) < 60 for value in values):
+        raise ValueError('Escribe minutos de 00 a 59, separados por comas.')
+    return sorted({int(value) for value in values})
+
+
+def publicidad_minute_rules(config):
+    rows = config.get(PUBLICIDAD_MINUTE_DATES, ())
+    if not isinstance(rows, list):
+        return []
+    def valid(row):
+        if not isinstance(row, dict):
+            return False
+        dates, minutes = row.get('dates'), row.get('minutes')
+        if not isinstance(dates, list) or len(dates) != 1 or not isinstance(dates[0], str):
+            return False
+        try:
+            if date.fromisoformat(dates[0]).isoformat() != dates[0]:
+                return False
+        except ValueError:
+            return False
+        return (isinstance(minutes, list) and bool(minutes)
+                and all(type(minute) is int and 0 <= minute < 60 for minute in minutes))
+    return [row for row in rows if valid(row)]
+
+
+def publicidad_minute_excluded(scheduled_at, config):
+    """Only the scheduled minute, never the actual time of a delayed pass."""
+    if scheduled_at is None:
+        return False
+    day = scheduled_at.date().isoformat()
+    return any(day in row['dates'] and scheduled_at.minute in row['minutes']
+               for row in publicidad_minute_rules(config))
 
 
 def scoped_parts(config):
@@ -156,6 +194,10 @@ def _description(rule):
         dates = ', '.join(DAYS[d] for d in rule['days'])
     else:
         dates = describe_exclusion_dates(rule)
+    if 'minutes' in rule:
+        span = 'minutos ' + ', '.join(f'{minute:02d}' for minute in rule['minutes']) + ' de cada hora'
+        reason = rule.get('reason', '')
+        return f'{dates}; {span}' + (f'; {reason}' if reason else '')
     hours = rule.get('hours')
     span = 'día completo' if hours is None else 'horas ' + ', '.join(f'{h:02d}:00' for h in hours)
     reason = rule.get('reason', '')
@@ -224,9 +266,10 @@ def describe_exclusion_dates(rule):
 
 
 class ScopedRuleDialog(QDialog):
-    def __init__(self, parent, row, *, date_fields=False):
+    def __init__(self, parent, row, *, date_fields=False, allow_minutes=False):
         super().__init__(parent)
         self.date_fields = date_fields
+        self.allow_minutes = allow_minutes and date_fields
         self.setWindowTitle('Regla de exclusión')
         if date_fields:
             self.setMinimumWidth(425)
@@ -262,12 +305,19 @@ class ScopedRuleDialog(QDialog):
         self.span = QComboBox(self)
         self.span.addItem('Día completo', 'full')
         self.span.addItem('Solo algunas horas', 'hours')
+        if self.allow_minutes:
+            self.span.addItem('Solo algunos minutos de cada hora', 'minutes')
         self.span.setAccessibleName('Alcance dentro de los días escogidos')
-        self.span.setCurrentIndex(int(row.get('hours') is not None))
+        self.span.setCurrentIndex(2 if self.allow_minutes and 'minutes' in row else int(row.get('hours') is not None))
         form.addRow('Alcance', self.span)
         self.hours = QLineEdit(', '.join(f'{hour:02d}' for hour in (row.get('hours') or ())), self)
         self.hours.setAccessibleName('Horas completas de los días escogidos, de 00 a 23')
         form.addRow('Horas completas (00 a 23)', self.hours)
+        if self.allow_minutes:
+            self.minutes = QLineEdit(', '.join(f'{minute:02d}' for minute in row.get('minutes', ())), self)
+            self.minutes.setAccessibleName('Minutos de cada hora (00 a 59, separados por comas)')
+            form.addRow('Minutos de cada hora (00 a 59)', self.minutes)
+            self.minutes.textChanged.connect(self.refresh)
         self.reason = QLineEdit(row.get('reason', ''), self)
         self.reason.setMaxLength(140)
         self.reason.setAccessibleName('Motivo, opcional')
@@ -299,6 +349,10 @@ class ScopedRuleDialog(QDialog):
             tag,scope = self.date.value()
         if not scope:
             raise ValueError('Escoge al menos un día de la semana o una fecha concreta.')
+        if self.span.currentData() == 'minutes':
+            if tag != 'dates':
+                raise ValueError('Para excluir minutos, elige Una fecha y escribe el año.')
+            return {tag: scope, 'minutes': parse_minutes(self.minutes.text()), 'reason': self.reason.text().strip()}
         hours = None if self.span.currentData() == 'full' else parse_hours(self.hours.text())
         if hours == []:
             raise ValueError('Indica qué horas completas quieres excluir de esos días.')
@@ -314,6 +368,17 @@ class ScopedRuleDialog(QDialog):
         else:
             self.dates.setEnabled(show_date)
         self.hours.setEnabled(self.span.currentData() == 'hours')
+        if self.allow_minutes:
+            minute_mode = self.span.currentData() == 'minutes'
+            self.date.form.setRowVisible(self.minutes, minute_mode)
+            self.date.form.setRowVisible(self.hours, not minute_mode)
+            year_label = self.date.form.labelForField(self.date.year)
+            year_label.setText('Año' if minute_mode else 'Año (opcional)')
+            self.date.year.setAccessibleName(year_label.text())
+            self.date.year.setAccessibleDescription('Año obligatorio de cuatro cifras.' if minute_mode
+                                                   else 'Deja el año vacío para repetir cada año.')
+            self.date_help.setText('Escribe el año para que solo se aplique en esa fecha.' if minute_mode
+                                   else 'Para repetir cada año, deja el año vacío.')
         try:
             text = 'Se excluirá: ' + _description(self._row())
         except ValueError as exc:
@@ -331,14 +396,17 @@ class ScopedRuleDialog(QDialog):
 
 
 class ExclusionsDialog(QDialog):
-    def __init__(self, parent, feature, config, recurring=(), *, date_fields=True, legacy_consumer=True):
+    def __init__(self, parent, feature, config, recurring=(), *, date_fields=True, legacy_consumer=True, allow_minutes=False):
         super().__init__(parent)
         self.setWindowTitle('Exclusiones de ' + feature)
         self.original = config
         self.date_fields = date_fields
         self.legacy_consumer = legacy_consumer
+        self.allow_minutes = allow_minutes
         legacy, rules = scoped_parts(config)
         self.rules = [dict(row) for row in rules]
+        if self.allow_minutes:
+            self.rules.extend(dict(row) for row in publicidad_minute_rules(config))
         # Whole-day legacy rules can be edited normally using their old scope.
         for tag in ('days', 'dates'):
             if legacy.get(tag):
@@ -353,10 +421,14 @@ class ExclusionsDialog(QDialog):
                     editable.extend(dict(base, **{tag:[value]}) for value in row.get(tag,()))
             self.rules = editable
         self.legacy_hours = list(legacy.get('hours', ()))
+        self._original_ordinary = [dict(row) for row in self.rules if 'minutes' not in row]
+        self._original_legacy_hours = list(self.legacy_hours)
         self.recurring = set(recurring)
         self.changed = False
         layout = QVBoxLayout(self)
         note = QLabel('Elige primero los días o fechas. Después indica si se omite el día entero o solo algunas horas de esos días.', self)
+        if self.allow_minutes:
+            note.setText(note.text() + ' Para una fecha con año también puedes excluir solo algunos minutos de cada hora.')
         note.setWordWrap(True)
         layout.addWidget(note)
         self.summary = QLabel(self)
@@ -419,7 +491,7 @@ class ExclusionsDialog(QDialog):
             self._edit(index)
 
     def _edit(self, index):
-        dialog = ScopedRuleDialog(self, self.rules[index] if index >= 0 else {}, date_fields=self.date_fields)
+        dialog = ScopedRuleDialog(self, self.rules[index] if index >= 0 else {}, date_fields=self.date_fields, allow_minutes=self.allow_minutes)
         if dialog.exec() != QDialog.Accepted:
             return
         candidate = list(self.rules)
@@ -453,16 +525,24 @@ class ExclusionsDialog(QDialog):
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                 return
         compatibility = []
-        if self.rules and not self.legacy_consumer:
+        minute_rules = [row for row in self.rules if 'minutes' in row]
+        ordinary_rules = [row for row in self.rules if 'minutes' not in row]
+        ordinary_changed = ordinary_rules != self._original_ordinary or self.legacy_hours != self._original_legacy_hours
+        if ordinary_changed and ordinary_rules and not self.legacy_consumer:
             compatibility.append('Las versiones anteriores a esta no aplican las exclusiones de este gestor.')
-        if self.legacy_consumer and any(row.get('annual_dates') for row in self.rules):
+        if ordinary_changed and self.legacy_consumer and any(row.get('annual_dates') for row in ordinary_rules):
             last_year = min(9999,date.today().year+2)
             compatibility.append(f'En versiones antiguas, las fechas anuales se protegerán como días completos hasta {last_year}, inclusive.')
-        if self.legacy_consumer and any(row.get('hours') is not None and not row.get('annual_dates') for row in self.rules):
+        if ordinary_changed and self.legacy_consumer and any(row.get('hours') is not None and not row.get('annual_dates') for row in ordinary_rules):
             compatibility.append('En versiones antiguas, las demás reglas por horas excluirán esos días completos.')
         if compatibility and QMessageBox.question(self,self.windowTitle(),
                 ' '.join(compatibility)+' ¿Guardar las reglas?',
                 QMessageBox.Yes | QMessageBox.No,QMessageBox.No) != QMessageBox.Yes:
             return
-        self.result_config = make_config(legacy, self.rules)
+        self.result_config = (dict(self.original) if self.allow_minutes and not ordinary_changed
+                              else make_config(legacy, ordinary_rules))
+        if self.allow_minutes:
+            self.result_config.pop(PUBLICIDAD_MINUTE_DATES, None)
+            if minute_rules:
+                self.result_config[PUBLICIDAD_MINUTE_DATES] = minute_rules
         self.accept()
