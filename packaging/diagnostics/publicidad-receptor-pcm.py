@@ -22,7 +22,7 @@ p = argparse.ArgumentParser()
 p.add_argument('case', choices=('inmediato', 'retardado', 'sin-cunas', 'tarde',
                                'pips-mismo-segundo', 'pips-pase-posterior', 'pips-y-dos-pases',
                                'otro-receptor-25', 'otro-receptor-y-pase', 'receptor-por-tono-25',
-                               'pips-superpuestos', 'monitor-manual-25', 'bloque-secuencia-25'))
+                               'pips-superpuestos', 'monitor-manual-25', 'bloque-secuencia-25', 'planificador-previo'))
 p.add_argument('--observe', action='store_true', help='report baseline even if a regression is present')
 p.add_argument('--witness-activation-first',action='store_true',help='test alternative tick order without modifying programme policy')
 a = p.parse_args()
@@ -31,6 +31,7 @@ second_receiver = a.case.startswith('otro-receptor-')
 receiver_recovery = a.case == 'otro-receptor-y-pase'
 pips_overlay = a.case == 'pips-superpuestos'
 connection_tone = a.case == 'receptor-por-tono-25'
+prior_planner_audio = a.case == 'planificador-previo'
 second_pass = a.case == 'pips-y-dos-pases'
 pips_collision = a.case in ('pips-mismo-segundo', 'pips-y-dos-pases')
 with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors=True) as tmp:
@@ -59,7 +60,8 @@ with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors
     m.native_clock.offset_us=lambda:0
     pips_at=dt.datetime(2026,12,23,18,59,55)
     at_25 = dt.datetime(2026,12,23,19,25,0)
-    second=pips_at if pips_collision or pips_overlay else at_25
+    at_55 = dt.datetime(2026,12,23,18,55,0)
+    second=at_55 if prior_planner_audio else pips_at if pips_collision or pips_overlay else at_25
     receive_at=(pips_at if with_pips else second)-dt.timedelta(seconds=2)
     if with_pips:
         e.toks_settings.update(enabled=True,half=False,hour=True,fade_stop=False,volume=20)
@@ -90,6 +92,23 @@ with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors
         bus.remote_tone_callbacks={}
     spot=root/'cuna.wav'; t=np.arange(round(.55*fs))/fs; wave=(.26*np.sin(2*np.pi*683*t)).astype(np.float32);sf.write(spot,np.repeat(wave[:,None],2,axis=1),fs)
     cfg=dict(spots=[dict(name='Cuña',path=str(spot),enabled=a.case!='sin-cunas',scheduled_slots=dict(days=[second.weekday()],hours=[second.hour],minutes=[second.minute]))],block=dict(actions=[]),times=[dict(name='Anuncio inmediato',days=str(second.weekday()+1),time=second.time().isoformat(),immediate=a.case!='retardado')])
+    if prior_planner_audio:
+        # Same path and order as the real 18:55 + 19:25 trace, with disposable
+        # audio and receiver. Advance the fixture clock only between events.
+        legacy=root/'archivo-planificador.wav'
+        xx=np.arange(round(.64*fs))/fs
+        wav=(.25*np.sin(2*np.pi*763*xx)).astype(np.float32)
+        sf.write(legacy,np.repeat(wav[:,None],2,axis=1),fs)
+        restore=dt.datetime(2026,12,23,19,1,18)
+        e.scheduled_events.extend([
+            dict(name='Archivo del Planificador',action='Reproducir Archivo de Audio...',param=str(legacy),kind='Normal',
+                 immediate=True,schedules=[dict(days=[at_55.weekday()],time=at_55.time().isoformat())]),
+            dict(e.scheduled_events[0], name='Receptor restaurado por el Planificador',
+                 schedules=[dict(days=[restore.weekday()],time=restore.time().isoformat())]),
+        ])
+        cfg['times'].append(dict(cfg['times'][0], name='Publicidad independiente a las 19:25', time=at_25.time().isoformat()))
+        cfg['spots'][0]['scheduled_slots']['hours']=[18,19]
+        cfg['spots'][0]['scheduled_slots']['minutes']=[25,55]
     full_sequence=a.case=='bloque-secuencia-25'
     if full_sequence:
         clips={}
@@ -189,6 +208,17 @@ with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors
             for offset_ms in range(2800,4400,200):
                 clock[0]=at_25+dt.timedelta(milliseconds=offset_ms)
                 w._on_clock_tick();pump(.19)
+        boundary = None
+        if prior_planner_audio:
+            with lock:
+                boundary=len(heard)*frames
+            assert not receiver.automatic_active and receiver.enabled
+            clock[0]=restore;w._on_clock_tick();pump(.4)
+            assert receiver.automatic_active and links==[0]
+            for offset_ms in range(-200,1200,200):
+                clock[0]=at_25+dt.timedelta(milliseconds=offset_ms)
+                w._on_clock_tick();pump(.19)
+            print('Ctrl+Alt+P tras 19:25:',ask_pending(),flush=True)
         if with_pips:
             if a.case=='pips-pase-posterior' or second_pass:
                 for offset_ms in range(-200,1200,200):
@@ -216,6 +246,17 @@ with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors
         print('ruta PCM', 'bomba/C++' if bus._npumped_driver else 'driver/C++' if bus._ndriver is not None else 'bucle Python',flush=True)
         if with_pips:
             print('Pips medidos:', int(np.sum(pips>.025))*10, 'ms', flush=True)
+        if prior_planner_audio:
+            plan_basis=np.array([f(2*np.pi*763*t) for f in (np.sin,np.cos)]).T
+            samples=pcm[:boundary]
+            signal=np.linalg.norm(samples[:len(samples)//n*n].reshape(-1,n)@np.linalg.pinv(plan_basis).T,axis=1)
+            original_ms=int(np.sum(signal>.09))*10
+            second_ms=int(np.sum(ad[(boundary+n-1)//n:]>.09))*10
+            occupied=bool(getattr(getattr(w,'_publicidad_runtime',None),'state',None))
+            print('Archivo Planificador 18:55:',original_ms,'ms; Publicidad 19:25:',second_ms,'ms; bloque activo:',occupied,flush=True)
+            assert original_ms>=500
+            if not a.observe:
+                assert second_ms>=430 and not occupied
         if full_sequence:
             seq_freq=(317,421,683,541,11,852,779,1477)
             span=round(fs*.05);tt=np.arange(span)/fs
