@@ -22,7 +22,7 @@ p = argparse.ArgumentParser()
 p.add_argument('case', choices=('inmediato', 'retardado', 'sin-cunas', 'tarde',
                                'pips-mismo-segundo', 'pips-pase-posterior', 'pips-y-dos-pases',
                                'otro-receptor-25', 'otro-receptor-y-pase', 'receptor-por-tono-25',
-                               'pips-superpuestos', 'monitor-manual-25', 'bloque-secuencia-25', 'planificador-previo'))
+                               'pips-superpuestos', 'pips-referencia', 'monitor-manual-25', 'bloque-secuencia-25', 'planificador-previo'))
 p.add_argument('--observe', action='store_true', help='report baseline even if a regression is present')
 p.add_argument('--delete-before-25', action='store_true', help='remove the spent 18:55 event from the isolated Planner before 19:25')
 p.add_argument('--witness-activation-first',action='store_true',help='test alternative tick order without modifying programme policy')
@@ -126,6 +126,8 @@ with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors
         e.fade_settings.update(enabled=True,overlap=.35,**{'in':.2,'out':.35})
         e.folder_fades=[dict(folder=str(root),recursive=False,enabled=True,type='Publicidad',curve='linear',
                              overlap=.08,**{'in':.06,'out':.09})]
+    if a.case == 'pips-referencia':
+        cfg['times'] = []
     if receiver_recovery:
         cfg['times'].append(dict(cfg['times'][0], name='Pase tras el relevo', time='19:25:03'))
     if second_pass:
@@ -258,7 +260,25 @@ with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors
             len(remote)*10,len(ads)*10,inside*10,bool(len(ads) and len(remote) and remote[-1]>ads[-1]+10),sum(runtime_states),receiver.automatic_active),flush=True)
         print('ruta PCM', 'bomba/C++' if bus._npumped_driver else 'driver/C++' if bus._ndriver is not None else 'bucle Python',flush=True)
         if with_pips:
-            print('Pips medidos:', int(np.sum(pips>.025))*10, 'ms', flush=True)
+            # Ten-ms measurement bins straddle some attack/release edges.
+            # Check each pulse and its spacing against the unchanged 5.5s
+            # sequence, rather than summing the rounded bins from all edges.
+            mask = np.flatnonzero(pips>.025)
+            runs = [chunk for chunk in np.split(mask, np.where(np.diff(mask)>5)[0]+1) if len(chunk)]
+            # A single partially filled bin can contain onset energy from
+            # a non-pip source (the cue or remote).  No valid pip is that short.
+            bursts = [chunk for chunk in runs if len(chunk) > 2]
+            transient_bins = sum(len(chunk) for chunk in runs if len(chunk) <= 2)
+            onsets = [int(chunk[0])*10 for chunk in bursts]
+            widths = [int(chunk[-1]-chunk[0]+1)*10 for chunk in bursts]
+            print('Pips:', list(zip(onsets,widths)), 'ms (inicio, duración); transitorios:',
+                  transient_bins, 'tramas de 10 ms', flush=True)
+            assert transient_bins <= 8, (transient_bins,onsets,widths)
+            assert len(bursts)==6, (onsets,widths)
+            assert all(80<=width<=120 for width in widths[:5]) and 470<=widths[-1]<=530, widths
+            assert all(940<=gap<=1060 for gap in np.diff(onsets)), onsets
+            assert 5430<=onsets[-1]+widths[-1]-onsets[0]<=5570, (onsets,widths)
+
         if prior_planner_audio:
             plan_basis=np.array([f(2*np.pi*763*t) for f in (np.sin,np.cos)]).T
             samples=pcm[:boundary]
@@ -291,13 +311,11 @@ with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors
             print('monitor manual simultáneo',both,'ms; encoder simultáneo',inside*10,'ms',flush=True)
             assert both>=350
         if not a.observe:
-            if with_pips:
-                assert 90<=np.sum(pips>.025)<=105
             if pips_collision:
                 assert not any(runtime_states), 'el pase que caduca nunca debe ocupar el runtime'
             if pips_collision or second_receiver:
                 assert first_after_pips=='No hay publicidad pendiente',first_after_pips
-            if a.case in ('retardado','sin-cunas','tarde','pips-mismo-segundo') or (a.case=='otro-receptor-25' and not a.witness_activation_first):
+            if a.case in ('retardado','sin-cunas','tarde','pips-mismo-segundo','pips-referencia') or (a.case=='otro-receptor-25' and not a.witness_activation_first):
                 assert not len(ads) and len(remote)>110
             else:
                 assert len(ads)>=43 and len(remote)>85 and inside<=2 and remote[0]<ads[0]-10 and remote[-1]>ads[-1]+10
