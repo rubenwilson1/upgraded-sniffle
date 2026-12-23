@@ -27,8 +27,9 @@ p.add_argument('--delay', type=float, default=0)
 p.add_argument('--duration', type=float, default=7., help='fixture length; keep above 0.5 s')
 p.add_argument('--cold', action='store_true')
 p.add_argument('--music-cue', type=float, help='verified cue in the disposable source file')
-p.add_argument('--expect-marked-advance', type=float, default=.15, help='audible lead relative to a verified point, independent of --overlap')
+p.add_argument('--expect-marked-advance', type=float, default=.20, help='audible lead relative to a verified point, independent of --overlap')
 p.add_argument('--expect-unmarked-lead', type=float, help='audible lead from EOF for unchanged unmarked files')
+p.add_argument('--expect-nominal-overlap', type=float, help='unmarked overlap in seconds produced by the single global value')
 p.add_argument('--queued', action='store_true', help='add the next Principal file to the real queue')
 p.add_argument('--folder-subdir', action='store_true', help='put fixture files in a subfolder of the matching rule')
 p.add_argument('--global-five', action='store_true', help='hold global exit and overlap at five seconds with folder override')
@@ -244,6 +245,11 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
                     abs(nominal_overlap - wanted) <= one_block_ms + 10), (wanted, nominal_overlap, one_block_ms, trace)
             print('PASS sin punto: solicitud exacta, ruta antigua intacta, PCM dentro de un bloque:',
                   unmarked_release, 'PCM', nominal_overlap, 'ms', flush=True)
+        if a.expect_nominal_overlap is not None:
+            wanted = round(1000 * a.expect_nominal_overlap)
+            one_block_ms = int(np.ceil(1024*1000/fs))
+            assert a.music_cue is None and nominal_overlap is not None and abs(nominal_overlap - wanted) <= one_block_ms + 40, (wanted, nominal_overlap, trace)
+            print('PASS un solo valor global: salida', a.out, 's, solape medido', nominal_overlap, 'ms, esperado', wanted, flush=True)
         print('PROBE',a.route,'manual',a.manual,'in_s',a.fade_in,'curve',a.curve,'silence_db',a.silence_db,'out_s',a.out,'overlap_s',a.overlap,'open_delay_s',a.delay,
               'overlap_pcm_ms',pcm_overlap,'start_vs_nominal_end_overlap_ms',nominal_overlap,'threshold_overlap_ms',(old_off-new_on)*10,
               'fade_begin_95pct_ms_before_nominal_end',ramp,'markers',end_marker,start_marker,'runs',old_on,old_off,new_on,new_off,'trace',trace,flush=True)

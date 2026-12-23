@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory(prefix='srb-fade-controls-', ignore_cleanup_err
     engine.folder_fades = [dict(name='Regla de prueba', type='Música', folder=str(music),
                                 enabled=True, recursive=True, exclude_silence=False,
                                 overlap=.10, **{'in': 0., 'out': 0.})]
-    engine.fade_settings.update(overlap=.10)
+    engine.fade_settings.update(out=.10, overlap=.10)
     engine.time_fades.update(overlap=.10)
     synthetic_profile = Path(m.CONFIG_JSON_PATH)
     assert synthetic_profile.is_relative_to(root)
@@ -114,23 +114,31 @@ with tempfile.TemporaryDirectory(prefix='srb-fade-controls-', ignore_cleanup_err
         d = m.AudioSettingsDialog(main)
         d.show()
         d.fade_fields['enabled'].setChecked(True)
-        check_zero_and_steps(d.fade_fields['overlap'])
-        enter(d.fade_fields['overlap'], 'Solapamiento (segundos)', .10, .15)
+        assert 'overlap' not in d.fade_fields
+        check_zero_and_steps(d.fade_fields['out'])
+        enter(d.fade_fields['out'], 'Fundido de salida (segundos)', .10, .15)
         check_zero_and_steps(d.time_advance)
         enter(d.time_advance, 'Adelanto de la siguiente pista en segundos', .10, .15)
         edit_rule(d, .10, .15)
         assert d.save_settings(engine) is not False
         d.close()
         original_signal = assert_saved(.15)
+        outside = str(root / 'fuera.wav')
+        assert engine.fade_settings['out'] == engine.fade_settings['overlap'] == .15
+        assert engine.fades_for(outside)['overlap'] == .15
+        for seconds in (1., 3.):
+            engine.fade_settings.update(out=seconds, overlap=.10)
+            assert engine.fades_for(outside)['overlap'] == seconds, seconds
+        engine.fade_settings.update(out=.15, overlap=.15)
         reopened = m.AudioSettingsDialog(main)
         reopened.show()
-        enter(reopened.fade_fields['overlap'], 'Solapamiento (segundos)', .15, .10)
+        enter(reopened.fade_fields['out'], 'Fundido de salida (segundos)', .15, .10)
         enter(reopened.time_advance, 'Adelanto de la siguiente pista en segundos', .15, .10)
         edit_rule(reopened, .15, .10)
         assert reopened.save_settings(engine) is not False
         assert assert_saved(.10) == original_signal
         reopened.close()
-        print('PASS controles visibles y teclado Qt: 0,10 a 1,00 por flechas; valor escrito 0,15 guarda y restaura')
+        print('PASS controles visibles y teclado Qt: un solo valor global fija salida y solapamiento; 0,10 a 1,00 por flechas; 0,15 escrito guarda y restaura')
     finally:
         engine.shutdown()
         logging.shutdown()

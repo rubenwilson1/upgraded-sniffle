@@ -15,8 +15,9 @@ class FadeHandoffTests(unittest.TestCase):
             first = audible_anchor(cue, total_frames=duration, sample_rate=rate, advance=.10)
             earlier = audible_anchor(cue, total_frames=duration, sample_rate=rate, advance=PROGRAMME_MUSIC_CUE_ADVANCE)
             self.assertEqual(first, round(17.09 * rate))
-            self.assertEqual(earlier, round(17.04 * rate))
-            self.assertEqual(first-earlier, rate//20)
+            self.assertEqual(earlier, None)  # 0,20 s cruzaría el tramo protegido: no se mueve
+            self.assertEqual(audible_anchor(cue, total_frames=duration, sample_rate=rate, advance=.15), round(17.04 * rate))
+            self.assertEqual(first-round(17.04 * rate), rate//20)
 
     def test_source_coordinate_survives_trimmed_intro(self):
         cue = MusicCue((), 4.4, 3.9)

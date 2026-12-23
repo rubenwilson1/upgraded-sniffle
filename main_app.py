@@ -3939,7 +3939,7 @@ class MultiDeckAudioEngine:
         self.vst_settings = {"enabled": False, "plugins": [], "bridge32": True, "bridge64": True}
         self._vst_config_lock = threading.Lock()
         self.end_warning = {"enabled": False, "seconds": 15, "speech": True, "beep": False}
-        self.fade_settings = {"curve": "fast", "enabled": False, "in": 2.0, "out": 3.0, "overlap": 3.0, "trim_silence": True, "silence_db": -50}
+        self.fade_settings = GlobalFadeSettings({"curve": "fast", "enabled": False, "in": 2.0, "out": 3.0, "overlap": 3.0, "trim_silence": True, "silence_db": -50})
         self.folder_fades = []
         self.podcast_fades = []
         self.intro_settings = {"enabled": False, "music": "", "folder": "", "volume": 80, "chance": 100, "delay": 0.0}
@@ -4011,7 +4011,9 @@ class MultiDeckAudioEngine:
         if os.path.basename(path).startswith(("DTMF_ZERO_", "MF_ZERO_")) and os.path.basename(os.path.dirname(path)) == "tonos_dtmf":
             return {"enabled":False,"in":0,"out":0,"overlap":0}
         rule = self.folder_rule(path)
-        return {**self.fade_settings, **rule} if rule is not None else dict(self.fade_settings)
+        if rule is not None:
+            return {**self.fade_settings, **rule}
+        return {**self.fade_settings, "overlap": self.fade_settings.get("out", 0)}
 
     def should_trim_silence(self, path):
         """Detector de silencio único (inicio y final): opción global activa y la carpeta no lo excluye. Cualquier tipo de pista."""
@@ -4540,6 +4542,7 @@ class ConfigManager:
             pass
         audio_engine.master_bus.remote_audio.load_config(data.get("remote_audio", {}))
         audio_engine.fade_settings.update(data.get("fades", {}))
+        audio_engine.fade_settings["overlap"] = audio_engine.fade_settings.get("out", 0)
         audio_engine.folder_fades = data.get("folder_fades", [])
         audio_engine.podcast_fades = podcast_fades.checked_rules(data.get("podcast_fades"))
         audio_engine.intro_settings.update(data.get("autointros", {}))
@@ -6034,6 +6037,39 @@ class VSTParamsDialog(QDialog):
                 break
 
 
+class GlobalFadeSettings(dict):
+    """Fundidos globales: un solo valor manda la salida y la entrada.
+
+    "out" y "overlap" se guardan siempre iguales. Si llegan ambos con valores
+    distintos (perfiles antiguos), gana la salida.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__()
+        self.update(*args, **kwargs)
+
+    def __setitem__(self, key, value):
+        if key in ("out", "overlap"):
+            super().__setitem__("out", value)
+            super().__setitem__("overlap", value)
+        else:
+            super().__setitem__(key, value)
+
+    def update(self, *args, **kwargs):
+        incoming = dict(*args, **kwargs)
+        if "out" in incoming:
+            incoming["overlap"] = incoming["out"]
+        elif "overlap" in incoming:
+            incoming["out"] = incoming["overlap"]
+        for key, value in incoming.items():
+            self[key] = value
+
+    def setdefault(self, key, default=None):
+        if key not in self:
+            self[key] = default
+        return self[key]
+
+
 class OverlapSecondsSpinBox(QDoubleSpinBox):
     """Allow a typed hundredth while stepping on the zero-based tenth grid."""
 
@@ -7240,7 +7276,7 @@ class AudioSettingsDialog(QDialog):
         access_sections.setAccessibleName("Apartados de accesibilidad")
         self._split_form(access_form, access_sections, [(0, "Fin de canción"), (4, "Próximo evento"), (11, "Pautas publicitarias")])
         self.tabs.addTab(access_sections, "Accesibilidad")
-        for title, settings, specs in (("Fundidos", self.engine.fade_settings, (("in", "Fundido de entrada (segundos)", 0, 30), ("out", "Fundido de salida (segundos)", 0, 30), ("overlap", "Solapamiento (segundos)", 0, 30))), ("AutoIntros", self.engine.intro_settings, (("volume", "Volumen (%)", 0, 100), ("chance", "Probabilidad (%)", 0, 100), ("delay", "Retraso (segundos)", 0, 30)))):
+        for title, settings, specs in (("Fundidos", self.engine.fade_settings, (("in", "Fundido de entrada (segundos)", 0, 30), ("out", "Fundido de salida (segundos)", 0, 30))), ("AutoIntros", self.engine.intro_settings, (("volume", "Volumen (%)", 0, 100), ("chance", "Probabilidad (%)", 0, 100), ("delay", "Retraso (segundos)", 0, 30)))):
             tab = QWidget()
             form = QFormLayout(tab)
             fields = {}
@@ -7257,7 +7293,7 @@ class AudioSettingsDialog(QDialog):
                 form.addRow(manage)
                 specs = ()
             for key, label, low, high in specs:
-                if key == "overlap":
+                if key in ("overlap", "out") and title == "Fundidos":
                     spin = OverlapSecondsSpinBox()
                 else:
                     spin = QDoubleSpinBox() if key in ("in", "out", "delay") else QSpinBox()
@@ -8671,6 +8707,8 @@ class AudioSettingsDialog(QDialog):
         for settings, fields in ((audio_engine.fade_settings, self.fade_fields), (audio_engine.intro_settings, self.intro_fields)):
             for key, widget in fields.items():
                 settings[key] = widget.isChecked() if isinstance(widget, QCheckBox) else widget.text().strip() if isinstance(widget, QLineEdit) else widget.currentData() if isinstance(widget, QComboBox) else widget.value()
+        # Un solo valor global: la salida de la pista que termina y la entrada de la siguiente.
+        audio_engine.fade_settings["overlap"] = audio_engine.fade_settings.get("out", 0)
         audio_engine.intro_settings["rules"] = [dict(rule) for rule in self.intro_rules]
         audio_engine.folder_fades = [dict(rule) for rule in self.folder_fade_rules]
         audio_engine.podcast_fades = [dict(rule) for rule in self.podcast_fade_rules]
