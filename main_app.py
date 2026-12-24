@@ -13180,7 +13180,8 @@ class RadioAutomationMainWindow(QMainWindow):
                     "Toks diag: disparo (modo=%s, deck=%s, fundido_armado=%s)",
                     "superposición" if overlay else "normal", deck.deck_num, bool(bus.toks_fade_deadline))
                 bus.toks_fade_deadline = 0.0
-                deck.play_track(self._toks_virtual_path(toks), -2, toks["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, fade_in=toks.get("fades", {}).get("in", 0.0), fade_out=toks.get("fades", {}).get("out", 0.0), overlap=0)
+                deck.play_track(self._toks_virtual_path(toks), -2, toks["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, fade_in=toks.get("fades", {}).get("in", 0.0), fade_out=toks.get("fades", {}).get("out", 0.0), overlap=0,
+                                drain_on_natural_end=not overlay)
                 self._hourly_tok_playback = (deck, deck._play_token)
                 bus.hourly_tok_exclusive = None if overlay else self._hourly_tok_playback
                 if not overlay:
