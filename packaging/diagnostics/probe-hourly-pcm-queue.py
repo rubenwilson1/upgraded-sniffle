@@ -1,7 +1,7 @@
 from pathlib import Path
 
 # Run the existing strict PCM test with observations at the producer and router.
-base = Path(__file__).with_name('publicidad-receptor-pcm.py').read_text()
+base = Path(__file__).with_name('publicidad-receptor-pcm.py').read_text(encoding='utf-8')
 anchor = '    class Sink:\n'
 assert base.count(anchor)==1
 inject = '''    from player import VirtualAudio
