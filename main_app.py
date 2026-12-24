@@ -2048,6 +2048,15 @@ class BroadcastMasterBus:
         # no monitorizan los receptores que lanzan (pedido de Ruben, dic 2026).
         return set(self.remote_monitor_slots)
 
+    def _publicidad_muted_monitor_outputs(self):
+        runtime = getattr(self, "_publicidad_monitor_runtime", None)
+        if runtime is None or runtime.state is None:
+            return ()
+        # Pause only the independent receiver return on headphones that are
+        # listening to programme. A muted programme monitor remains remote-only.
+        return tuple(name for name in ("monitor", "monitor2")
+                     if audio_config.output_device(name) != -2 and self._physical_programme_gain(name) > 0)
+
     def _remote_monitor_uses_output(self, name):
         try:
             receivers = self.remote_audio.receivers
@@ -2919,9 +2928,11 @@ class BroadcastMasterBus:
                     drv.submit(sid, block, layer)
         for sid, data in remote_raw.items():
             drv.receiver_receive(int(sid.split(":")[1]) - 1, data)
+        muted_monitors = self._publicidad_muted_monitor_outputs()
         for i in range(10):
             rcv = self.remote_audio.receivers[i]
-            drv.receiver_config(i, rcv, [d for d in rcv.monitor_destinations if d in drv._dests])
+            drv.receiver_config(i, rcv, [d for d in rcv.monitor_destinations
+                                         if d in drv._dests and d not in muted_monitors])
             drv.receiver_stopping(i, i in getattr(self, "remote_fading_out", set()))
         drv.server_config(self.remote_audio.server_enabled,
                           [k for k in self.remote_audio.send_sources if not k.startswith(("remote:", EFFECT_RETURN_PREFIX))],
@@ -3239,7 +3250,8 @@ class BroadcastMasterBus:
                                 monitor_remote_outputs[destination] += block
                         else:
                             monitor_remote_outputs[destination] = block.copy()
-                # Monitoring is independent of programme switching.
+                for name in self._publicidad_muted_monitor_outputs():
+                    monitor_remote_outputs.pop(name, None)
                 if self.remote_audio.server_enabled:
                     try:
                         server_sources = {}
@@ -17637,6 +17649,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             fades['earliest_pcm_at'] = earliest
         if prepared is not None:
             fades['prepared_audio'] = lambda candidate: prepared if candidate == path else None
+        e.master_bus._publicidad_monitor_runtime = runtime
         deck.play_track(path, -2, audio_config.principal_volume, engine=e,
                         use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config,
                         duration_cap=duration_cap, cut_fade=not generated_tone,

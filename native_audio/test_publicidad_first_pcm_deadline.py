@@ -1,5 +1,6 @@
 """The exact close timer is tied to one block and does not count opening time."""
 import ast
+import logging
 import math
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -13,7 +14,7 @@ class FirstPCMDeadlineTests(unittest.TestCase):
         tree = ast.parse((Path(__file__).resolve().parents[1] / 'main_app.py').read_text(encoding='utf-8'))
         node = next(fn for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef) and fn.name == '_publicidad_started')
         self.timers = []
-        ns = dict(QTimer=NS(singleShot=lambda ms, fn: self.timers.append((ms, fn))), math=math)
+        ns = dict(logging=logging, QTimer=NS(singleShot=lambda ms, fn: self.timers.append((ms, fn))), math=math)
         exec(compile(ast.Module(body=[node], type_ignores=[]), 'main_app.py', 'exec'), ns)
         self.started = ns[node.name]
         self.now = 123.4
@@ -22,7 +23,8 @@ class FirstPCMDeadlineTests(unittest.TestCase):
         self.state = {'actual_start':None,'close_at':'00:01'}
         self.runtime.state = self.state
         self.runtime.current = (3, 'cuña')
-        self.deck = object()
+        self.runtime.block = {'name': 'Cuña de prueba'}
+        self.deck = NS(deck_num=1)
         self.app = NS(_publicidad_runtime=self.runtime, _publicidad_playing_deck=self.deck,
                       audio_engine=NS(presenter_settings={'rules':[]}),
                       _publicidad_tick=lambda: self.closes.append(self.now))
