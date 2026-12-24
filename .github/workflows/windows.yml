@@ -1,4 +1,4 @@
-name: Validar juntas las correcciones de Publicidad e Informativo
+name: Validar Broadcaster con las fechas del Planificador
 on:
   workflow_dispatch:
     inputs:
@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: isolated-integrado-dev-655
+  group: isolated-integrado-fechas-dev-655
   cancel-in-progress: false
 jobs:
   programme-regression:
@@ -48,7 +48,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Reglas de posiciones' }
           python -m unittest discover -s tests -p "test_event_priority_dispatch.py" -v
           if ($LASTEXITCODE -ne 0) { throw 'Despacho de posiciones' }
-          python -m unittest native_audio.test_scheduler_position_dialog -v
+          python -m unittest native_audio.test_scheduler_position_dialog native_audio.test_scheduler_dates_from_days_dialog -v
           if ($LASTEXITCODE -ne 0) { throw 'Acceso por teclado al horario' }
           python -m unittest discover -s tests -p "test_presenter_shift_hourly_order.py" -v
           if ($LASTEXITCODE -ne 0) { throw 'Bienvenida después de la locución y los eventos' }
