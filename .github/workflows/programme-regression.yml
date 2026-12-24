@@ -1,12 +1,68 @@
 name: Programme regression
 on:
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
-  routing:
+  informativo-receptor:
     runs-on: windows-latest
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.13'
-      - run: python -m unittest discover -s tests -p test_programme_routing.py -v
+          python-version: '3.11'
+          architecture: x64
+      - name: Dependencias de audio
+        run: python -m pip install --quiet -r requirements.txt
+      - name: Compilar el mezclador original y comprobar FFmpeg
+        shell: pwsh
+        run: |
+          $ffmpeg = Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
+          if (!$ffmpeg) {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Instalación de FFmpeg' }
+            $ffmpeg = Get-ChildItem C:\ProgramData\chocolatey\lib\ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+            if (!$ffmpeg) { throw 'No se encontró FFmpeg' }
+            Copy-Item $ffmpeg.FullName ffmpeg.exe
+          } else { Copy-Item $ffmpeg.Source ffmpeg.exe }
+          $roots = @($env:OPENSSL_ROOT_DIR, "$env:ProgramFiles\OpenSSL-Win64", "$env:ProgramFiles\OpenSSL")
+          $active = Get-Command openssl.exe -ErrorAction SilentlyContinue
+          if ($active) { $roots += Split-Path (Split-Path $active.Source) }
+          $ssl = $roots | Where-Object { $_ -and (Test-Path "$_\include\openssl\ssl.h") -and (Test-Path "$_\bin\libssl-3-x64.dll") -and (Test-Path "$_\bin\libcrypto-3-x64.dll") } | Select-Object -First 1
+          if (!$ssl) { throw 'OpenSSL x64 no encontrado' }
+          $build = Join-Path $env:RUNNER_TEMP 'informativo-receptor-native'
+          cmake -S native_audio -B $build -A x64 -DSRB_TIME_TESTS=ON -DSRB_ORIGIN_MEMORY_TLS=ON -DOPENSSL_ROOT_DIR="$ssl"
+          if ($LASTEXITCODE -ne 0) { throw 'CMake audio' }
+          cmake --build $build --target srb_audio --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'Compilación del mezclador' }
+          Copy-Item "$build/Release/srb_audio.dll" .
+          foreach ($dll in 'libssl-3-x64.dll','libcrypto-3-x64.dll') { Copy-Item "$ssl/bin/$dll" . }
+      - name: Medir informativo inmediato tras locución y recepción automática
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONUTF8: '1'
+        run: |
+          $base = Join-Path $env:RUNNER_TEMP 'srb-exact-655'
+          git worktree add --detach $base 9c26c3311bd42ca5b67eafc83e10a91492556b0b
+          if ($LASTEXITCODE -ne 0) { throw 'Base 655 no disponible' }
+          Copy-Item srb_audio.dll,libssl-3-x64.dll,libcrypto-3-x64.dll,ffmpeg.exe $base
+          $env:SRB_TEST_SOURCE = $base
+          python -u packaging/diagnostics/informativo-receptor-inmediato.py --blocked-before-fix
+          if ($LASTEXITCODE -ne 0) { throw 'La 655 no reprodujo el bloqueo original' }
+          Remove-Item Env:SRB_TEST_SOURCE
+          python -u packaging/diagnostics/informativo-receptor-inmediato.py
+          if ($LASTEXITCODE -ne 0) { throw 'Cuña de continuidad: el boletín o el receptor no respetaron el relevo' }
+          python -u packaging/diagnostics/informativo-receptor-inmediato.py --delayed
+          if ($LASTEXITCODE -ne 0) { throw 'Cambió el comportamiento del boletín retardado' }
+      - name: Preservar el relevo normal de la locución al informativo
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONUTF8: '1'
+        run: |
+          python -u packaging/diagnostics/informativo-hourly-pcm.py --retardado --sample-exact-delayed
+          if ($LASTEXITCODE -ne 0) { throw 'Cambió el relevo exacto normal del informativo' }
