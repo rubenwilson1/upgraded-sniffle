@@ -1,12 +1,77 @@
 name: Programme regression
 on:
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
-  routing:
+  contrastar-relevo:
     runs-on: windows-latest
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.13'
-      - run: python -m unittest discover -s tests -p test_programme_routing.py -v
+          python-version: '3.11'
+          architecture: x64
+      - name: Dependencias de audio
+        run: python -m pip install --quiet -r requirements.txt
+      - name: Compilar el mezclador original y comprobar FFmpeg
+        shell: pwsh
+        run: |
+          $ffmpeg = Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
+          if (!$ffmpeg) {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Instalación de FFmpeg' }
+            $ffmpeg = Get-ChildItem C:\ProgramData\chocolatey\lib\ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+            if (!$ffmpeg) { throw 'No se encontró FFmpeg' }
+            Copy-Item $ffmpeg.FullName ffmpeg.exe
+          } else { Copy-Item $ffmpeg.Source ffmpeg.exe }
+          $roots = @($env:OPENSSL_ROOT_DIR, "$env:ProgramFiles\OpenSSL-Win64", "$env:ProgramFiles\OpenSSL")
+          $active = Get-Command openssl.exe -ErrorAction SilentlyContinue
+          if ($active) { $roots += Split-Path (Split-Path $active.Source) }
+          $ssl = $roots | Where-Object { $_ -and (Test-Path "$_\include\openssl\ssl.h") -and (Test-Path "$_\bin\libssl-3-x64.dll") -and (Test-Path "$_\bin\libcrypto-3-x64.dll") } | Select-Object -First 1
+          if (!$ssl) { throw 'OpenSSL x64 no encontrado' }
+          $build = Join-Path $env:RUNNER_TEMP 'informativo-receptor-native'
+          cmake -S native_audio -B $build -A x64 -DSRB_TIME_TESTS=ON -DSRB_ORIGIN_MEMORY_TLS=ON -DOPENSSL_ROOT_DIR="$ssl"
+          if ($LASTEXITCODE -ne 0) { throw 'CMake audio' }
+          cmake --build $build --target srb_audio --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'Compilación del mezclador' }
+          Copy-Item "$build/Release/srb_audio.dll" .
+          foreach ($dll in 'libssl-3-x64.dll','libcrypto-3-x64.dll') { Copy-Item "$ssl/bin/$dll" . }
+      - name: Alternar 655 y 656 exactas en el control de solape de 2 segundos
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONUTF8: '1'
+          SRB_FIXTURE_LONG_RETURN: '1'
+          SRB_FIXTURE_HOUR_BLEND: '2'
+          SRB_HOUR_EXPECT_LEAD: '2'
+          SRB_FIXTURE_BULLETIN: '1'
+          SRB_HOUR_BULLETIN_SAME: '1'
+        run: |
+          $roots=@{}
+          foreach ($rev in @(@('655','9c26c3311bd42ca5b67eafc83e10a91492556b0b'), @('656','168c4c405260ce950b486af5f656d6e720917474'))) {
+            $root = Join-Path $env:RUNNER_TEMP ('srb-' + $rev[0])
+            git worktree add --detach $root $rev[1]
+            if ($LASTEXITCODE -ne 0) { throw "Revisión no disponible: $($rev[0])" }
+            Copy-Item srb_audio.dll,libssl-3-x64.dll,libcrypto-3-x64.dll,ffmpeg.exe $root
+            $roots[$rev[0]]=$root
+          }
+          $summary=@()
+          for($i=1;$i -le 6;$i++) {
+            foreach ($rev in $(if($i%2){'655','656'}else{'656','655'})) {
+              Push-Location $roots[$rev]
+              try {
+                $out = Join-Path $env:RUNNER_TEMP "srb-handoff-$rev-$i.out"
+                $err = Join-Path $env:RUNNER_TEMP "srb-handoff-$rev-$i.err"
+                $p = Start-Process -FilePath (Get-Command python).Source -ArgumentList '-u','packaging/diagnostics/latency-event-bridges.py','hora','0' -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
+                if (!$p.WaitForExit(30000)) { taskkill /PID $p.Id /T /F; throw "Tiempo agotado: $rev $i" }
+                $summary += "RELEVO-RESULT $rev $i $($p.ExitCode)"
+                $summary[-1] | Write-Output
+                Get-Content -LiteralPath $out,$err
+              } finally {Pop-Location}
+            }
+          }
+          $summary | Write-Output
