@@ -11088,7 +11088,13 @@ class RadioAutomationMainWindow(QMainWindow):
         if self.relay_live:
             return "retransmisión en curso"
         if any(r.automatic_active for r in self.audio_engine.master_bus.remote_audio.receivers):
-            return "receptor remoto automático activo"
+            # A bulletin explicitly set to Immediate kept its turn behind the
+            # protected clock voice. The resumed receiver must not hold that
+            # turn indefinitely. The normal immediate dispatch cuts programme
+            # routing without disconnecting the receiver transport.
+            if not (first.get("_informativo_due") and first.get("_after_hourly_voice")
+                    and first.get("immediate") and first.get("kind", "Normal") == "Normal"):
+                return "receptor remoto automático activo"
         time_state = getattr(self, "_automatic_time_playback", None)
         if time_state is not None:
             deck, token = time_state
