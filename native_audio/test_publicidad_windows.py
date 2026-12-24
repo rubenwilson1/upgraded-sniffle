@@ -24,11 +24,16 @@ class PublicidadWindows(unittest.TestCase):
     def test_receptor_inmediato_y_senal_horaria(self):
         root = Path(__file__).resolve().parents[1]
         script = root / 'packaging' / 'diagnostics' / 'publicidad-receptor-pcm.py'
-        for scenario in ('receptor-por-tono-25', 'pips-mismo-segundo', 'pips-y-dos-pases',
-                         'pips-superpuestos', 'otro-receptor-y-pase', 'tarde', 'bloque-secuencia-25', 'planificador-previo'):
-            with self.subTest(scenario=scenario):
+        scenarios = [
+            ('receptor-por-tono-25',), ('pips-mismo-segundo',), ('pips-y-dos-pases',),
+            ('pips-superpuestos',), ('otro-receptor-y-pase',), ('tarde',), ('bloque-secuencia-25',),
+            ('planificador-previo', '--delete-before-25', '--follow-55'),
+            ('monitor-manual-25', '--capture-master'),
+            ('monitor-manual-25', '--programme-monitor-muted', '--raw-encoder'),
+        ]
+        for args in scenarios:
+            with self.subTest(scenario=' '.join(args)):
                 env = dict(os.environ, QT_QPA_PLATFORM='offscreen')
-                args = [scenario] + (['--delete-before-25', '--follow-55'] if scenario == 'planificador-previo' else [])
                 result = subprocess.run([sys.executable, str(script), *args], env=env,
                                         capture_output=True, text=True, timeout=45)
                 print(result.stdout)

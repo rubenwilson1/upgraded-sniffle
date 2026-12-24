@@ -24,6 +24,11 @@ p.add_argument('case', choices=('inmediato', 'retardado', 'sin-cunas', 'tarde',
                                'otro-receptor-25', 'otro-receptor-y-pase', 'receptor-por-tono-25',
                                'pips-superpuestos', 'pips-referencia', 'monitor-manual-25', 'bloque-secuencia-25', 'planificador-previo'))
 p.add_argument('--follow-55', action='store_true', help='measure a second later pass without restarting the fixture')
+p.add_argument('--capture-master', action='store_true')
+p.add_argument('--programme-monitor-muted', action='store_true')
+p.add_argument('--expect-monitor-mix', action='store_true')
+p.add_argument('--monitor-on-master', action='store_true')
+p.add_argument('--raw-encoder', action='store_true')
 p.add_argument('--observe', action='store_true', help='report baseline even if a regression is present')
 p.add_argument('--delete-before-25', action='store_true', help='remove the spent 18:55 event from the isolated Planner before 19:25')
 p.add_argument('--witness-activation-first',action='store_true',help='test alternative tick order without modifying programme policy')
@@ -52,11 +57,22 @@ with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors
     if sys.platform!='win32':
         m.NativeBusQueue.open=classmethod(lambda cls,n,cap:cls(native_mixer._lib,n,cap))
     m.sd.query_devices=lambda *_,**__:[]
+    physical=[];physical_lock=threading.Lock()
+    if a.capture_master:
+        audio_bus = next(cls for cls in vars(m).values() if isinstance(cls, type)
+                         and '_native_cycle_setup' in cls.__dict__)
+        def output_instead_of_device(self,name,pcm):
+            if name == 'principal' and pcm is not None:
+                with physical_lock: physical.append(pcm[:,0].copy())
+        audio_bus._output=output_instead_of_device
     words=[];m.accessibility.speak_player=lambda text,*_,**__:words.append(text)
     app=QApplication([]); w=m.RadioAutomationMainWindow(); e=w.audio_engine
     for name in ('clock_timer','_presenter_timer','_tone_timer','_ddns_timer','relay_title_timer','_update_timer','_duration_refresh_timer'):
         getattr(w,name).stop()
     encoder_manager.stop_auto_connect()
+    if a.capture_master:
+        m.audio_config.principal_enabled=True
+        m.audio_config.principal_device_id=-1
     e.time_announcement_enabled=False; e.toks_settings['enabled']=False; e.fade_settings['enabled']=False
     e.system_settings['publicidad_enabled']=True; e.informativo_events=[]
     m.native_clock.offset_us=lambda:0
@@ -139,6 +155,10 @@ with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors
         cfg['spots'][0]['scheduled_slots']['minutes'] = [59, 25]
     (Path(m.DATA_DIR)/'publicidad-borrador.json').write_text(json.dumps(cfg),encoding='utf-8')
     heard=[];monitor=[];mon_queue=None;lock=threading.Lock();stop=threading.Event()
+    if a.monitor_on_master:
+        assert a.capture_master and a.case=='inmediato'
+        receiver.monitor_destinations={'principal'}
+        bus.remote_monitor_slots.add(0)
     if a.case=='monitor-manual-25':
         receiver.monitor_destinations={'monitor'}
         m.audio_config.monitor_enabled=True
@@ -148,8 +168,10 @@ with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors
         bus._physical_queues['monitor']=mon_queue
         # This exercises the selected manual monitor path, not a user profile.
         bus.remote_monitor_slots.add(0)
+        if a.programme_monitor_muted:
+            assert bus.toggle_temporary_output_mute('monitor')
     class Sink:
-        _op_lock=threading.RLock();id='fixture';volume=100;processed=True;is_connected=True;auto_connect=False;send_metadata=False
+        _op_lock=threading.RLock();id='fixture';volume=100;processed=not a.raw_encoder;is_connected=True;auto_connect=False;send_metadata=False
         def send_audio(self,pcm,*_,**__):
             with lock: heard.append(pcm[:,0].copy())
         def disconnect(self,*_,**__): pass
@@ -280,6 +302,19 @@ with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors
         print('PCM PUBLICIDAD RECEPTOR: remoto=%d ms anuncio=%d ms ambos=%d ms retorno=%s latidos_con_bloque=%d receptor=%s' % (
             len(remote)*10,len(ads)*10,inside*10,bool(len(ads) and len(remote) and remote[-1]>ads[-1]+10),sum(runtime_states),receiver.automatic_active),flush=True)
         print('ruta PCM', 'bomba/C++' if bus._npumped_driver else 'driver/C++' if bus._ndriver is not None else 'bucle Python',flush=True)
+        if a.capture_master:
+            with physical_lock: out=np.concatenate(physical)
+            master_fit=out[:len(out)//n*n].reshape(-1,n)@np.linalg.pinv(basis).T
+            master_rx,master_ad,_=np.linalg.norm(master_fit.reshape(-1,3,2),axis=2).T
+            master_ads=np.flatnonzero(master_ad>.075)
+            master_rx_bins=np.flatnonzero(master_rx>.08)
+            master_both=int(np.sum(master_rx[master_ads[3:-3]]>.08))
+            print('PCM Máster 1: remoto=%d ms anuncio=%d ms simultáneos=%d ms; monitor en Máster=%s' % (
+                len(master_rx_bins)*10,len(master_ads)*10,master_both*10,a.monitor_on_master),flush=True)
+            if not a.observe:
+                assert len(master_ads)>=43 and len(master_rx_bins)>=85
+                assert master_rx_bins[0]<master_ads[0]-10 and master_rx_bins[-1]>master_ads[-1]+10
+                assert master_both>=35 if a.monitor_on_master else master_both<=2
         if with_pips:
             # Ten-ms measurement bins straddle some attack/release edges.
             # Check each pulse and its spacing against the unchanged 5.5s
@@ -336,7 +371,15 @@ with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors
             mon_rx,mon_ad,_=np.linalg.norm(mon_fit.reshape(-1,3,2),axis=2).T
             both=int(np.sum((mon_rx>.08) & (mon_ad>.075)))*10
             print('monitor manual simultáneo',both,'ms; encoder simultáneo',inside*10,'ms',flush=True)
-            assert both>=350
+            if a.programme_monitor_muted:
+                assert np.sum(mon_ad>.075)<=2 and np.sum(mon_rx>.08)>=150
+            elif a.expect_monitor_mix:
+                assert both>=350
+            else:
+                mon_ads=np.flatnonzero(mon_ad>.075)
+                mon_remote=np.flatnonzero(mon_rx>.08)
+                assert len(mon_ads)>=43 and len(mon_remote)>=85
+                assert both<=40 and mon_remote[0]<mon_ads[0]-10 and mon_remote[-1]>mon_ads[-1]+10
         if not a.observe:
             if pips_collision:
                 assert not any(runtime_states), 'el pase que caduca nunca debe ocupar el runtime'
