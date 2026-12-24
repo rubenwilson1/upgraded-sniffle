@@ -4992,65 +4992,29 @@ class RadioScheduler(QDialog):
         h_f.addWidget(btn_browse)
 
         day_names = ("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo")
-        day_button = QPushButton()
-        date_button = QPushButton()
         time_button = QPushButton()
-        def refresh_schedule_buttons(times=None):
-            times = selected_times if times is None else times
-            day_summary = "Todos los días" if len(selected_days) == 7 else (", ".join(day_names[i] for i in selected_days) or "Ninguno")
-            hour_count = len({v[:2] for v in times})
-            suffixes = ", ".join(sorted({v[3:] for v in times}))
-            time_summary = (", ".join(times) or "Ninguna") if len(times) <= 3 else f"{hour_count} horas seleccionadas ({len(times)} horarios), minutos y segundos: {suffixes}"
-            dates_summary = "; " + str(len(selected_dates)) + " fechas; las fechas sustituyen a los días" if selected_dates else ""
-            day_button.setText("Seleccionar días... (" + day_summary + dates_summary + ")")
-            day_button.setAccessibleName(day_button.text())
-            date_button.setText("Fechas de emisión... (" + (str(len(selected_dates)) + " fechas; días de semana ignorados" if selected_dates else "Sin fechas específicas") + ")")
+        def refresh_schedule_buttons():
             active_count = sum(hour_active(rule) for rule in selected_schedules)
             inactive_count = len(selected_schedules) - active_count
-            time_button.setText(f"Gestionar horarios... ({active_count} activos, {inactive_count} desactivados)" if inactive_count
-                                else f"Gestionar horarios... ({active_count})")
+            date_summary = f"; {len(selected_dates)} fechas de emisión" if selected_dates else ""
+            state = (f"{active_count} activos, {inactive_count} desactivados" if inactive_count
+                     else str(active_count))
+            time_button.setText(f"Gestionar horarios... ({state}{date_summary})")
             time_button.setAccessibleName(time_button.text())
-        def edit_days():
-            child = QDialog(diag)
-            child.setWindowTitle("Seleccionar días de la semana")
-            layout = QVBoxLayout(child)
-            checks = []
-            day_buttons = []
-            for label, indices in (("Todos los días", range(7)), ("Desmarcar todos", ())):
-                button = QPushButton(label)
-                button.clicked.connect(lambda checked=False, ids=tuple(indices): [c.setChecked(i in ids) for i,c in enumerate(checks)])
-                layout.addWidget(button)
-            for i, name in enumerate(day_names):
-                check = QCheckBox(name)
-                check.setChecked(i in selected_days)
-                checks.append(check)
-                layout.addWidget(check)
-            dates_in_days = QPushButton()
-            dates_in_days.setText(date_button.text())
-            dates_in_days.setAccessibleName(dates_in_days.text())
-            def open_dates_from_days():
-                edit_dates()
-                dates_in_days.setText(date_button.text())
-                dates_in_days.setAccessibleName(dates_in_days.text())
-            dates_in_days.clicked.connect(open_dates_from_days)
-            layout.addWidget(dates_in_days)
-            buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-            def accept_days():
-                if not any(c.isChecked() for c in checks) and not selected_dates:
-                    QMessageBox.warning(child, "Días", "Seleccione al menos un día o añada fechas de emisión.")
-                    return
-                child.accept()
-            buttons.accepted.connect(accept_days)
-            buttons.rejected.connect(child.reject)
-            layout.addWidget(buttons)
-            if child.exec() == QDialog.Accepted:
-                selected_days[:] = [i for i,c in enumerate(checks) if c.isChecked()]
-                refresh_schedule_buttons()
-        def edit_dates():
-            child = QDialog(settings_dialog)
+
+        def date_label(values):
+            if not values:
+                return "Fechas de emisión... (Sin fechas específicas)"
+            count = len(values)
+            return f"Fechas de emisión... ({count} {'fecha' if count == 1 else 'fechas'}; días de semana ignorados)"
+
+        def edit_dates(parent, initial_dates):
+            child = QDialog(parent)
             child.setWindowTitle("Fechas de emisión")
             layout = QVBoxLayout(child)
-            layout.addWidget(QLabel("Las fechas completas sustituyen a los días de la semana."))
+            note = QLabel("Estas fechas se aplican a todos los horarios de este evento y sustituyen a los días de la semana.")
+            note.setWordWrap(True)
+            layout.addWidget(note)
             dates = MarkableList()
             dates.setSelectionMode(QListWidget.ExtendedSelection)
             dates.setAccessibleName("Fechas de emisión seleccionadas")
@@ -5059,7 +5023,7 @@ class RadioScheduler(QDialog):
             field.setDisplayFormat("dd/MM/yyyy")
             field.setAccessibleName("Fecha de emisión, día, mes y año")
             layout.addWidget(field)
-            chosen = set(selected_dates)
+            chosen = set(initial_dates)
             def refresh_dates():
                 dates.clear()
                 for value in sorted(chosen):
@@ -5094,9 +5058,7 @@ class RadioScheduler(QDialog):
             buttons.accepted.connect(child.accept)
             buttons.rejected.connect(child.reject)
             layout.addWidget(buttons)
-            if child.exec() == QDialog.Accepted:
-                selected_dates[:] = sorted(chosen)
-                refresh_schedule_buttons()
+            return sorted(chosen) if child.exec() == QDialog.Accepted else None
         def position_context(rules, at, second, days, dates):
             from planner_positions import reservation_context
             others = [ev for ev in self.audio_engine.scheduled_events
@@ -5114,6 +5076,26 @@ class RadioScheduler(QDialog):
             listing.setAccessibleName("Horarios del evento")
             layout.addWidget(listing)
             working = json.loads(json.dumps(selected_schedules))
+            working_dates = list(selected_dates)
+            dates_button = QPushButton()
+            dates_help = "Se aplica a todos los horarios de este evento. Con fechas, no hace falta marcar días."
+
+            def sync_date_button(button, values):
+                label = date_label(values)
+                button.setText(label)
+                button.setAccessibleName(label)
+                button.setAccessibleDescription(dates_help)
+
+            def edit_manager_dates():
+                chosen = edit_dates(child, working_dates)
+                if chosen is not None:
+                    working_dates[:] = chosen
+                    sync_date_button(dates_button, working_dates)
+                    refresh()
+
+            sync_date_button(dates_button, working_dates)
+            dates_button.clicked.connect(edit_manager_dates)
+            layout.addWidget(dates_button)
             note = QLabel('Marca varias filas con Espacio. Activar o desactivar no borra el horario ni cambia su posición.',child)
             note.setWordWrap(True)
             layout.addWidget(note)
@@ -5121,7 +5103,8 @@ class RadioScheduler(QDialog):
                 slot = rule.get("planner_position")
                 position_text = f" - Posición {slot}" if slot else ""
                 state = 'Activo' if hour_active(rule) else 'Desactivado'
-                return state + ' - ' + rule['time'] + ' - ' + ', '.join(day_names[d] for d in rule['days']) + position_text
+                scope = 'Por fechas de emisión' if working_dates else (', '.join(day_names[d] for d in rule['days']) or 'Sin días')
+                return state + ' - ' + rule['time'] + ' - ' + scope + position_text
             def refresh():
                 row = listing.currentRow()
                 listing.clear()
@@ -5187,6 +5170,7 @@ class RadioScheduler(QDialog):
                             values.append(int(part))
                     return sorted(values)
                 checks = []
+                staged_dates = list(working_dates)
                 for label, indices in (("Todos los días", range(7)), ("Desmarcar todos", ())):
                     button = QPushButton(label)
                     button.clicked.connect(lambda checked=False, ids=tuple(indices): [c.setChecked(i in ids) for i,c in enumerate(checks)])
@@ -5196,6 +5180,9 @@ class RadioScheduler(QDialog):
                     check.setChecked(d in old_rule["days"])
                     form.addRow(check)
                     checks.append(check)
+                dates_in_hour = QPushButton()
+                sync_date_button(dates_in_hour, staged_dates)
+                form.addRow(dates_in_hour)
                 position = QSpinBox()
                 position.setAccessibleName("Posición en este segundo del Planificador")
                 position.setRange(0, 2_147_483_647)
@@ -5218,7 +5205,7 @@ class RadioScheduler(QDialog):
                     scope = [d for d, check in enumerate(checks) if check.isChecked()]
                     normal = enabled.isChecked() and kind.currentText() == "Normal" and not immediate.isChecked()
                     single = normal and hours is not None and len(hours) == 1 and minutes is not None and len(minutes) == 1 and seconds is not None
-                    context = position_context(working, index, f"{hours[0]:02d}:{minutes[0]:02d}:{seconds:02d}", scope, selected_dates) if single else None
+                    context = position_context(working, index, f"{hours[0]:02d}:{minutes[0]:02d}:{seconds:02d}", scope, staged_dates) if single else None
                     visible = context is not None
                     position.setVisible(visible)
                     position_label.setVisible(visible)
@@ -5243,6 +5230,13 @@ class RadioScheduler(QDialog):
                 for check in checks:
                     check.toggled.connect(refresh_position)
                 position.valueChanged.connect(refresh_position)
+                def edit_hour_dates():
+                    chosen = edit_dates(sub, staged_dates)
+                    if chosen is not None:
+                        staged_dates[:] = chosen
+                        sync_date_button(dates_in_hour, staged_dates)
+                        refresh_position()
+                dates_in_hour.clicked.connect(edit_hour_dates)
                 refresh_position()
                 buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
                 def accept():
@@ -5259,8 +5253,8 @@ class RadioScheduler(QDialog):
                         QMessageBox.warning(sub, "Segundos", "Escriba los segundos con 2 dígitos, de 00 a 59. Ejemplo: 00.")
                         second_field.setFocus()
                         return
-                    if not any(c.isChecked() for c in checks) and not selected_dates:
-                        QMessageBox.warning(sub, "Horarios", "Seleccione al menos un día.")
+                    if not any(c.isChecked() for c in checks) and not staged_dates:
+                        QMessageBox.warning(sub, "Horarios", "Seleccione al menos un día o añada fechas de emisión.")
                         return
                     hours, minutes = parse_hour(), parse_minutes()
                     days = [d for d, check in enumerate(checks) if check.isChecked()]
@@ -5282,6 +5276,8 @@ class RadioScheduler(QDialog):
                 buttons.rejected.connect(sub.reject)
                 form.addRow(buttons)
                 if sub.exec() == QDialog.Accepted:
+                    working_dates[:] = staged_dates
+                    sync_date_button(dates_button, working_dates)
                     days_chosen = [i for i,c in enumerate(checks) if c.isChecked()]
                     new_rules = [{"time": f"{hour_value:02d}:{minute:02d}:{parse_seconds():02d}", "days": list(days_chosen)}
                                  for hour_value, minute in cartesian_pairs(parse_hour(), parse_minutes())]
@@ -5329,9 +5325,8 @@ class RadioScheduler(QDialog):
                 selected_schedules[:] = working
                 selected_times[:] = sorted({r["time"] for r in working})
                 selected_days[:] = sorted({d for r in working for d in r["days"]})
+                selected_dates[:] = working_dates
             refresh_schedule_buttons()
-        date_button.clicked.connect(edit_dates)
-        day_button.clicked.connect(edit_days)
         time_button.clicked.connect(edit_times)
         refresh_schedule_buttons()
         enabled = QCheckBox("Activar evento")

@@ -52,7 +52,7 @@ class PositionDialog(unittest.TestCase):
         klass = next(n for n in program.body if isinstance(n, ast.ClassDef) and n.name == 'RadioScheduler')
         editor = next(n for n in klass.body if isinstance(n, ast.FunctionDef) and n.name == '_add_event_dialog')
         nodes = [n for n in program.body if isinstance(n, ast.ClassDef) and n.name in ('DeleteKeyList', 'MarkableList')]
-        nodes += [n for n in editor.body if isinstance(n, ast.FunctionDef) and n.name in ('edit_times', 'position_context')]
+        nodes += [n for n in editor.body if isinstance(n, ast.FunctionDef) and n.name in ('edit_times', 'position_context', 'date_label', 'edit_dates')]
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), 'exec'), ns)
 
         def drive(dialog):
