@@ -8,6 +8,8 @@ from PySide6.QtWidgets import QApplication
 
 p=argparse.ArgumentParser(description='Protected clock -> scheduled news while automatic reception is active.')
 p.add_argument('--delayed',action='store_true')
+p.add_argument('--no-clock',action='store_true')
+p.add_argument('--following-event',action='store_true')
 p.add_argument('--blocked-before-fix',action='store_true')
 args=p.parse_args()
 with tempfile.TemporaryDirectory(prefix='srb-news-test-',ignore_cleanup_errors=True) as tmp:
@@ -39,12 +41,17 @@ with tempfile.TemporaryDirectory(prefix='srb-news-test-',ignore_cleanup_errors=T
         wave=(gain*np.sin(2*np.pi*freq*np.arange(round(seconds*fs))/fs)).astype(np.float32)
         return np.repeat(wave[:,None],2,axis=1)
     news=Path(tmp)/'informativo.wav';sf.write(news,tone(683,1.2),fs)
-    e.time_announcement_enabled=True;e.time_announcement_format=24
+    e.time_announcement_enabled=not args.no_clock;e.time_announcement_format=24
     e.time_announcement_folder=tmp;e.manual_time_folder='';e.automatic_time_minutes=[0];e.automatic_time_exclusions=[]
     e.time_fades['enabled']=False
     sf.write(Path(tmp)/'h01m00.wav',tone(1000,1),fs)
     now=datetime(2026,12,24,1,0);stamp=[now-timedelta(seconds=6)]
     e.informativo_events=[dict(name='Boletín independiente',action='Reproducir Archivo de Audio...',param=str(news),kind='Normal',schedules=[dict(time='01:00:00',days=[now.weekday()])],immediate=not args.delayed,_informativo_transfer='srb-fixture')]
+    if args.following_event:
+        after=Path(tmp)/'noches.wav';sf.write(after,tone(1201,.95),fs)
+        e.scheduled_events=[dict(name='Programa siguiente',action='Reproducir Archivo de Audio...',param=str(after),
+                                 kind='Normal',schedules=[dict(time='01:00:01',days=[now.weekday()])],
+                                 immediate=False,priority='Alta')]
     m.native_clock.now=lambda:stamp[0];m.native_clock.offset_us=lambda:0
     class Sink:
         _op_lock=threading.RLock();id='fixture';volume=100;processed=True;is_connected=True;auto_connect=False;send_metadata=False
@@ -67,27 +74,30 @@ with tempfile.TemporaryDirectory(prefix='srb-news-test-',ignore_cleanup_errors=T
     try:
         w._on_clock_tick();pump(.4)
         stamp[0]=now;w._on_clock_tick();pump(.6)
-        for i in range(10):
+        for i in range(17 if args.following_event else 10):
             stamp[0]=now+timedelta(seconds=.6+.2*i);w._on_clock_tick();pump(.2)
         def measure(blocks):
             pcm=np.concatenate(blocks);n=round(fs*.01);t=np.arange(n)/fs
-            basis=np.array([f(2*np.pi*hz*t) for hz in (317,683,1000) for f in (np.sin,np.cos)]).T
+            basis=np.array([f(2*np.pi*hz*t) for hz in (317,683,1000,1201) for f in (np.sin,np.cos)]).T
             fit=pcm[:len(pcm)//n*n].reshape(-1,n)@np.linalg.pinv(basis).T
-            rem,bulletin,pip=np.linalg.norm(fit.reshape(-1,3,2),axis=2).T
+            rem,bulletin,pip,after=np.linalg.norm(fit.reshape(-1,4,2),axis=2).T
             active=np.flatnonzero(bulletin>.075);remote=np.flatnonzero(rem>.08)
             speech=np.flatnonzero(pip>.055)
-            assert len(speech)>=96 and len(remote)>=17, (len(speech),len(remote))
+            assert ((len(speech)<=2) if args.no_clock else (len(speech)>=96)) and len(remote)>=17, (len(speech),len(remote))
+            later=np.flatnonzero(after>.075)
+            if args.following_event and len(active):
+                assert len(later)>=85 and active[-1]<=later[0]+1,(active,later)
             result=dict(voice_ms=int(len(speech)*10), bulletin_ms=int(len(active)*10),
                         overlap_ms=int(np.sum(rem[active[3:-3]]>.08)*10),
-                        first_bulletin_from_voice_ms=(int(active[0]-speech[-1])*10 if len(active) else None),
-                        remote_after_voice_ms=int(np.sum(remote > speech[-1]+3)*10))
+                        first_bulletin_from_voice_ms=(int(active[0]-speech[-1])*10 if len(active) and len(speech) else None),
+                        remote_after_voice_ms=int(np.sum(remote > (speech[-1]+3 if len(speech) else 0))*10))
             return result
         with lock:
             result=measure(dst)
         print('PCM INFORMATIVE/RECEIVER:',result,'automatic=',rc.automatic_active,
               'connection enabled=',rc.enabled,'pending=',len(w._pending_scheduled_events),flush=True)
         assert rc.enabled, 'the receiver link must not be shut down'
-        if args.delayed or args.blocked_before_fix:
+        if args.no_clock or args.blocked_before_fix:
             assert result['bulletin_ms']==0 and result['remote_after_voice_ms']>=1000
             assert rc.automatic_active and w._pending_event_dispatch_blocker()=='receptor remoto automático activo'
         else:

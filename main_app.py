@@ -11105,12 +11105,9 @@ class RadioAutomationMainWindow(QMainWindow):
         if self.relay_live:
             return "retransmisión en curso"
         if any(r.automatic_active for r in self.audio_engine.master_bus.remote_audio.receivers):
-            # A bulletin explicitly set to Immediate kept its turn behind the
-            # protected clock voice. The resumed receiver must not hold that
-            # turn indefinitely. The normal immediate dispatch cuts programme
-            # routing without disconnecting the receiver transport.
-            if not (first.get("_informativo_due") and first.get("_after_hourly_voice")
-                    and first.get("immediate") and first.get("kind", "Normal") == "Normal"):
+            # A normal bulletin that actually waited for the clock voice goes
+            # first once she finishes. Keep ordinary delayed passes unchanged.
+            if not first.get("_informativo_after_clock"):
                 return "receptor remoto automático activo"
         time_state = getattr(self, "_automatic_time_playback", None)
         if time_state is not None:
@@ -11653,6 +11650,9 @@ class RadioAutomationMainWindow(QMainWindow):
                 return False
         spare = next((other for other in e.principal_decks if other is not voice), None)
         overlap = max(0., min(float(e.time_fades.get('overlap', 0)),voice.duration_seconds))
+        if event.get("_informativo_after_clock") and self._automatic_remote_busy():
+            # Keep the end of the protected voice intact in this receiver handoff.
+            overlap = 0.0
         if spare is None or (overlap <= 0 and getattr(e.master_bus,'_ndriver',None) is None):
             return False
         release = self._hourly_pcm_release(voice, token, spare, overlap)
@@ -13310,7 +13310,13 @@ class RadioAutomationMainWindow(QMainWindow):
             priority_active = self._high_priority_pending() or any(
                 not ev.get("immediate") and native_scheduler.queued_event_priority(ev) for ev in matching_events)
             if self._protected_hourly_in_progress():
-                self._queue_pending_events(dict(ev, _after_hourly_voice=True) for ev in matching_events)
+                waiting_for_clock = []
+                for ev in matching_events:
+                    waiting = dict(ev, _after_hourly_voice=True)
+                    if ev.get("_informativo_due") and ev.get("kind", "Normal") == "Normal":
+                        waiting["_informativo_after_clock"] = True
+                    waiting_for_clock.append(waiting)
+                self._queue_pending_events(waiting_for_clock)
                 return bool(matching_events)
             # Normal pips must finish before a newly due relay may start.
             # Superposed pips do not put newly due relays in this wait.
@@ -14337,7 +14343,8 @@ class RadioAutomationMainWindow(QMainWindow):
             # Un resultado pendiente vuelve al mismo lugar, sin repetir descarga.
             self._queue_pending_events([ev], front=True)
             return
-        if delayed and not native_scheduler.queued_event_priority(ev) and self._high_priority_pending():
+        if (delayed and not ev.get("_informativo_after_clock")
+                and not native_scheduler.queued_event_priority(ev) and self._high_priority_pending()):
             self._queue_pending_events([ev])
             return
         if ev.get("action") in ("Activar recepción remota", "Desactivar recepción remota", "Activar todas las recepciones remotas", "Desactivar todas las recepciones remotas"):
@@ -14369,7 +14376,9 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         # All delayed non-overlay events must respect active programme playback.
         if (not overlay and not ev.get("immediate") and not ev.get("_manual_dispatch") and not ev.get("_crossfade_dispatch")
-                and ((self._programme_track_busy() and not ev.get("_queue_dispatch")) or self._automatic_remote_busy() or ev.get("_wait_for_tracks"))):
+                and ((self._programme_track_busy() and not ev.get("_queue_dispatch"))
+                     or (not ev.get("_informativo_after_clock") and self._automatic_remote_busy())
+                     or ev.get("_wait_for_tracks"))):
             logging.getLogger("programme").warning("Evento recolocado: nombre=%s motivo=ocupado programa=%s remoto=%s espera=%s", ev.get("name"), self._programme_track_busy(), self._automatic_remote_busy(), ev.get("_wait_for_tracks"))
             self._queue_pending_events([ev], front=True)
             return
