@@ -1,4 +1,4 @@
-name: Validar candidato dev Fundidos y Lego
+name: Validar juntas las correcciones de Publicidad e Informativo
 on:
   workflow_dispatch:
     inputs:
@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: isolated-voice-and-normal-pips-dev-646
+  group: isolated-integrado-dev-655
   cancel-in-progress: false
 jobs:
   programme-regression:
@@ -124,6 +124,18 @@ jobs:
           foreach ($name in 'libssl-3-x64.dll','libcrypto-3-x64.dll') {
             Copy-Item "$env:SRB_OPENSSL_ROOT\bin\$name" .
           }
+          $base = Join-Path $env:RUNNER_TEMP 'srb-exact-655-news-control'
+          git worktree add --detach $base 9c26c3311bd42ca5b67eafc83e10a91492556b0b
+          if ($LASTEXITCODE -ne 0) { throw 'Base pública 655 no disponible' }
+          Copy-Item srb_audio.dll,libssl-3-x64.dll,libcrypto-3-x64.dll $base
+          $env:SRB_TEST_SOURCE = $base
+          python -u packaging/diagnostics/informativo-receptor-inmediato.py --delayed --following-event --blocked-before-fix
+          if ($LASTEXITCODE -ne 0) { throw 'No se reprodujo la espera registrada en la 655' }
+          Remove-Item Env:SRB_TEST_SOURCE
+          python -u packaging/diagnostics/informativo-receptor-inmediato.py --delayed --following-event
+          if ($LASTEXITCODE -ne 0) { throw 'El informativo retardado no tuvo paso tras la locución' }
+          python -u packaging/diagnostics/informativo-receptor-inmediato.py --delayed --no-clock
+          if ($LASTEXITCODE -ne 0) { throw 'Cambió Retardado fuera del relevo de la locución' }
           python -m unittest discover -s native_audio -p "test_*.py" -v
           if ($LASTEXITCODE -ne 0) { throw 'Pruebas audio nativo' }
       - name: Probar atajo y acción de tonos con PCM de publicidad aislado
@@ -345,6 +357,30 @@ jobs:
             python -u packaging/diagnostics/pitidos-retransmision-pcm.py $case
             if ($LASTEXITCODE -ne 0) { throw "PCM de reloj y retransmisión: $case" }
           }
+      - name: Validar PCM de publicidad inmediata, monitor e informativo tras locución
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONUTF8: '1'
+        run: |
+          python -u packaging/diagnostics/publicidad-retransmision-pcm.py planificador-previo --delete-before-25 --follow-55 --loopback-relay
+          if ($LASTEXITCODE -ne 0) { throw 'Publicidad válida de :25 y :55 con retransmisión' }
+          python -u packaging/diagnostics/publicidad-receptor-pcm.py monitor-manual-25 --capture-master
+          if ($LASTEXITCODE -ne 0) { throw 'Monitor remoto independiente del codificador y Máster 1' }
+          python -u packaging/diagnostics/informativo-receptor-inmediato.py
+          if ($LASTEXITCODE -ne 0) { throw 'Relevo inmediato sin reaparecer el audio remoto' }
+          python -u packaging/diagnostics/informativo-receptor-inmediato.py --delayed --following-event
+          if ($LASTEXITCODE -ne 0) { throw 'Relevo de Retardado tras la locución y antes del siguiente programa' }
+      - name: Medir en PCM los días y minutos de Publicidad
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          foreach ($probe in @('23 19 25','24 00 25','24 19 25','24 19 55','25 19 25','25 19 55','26 07 25','26 07 55')) {
+            $d,$h,$m = $probe -split ' '
+            python -u packaging/diagnostics/publicidad-minutos-pcm.py inmediato --day $d --hour $h --minute $m
+            if ($LASTEXITCODE -ne 0) { throw "PCM de Minutos: $probe" }
+          }
       - name: Crear instalador
         shell: pwsh
         run: |
@@ -431,6 +467,13 @@ jobs:
           Invoke-WebRequest -Uri 'https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v1.70.646-dev/ServiciosRadioBroadcaster_Setup_DEV.exe' -OutFile $baseline -TimeoutSec 180
           $candidate = (Get-Item 'installer-output/ServiciosRadioBroadcaster_Setup_DEV.exe').FullName
           ./packaging/diagnostics/dev-614-roundtrip.ps1 -Baseline $baseline -BaselineVersion 1.70.646-dev -BaselineCommit a5c4a5358853e43a3bfe96b4c1896dd75e956b13 -BaselineHash 345c484c544446f197bce2bd35ea10a576f9988b7ca1e9640708fea3bcabb51e -Candidate $candidate -CandidateVersion $env:SRB_VERSION -CandidateCommit $env:GITHUB_SHA
+      - name: Probar actualización y reversión desde la 655 pública exacta
+        shell: pwsh
+        run: |
+          $baseline = Join-Path $env:RUNNER_TEMP 'srb-exact-655.exe'
+          Invoke-WebRequest -Uri 'https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v1.70.655-dev/ServiciosRadioBroadcaster_Setup_DEV.exe' -OutFile $baseline -TimeoutSec 180
+          $candidate = (Get-Item 'installer-output/ServiciosRadioBroadcaster_Setup_DEV.exe').FullName
+          ./packaging/diagnostics/dev-614-roundtrip.ps1 -Baseline $baseline -BaselineVersion 1.70.655-dev -BaselineCommit 9c26c3311bd42ca5b67eafc83e10a91492556b0b -BaselineHash 2bbcee8b5dc87c00e330011cb7c29b90bb6c5e9989b616aefc17f3afbe8e2ab7 -Candidate $candidate -CandidateVersion $env:SRB_VERSION -CandidateCommit $env:GITHUB_SHA
       - name: Cifrar el instalador para entrega privada
         shell: pwsh
         env:
