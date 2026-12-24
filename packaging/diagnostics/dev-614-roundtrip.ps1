@@ -94,7 +94,7 @@ try {
                remote_audio=@{receivers=@(@{name='Receptor sintético';bitrate=2001282;buffer_ms=200})};
                system=@{playlist_autoplay=$false;development_updates=$false;start_minimized=$false;
                         enlatados=@{enabled=$false;shows=@()}}}
-    if ($BaselineVersion -eq '1.70.646-dev') {
+    if ($BaselineVersion -in @('1.70.646-dev','1.70.655-dev')) {
         $state.folder_fades[0].overlap = .65
         $state.folder_fades[0].out = .65
         $state.system.publicidad_enabled = $false
@@ -116,7 +116,7 @@ try {
     }
     $adsJson = Join-Path $profile 'publicidad-borrador.json'
     $adsHash = $null
-    if ($BaselineVersion -eq '1.70.646-dev') {
+    if ($BaselineVersion -in @('1.70.646-dev','1.70.655-dev')) {
         # Existing advertising setup stays byte-for-byte unchanged; the profile
         # above keeps advertising disabled and the firewall blocks all emission.
         [IO.File]::WriteAllText($adsJson, '{"spots":[],"times":[{"name":"Pase sintético","days":"1,2,3,4,5,6,7","time":"19:25:00","immediate":true}],"block":{"actions":[{"kind":"MF","value":"11","after":1}],"exclusions":{"dates":["2026-12-27"],"days":[],"hours":[2]}},"fillers":[],"general":[]}')
