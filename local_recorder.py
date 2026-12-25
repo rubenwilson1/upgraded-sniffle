@@ -22,6 +22,7 @@ class LocalRecorder:
         self._native_writer = None
         self._lock = threading.Lock()
         self._frames_written = 0
+        self._session_frames = 0
         self._batch = np.empty((8192, 2), dtype=np.float32)
         self._batch_frames = 0
         self._ready = threading.Condition(self._lock)
@@ -53,9 +54,15 @@ class LocalRecorder:
                 self._dropped_frames = 0
                 self._worker = threading.Thread(target=self._writer_loop, daemon=True, name='LocalRecorderWriter')
                 with self._lock:
+                    self._session_frames = 0
                     self.is_recording = True
                 self._worker.start()
             return result
+
+    def recorded_seconds(self):
+        """Whole seconds accepted by the writer in this active session."""
+        with self._lock:
+            return self._session_frames // self.sample_rate if self.is_recording else None
 
     def _open_recording(self, rec_format=None, rec_bitrate=None):
         if rec_format:
@@ -202,6 +209,7 @@ class LocalRecorder:
                         written = self._native_writer.write(data, pos, limit)
                         if written:
                             self._frames_written += written
+                            self._session_frames += written
                             pos += written
                             continue
                         self._rotate_file()
@@ -215,11 +223,13 @@ class LocalRecorder:
                     if self._batch_frames == 0 and n == len(self._batch):
                         self._soundfile.write(data[pos:pos+n])
                         self._frames_written += n
+                        self._session_frames += n
                         pos += n
                         continue
                     self._batch[self._batch_frames:self._batch_frames + n] = data[pos:pos + n]
                     self._batch_frames += n
                     self._frames_written += n
+                    self._session_frames += n
                     pos += n
                     if self._batch_frames == len(self._batch):
                         self._flush_batch()
