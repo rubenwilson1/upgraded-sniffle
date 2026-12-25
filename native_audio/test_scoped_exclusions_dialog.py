@@ -1,5 +1,7 @@
 import datetime as dt
 import os
+from pathlib import Path
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -48,6 +50,18 @@ class ScopedEditors(unittest.TestCase):
         self.assertEqual(legacy,{'hours':[2],'days':[],'dates':[]})
 
     def test_publicidad_minutes_precise_date_and_keyboard_roundtrip(self):
+        root = Path(__file__).resolve().parents[1]
+        env = dict(os.environ, QT_QPA_PLATFORM='offscreen')
+        env['PYTHONPATH'] = os.pathsep.join(filter(None, (str(root), env.get('PYTHONPATH'))))
+        # Modal dialog keyboard callbacks must not share the Qt event queue with
+        # previous full application tests or their deferred widget cleanup.
+        result = subprocess.run([sys.executable, '-X', 'faulthandler', str(Path(__file__).resolve())],
+                                cwd=root, env=env, capture_output=True, text=True,
+                                encoding='utf-8', errors='replace', timeout=25)
+        self.assertEqual(result.returncode, 0, result.stdout + '\n' + result.stderr)
+        self.assertIn('PASS publicidad date, minute and keyboard roundtrip', result.stdout)
+
+    def _assert_publicidad_minutes_precise_date_and_keyboard_roundtrip(self):
         legacy = {'hours': [2], 'days': [6], 'dates': ['2026-12-27']}
         editor = ExclusionsDialog(None, 'Publicidad', legacy, allow_minutes=True)
         editor.show()
@@ -110,3 +124,11 @@ class ScopedEditors(unittest.TestCase):
         snap = os.environ.get('SRB_FEED_SNAPSHOT')
         if snap:
             editor.show(); self.app.processEvents(); editor.grab().save(snap)
+
+
+if __name__ == '__main__':
+    suite = unittest.TestSuite([ScopedEditors('_assert_publicidad_minutes_precise_date_and_keyboard_roundtrip')])
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    if result.wasSuccessful():
+        print('PASS publicidad date, minute and keyboard roundtrip', flush=True)
+    raise SystemExit(0 if result.wasSuccessful() else 1)
