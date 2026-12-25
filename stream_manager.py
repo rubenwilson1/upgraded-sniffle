@@ -6,7 +6,8 @@ import subprocess
 import threading
 import time
 import queue
-import logging
+import re
+from icy_relay import LegacyIcyFeed, legacy_source
 from player import find_ffmpeg, encode_url_credentials, split_url_credentials
 import numpy as np
 from native_mixer import relay_silence, RelayPacer, relay_fade_inplace, NativeRelayBuffer, NativeBlockingOutput, stop_ffmpeg
@@ -109,6 +110,8 @@ class PersistentURLStreamManager:
             self.connection_detector.reset()
         fast_probe = True
         first_attempt = True
+        use_icy = False
+        icy_source = legacy_source(url)
         while not self.stop_event.is_set():
             if waiting and time.monotonic() >= deadline:
                 break
@@ -119,23 +122,59 @@ class PersistentURLStreamManager:
             proc = None
             native_blocks = None
             reader_thread = None
+            metadata_thread = None
+            icy_feed = None
+            icy_thread = None
+            failure = {}
             started = time.monotonic()
             decoded = False
             try:
                 probe = ["-probesize", "8192", "-analyzeduration", "150000", "-fpsprobesize", "0"] if fast_probe else []
-                proc = subprocess.Popen([find_ffmpeg() or "ffmpeg", "-nostdin", "-loglevel", "info", "-rw_timeout", "5000000", *probe, *(["-auth_type", "basic"] if split_url_credentials(url)[1] is not None else []), "-i", encode_url_credentials(url), "-vn", "-f", "f32le", "-ac", "2", "-ar", "44100", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                if use_icy:
+                    icy_feed = LegacyIcyFeed(icy_source)
+                    input_args = ["-f", "mp3", "-i", "pipe:0"]
+                else:
+                    auth = ["-auth_type", "basic"] if split_url_credentials(url)[1] is not None else []
+                    input_args = [*auth, "-i", encode_url_credentials(url)]
+                use_icy = False
+                proc = subprocess.Popen([find_ffmpeg() or "ffmpeg", "-nostdin", "-loglevel", "info", "-rw_timeout", "5000000", *probe, *input_args, "-vn", "-f", "f32le", "-ac", "2", "-ar", "44100", "pipe:1"], stdin=subprocess.PIPE if icy_feed else None, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 self.process = proc
                 if self.stop_event.is_set():
                     break
-                def read_metadata(p=proc):
+                if icy_feed:
+                    feed = icy_feed
+                    def pump_icy(p=proc, source=feed):
+                        def update_title(title):
+                            if self.process is p and not self.stop_event.is_set():
+                                self.stream_title = title
+                        try:
+                            source.pump(p.stdin, update_title)
+                        except Exception as exc:
+                            if self.process is p and not self.stop_event.is_set():
+                                # Never write a URL, a remote status string or credentials to the log.
+                                if type(exc) is ValueError:
+                                    logging.warning("Retransmisión ICY: %s", exc.args[0] if exc.args and exc.args[0] in (
+                                        "la respuesta no es ICY 200 OK", "la respuesta ICY no es audio/mpeg", "intervalo de metadatos ICY inválido") else "datos no válidos")
+                                else:
+                                    logging.warning("Retransmisión ICY: %s (código %s)", type(exc).__name__, getattr(exc, "errno", None))
+                    icy_thread = threading.Thread(target=pump_icy, daemon=True)
+                    icy_thread.start()
+                def read_metadata(p=proc, reason=failure):
                     for raw in iter(p.stderr.readline, b""):
                         line = raw.decode("utf-8", errors="replace").strip()
+                        if line.startswith("[http") and line.endswith("Malformed HTTP status line."):
+                            reason["status_line"] = True
+                        elif line.startswith("[http"):
+                            code = re.search(r"\] HTTP error ([45][0-9]{2})(?:\s|$)", line)
+                            if code:
+                                reason["http_code"] = code.group(1)
                         if self.process is p and "StreamTitle=" in line:
                             title = line.split("StreamTitle=", 1)[1].strip()
                             self.stream_title = title.strip("\"\'; ")
                         elif self.process is p and "icy-title" in line.lower() and ":" in line:
                             self.stream_title = line.split(":", 1)[1].strip()
-                threading.Thread(target=read_metadata, daemon=True).start()
+                metadata_thread = threading.Thread(target=read_metadata, daemon=True)
+                metadata_thread.start()
                 if self.detector:
                     self.detector.reset()
                 if waiting and self.connection_detector:
@@ -291,12 +330,22 @@ class PersistentURLStreamManager:
                     if decoded:
                         logging.warning("Retransmisión sin datos durante 5 segundos; reconectando")
                     elif connect_fail:
-                        logging.warning("Retransmisión: la fuente cerró la conexión al arrancar; reconectando")
+                        if metadata_thread is not None:
+                            metadata_thread.join(timeout=.2)
+                        if failure.get("status_line"):
+                            detail = "Malformed HTTP status line"
+                            use_icy = icy_feed is None and icy_source is not None
+                        elif failure.get("http_code"):
+                            detail = "HTTP " + failure["http_code"]
+                        else:
+                            detail = "sin PCM inicial"
+                        logging.warning("Retransmisión: FFmpeg terminó al arrancar (%s; código %s); %s",
+                                        detail, proc.poll(), "probando ICY clásico" if use_icy else "reconectando")
                     else:
                         logging.warning("Retransmisión: la fuente no envía datos al arrancar; reconectando")
                     if decoded and not waiting:
                         self.state_callback("silence")
-                    if not decoded:
+                    if not decoded and not use_icy:
                         fast_probe = False
                 if self._fade_requested.is_set():
                     self.stop_event.set()
@@ -312,14 +361,25 @@ class PersistentURLStreamManager:
                 if native_blocks is not None:
                     native_blocks.close()
                 self.bus.clear_source("relay")
+                if icy_feed:
+                    icy_feed.close()
                 if proc:
                     try:
                         stop_ffmpeg(proc)
                     except Exception:
                         logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                         pass
+                if icy_thread is not None:
+                    icy_thread.join(timeout=.2)
                 if reader_thread is not None:
                     reader_thread.join(timeout=.2)
+                if metadata_thread is not None:
+                    metadata_thread.join(timeout=.2)
+                if proc:
+                    for pipe, worker in ((proc.stdout, reader_thread), (proc.stderr, metadata_thread),
+                                         (proc.stdin, icy_thread)):
+                        if pipe is not None and (worker is None or not worker.is_alive()):
+                            pipe.close()
                 self.process = None
             self.stop_event.wait(1)
         self._pacer = None
