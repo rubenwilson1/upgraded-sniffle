@@ -1,5 +1,8 @@
 """Windows registration and real Qt message dispatcher, without injecting keys."""
 import ctypes
+import os
+from pathlib import Path
+import subprocess
 import sys
 import unittest
 
@@ -7,6 +10,20 @@ import unittest
 @unittest.skipUnless(sys.platform == "win32", "Win32 hotkey integration")
 class WindowsHideHotkeyTests(unittest.TestCase):
     def test_registered_fixed_hotkey_reaches_qt_window(self):
+        # A fresh QApplication keeps stale native event filters and Qt
+        # objects from the larger discovery run out of this real Win32 check.
+        root = Path(__file__).resolve().parents[1]
+        env = dict(os.environ, PYTHONUTF8='1')
+        env.pop('QT_QPA_PLATFORM', None)
+        proof = subprocess.run([sys.executable, '-X', 'faulthandler', '-u',
+                                str(Path(__file__).resolve())], cwd=root, env=env,
+                               capture_output=True, text=True, encoding='utf-8',
+                               errors='replace', timeout=20)
+        print(proof.stdout + proof.stderr, flush=True)
+        self.assertEqual(proof.returncode, 0, proof.stdout + proof.stderr)
+        self.assertIn('PASS native registered Ctrl+Shift+H', proof.stdout)
+
+    def check_native_registered_hotkey(self):
         from ctypes import wintypes
         from PySide6.QtCore import QCoreApplication, QEventLoop, QTimer
         from PySide6.QtGui import QGuiApplication
@@ -40,3 +57,11 @@ class WindowsHideHotkeyTests(unittest.TestCase):
             self.assertEqual(received, [True], "Qt did not dispatch WM_HOTKEY")
         finally:
             hotkey.shutdown()
+        print('PASS native registered Ctrl+Shift+H', flush=True)
+
+
+if __name__ == '__main__':
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    case = WindowsHideHotkeyTests('check_native_registered_hotkey')
+    ok = unittest.TextTestRunner(verbosity=2).run(case).wasSuccessful()
+    sys.exit(0 if ok else 1)
