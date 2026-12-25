@@ -1,3 +1,4 @@
+from pathlib import Path
 import re
 import unittest
 
@@ -7,7 +8,7 @@ class HourlyEventCrossfadeTests(unittest.TestCase):
     otro deck de Principal (como una canción), no al final con arranque en frío."""
 
     def setUp(self):
-        self.src = open("main_app.py", encoding="utf-8").read()
+        self.src = Path("main_app.py").read_text(encoding="utf-8")
 
     def _method(self, name):
         match = re.search(rf"\n    def {name}\(self[^\n]*\n(.*?)(?=\n    def |\nclass |\Z)",
@@ -16,10 +17,28 @@ class HourlyEventCrossfadeTests(unittest.TestCase):
         return match.group(1)
 
     def test_transition_ready_desenvia_eventos_en_solape(self):
-        body = self._method("_transition_ready")
-        self.assertIn("_crossfade_dispatch=True", body)
-        hourly_branch = body.index('if hourly and deck_num == e.player_principal.deck_num')
-        self.assertLess(body.index("_crossfade_dispatch=True"), hourly_branch)
+        from test_finish_dispatches_pending_event import TransitionCrossfadeEventTests
+
+        harness = TransitionCrossfadeEventTests()
+        harness.setUp()
+        for deck_num in (1, 5):
+            with self.subTest(deck=deck_num):
+                obj, calls = harness.make_obj()
+                engine = obj.audio_engine
+                principal = next(deck for deck in engine.principal_decks if deck.deck_num == deck_num)
+                engine.player_principal = principal
+                principal.is_playing = True
+                engine.time_fades["overlap"] = .75
+                obj._time_fade_token = (principal, principal._play_token)
+                engine.player_sintonias.is_playing = True
+                harness.fn(obj, 2, engine.player_sintonias._play_token)
+                self.assertEqual(calls, [])
+                self.assertEqual(len(obj._pending_scheduled_events), 1)
+                harness.fn(obj, deck_num, principal._play_token)
+                self.assertEqual([(event["name"], event.get("_crossfade_dispatch")) for event in calls],
+                                 [("boletín informativo", True)])
+                self.assertFalse(obj._pending_scheduled_events)
+                self.assertTrue(engine.player_sintonias.is_playing)
 
     def test_evento_en_solape_no_se_recuela_por_pista_ocupada(self):
         body = self._method("_execute_scheduled_event")
