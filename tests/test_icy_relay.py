@@ -1,4 +1,5 @@
 """Loopback-only acceptance of a SHOUTcast v1 listener response."""
+import datetime
 import http.client
 import io
 import logging
@@ -15,7 +16,10 @@ from unittest.mock import patch
 import numpy as np
 
 from icy_relay import LegacyIcyFeed, legacy_source
-from remote_identity import ensure_identity
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 from stream_manager import PersistentURLStreamManager
 
 
@@ -28,7 +32,8 @@ class StreamServer(socketserver.ThreadingTCPServer):
         if self.tls:
             try:
                 sock = self.tls.wrap_socket(sock, server_side=True)
-            except OSError:
+            except OSError as exc:
+                self.tls_errors.append(str(exc))
                 sock.close()
                 raise
         return sock, addr
@@ -89,6 +94,7 @@ class IcyRelayTest(unittest.TestCase):
     def server(self, status, content_type=b"audio/mpeg", *, metaint="none", body=None, tls=None, continuous=False):
         srv = StreamServer(("127.0.0.1", 0), StreamHandler)
         srv.tls = tls
+        srv.tls_errors = []
         srv.done = threading.Event()
         srv.requests = []
         srv.head = status + b"\r\nContent-Type: " + content_type + b"\r\nConnection: close\r\n"
@@ -105,7 +111,8 @@ class IcyRelayTest(unittest.TestCase):
             srv.server_close()
             th.join(1)
         self.addCleanup(stop)
-        return srv, f"{'https' if tls else 'http'}://127.0.0.1:{srv.server_address[1]}/;"
+        host = "localhost" if tls else "127.0.0.1"
+        return srv, f"{'https' if tls else 'http'}://{host}:{srv.server_address[1]}/;"
 
     def play(self, url):
         bus = CapturedBus()
@@ -131,13 +138,33 @@ class IcyRelayTest(unittest.TestCase):
 
     def test_normal_http_and_https_use_ffmpeg_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:
-            ident = ensure_identity(Path(tmp) / "loopback", hostname="127.0.0.1")
+            # Simple RSA/SAN test identity for GnuTLS clients, no machine trust edits.
+            key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+            name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+            now = datetime.datetime.now(datetime.timezone.utc)
+            cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+                    .public_key(key.public_key()).serial_number(x509.random_serial_number())
+                    .not_valid_before(now - datetime.timedelta(minutes=5))
+                    .not_valid_after(now + datetime.timedelta(days=1))
+                    .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False)
+                    .sign(key, hashes.SHA256()))
+            cert_path, key_path = Path(tmp) / "cert.pem", Path(tmp) / "key.pem"
+            cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+            key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            context.load_cert_chain(ident["certificate"], ident["private_key"])
+            context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_2
+            context.load_cert_chain(cert_path, key_path)
             for tls in (None, context):
                 with self.subTest(https=bool(tls)):
                     srv, url = self.server(b"HTTP/1.1 200 OK", tls=tls, continuous=True)
-                    self.play(url)
+                    try:
+                        self.play(url)
+                    except AssertionError as err:
+                        probe = subprocess.run([self.ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "debug",
+                            "-rw_timeout", "5000000", "-i", url, "-t", "1", "-f", "null", "-"],
+                            capture_output=True, text=True, timeout=12)
+                        raise AssertionError(f"{err}, TLS fixture={srv.tls_errors}, FFmpeg={probe.stderr[-6000:]}") from err
                     self.assertEqual(len(srv.requests), 1)
                     self.assertFalse(any(b"ServiciosRadioBroadcaster" in x for x in srv.requests[0]))
 
