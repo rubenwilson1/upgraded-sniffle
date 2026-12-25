@@ -9,7 +9,7 @@ import time
 from unittest.mock import patch
 
 import numpy as np
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRect, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QLineEdit
 import soundfile as sf
@@ -64,6 +64,7 @@ with tempfile.TemporaryDirectory(prefix='srb-rec-elapsed-', ignore_cleanup_error
         deadline = time.monotonic() + timeout
         while not predicate() and time.monotonic() < deadline:
             app.processEvents()
+            window._update_record_button()
             time.sleep(.005)
         assert predicate(), (spoken, recorder.recorded_seconds())
     def press(mod=Qt.NoModifier):
@@ -80,6 +81,8 @@ with tempfile.TemporaryDirectory(prefix='srb-rec-elapsed-', ignore_cleanup_error
         window.deck_principal_list.setFocus()
         pump_until(lambda: window.isActiveWindow() and window.deck_principal_list.hasFocus())
         query('No hay ninguna grabación en curso')
+        label = window._record_duration_label
+        assert label.isHidden() and label.focusPolicy() == Qt.NoFocus
         assert not list(Path(recorder.output_dir).glob('*.wav'))
         window._playlist_replace([str(track)], None, window.deck_principal_list, announce=False)
         window.deck_principal_list.setCurrentRow(0)
@@ -93,8 +96,18 @@ with tempfile.TemporaryDirectory(prefix='srb-rec-elapsed-', ignore_cleanup_error
         assert recorder.is_recording and recorder.current_file != opened
         pump_until(lambda: recorder.recorded_seconds() == 2)
         query('Tiempo grabado: 2 segundos')
+        window._update_record_button()
+        app.processEvents()
+        assert label.isVisible() and label.text() == 'Tiempo grabado: 00:00:02', label.text()
+        assert label.geometry().left() > window.btn_record.geometry().right()
+        if shot := os.environ.get('SRB_RECORDING_DURATION_SCREENSHOT'):
+            button = window.btn_record
+            size = window.size()
+            y = button.mapTo(window, button.rect().topLeft()).y()
+            grab_rect = QRect(0, max(0, y - 46), size.width(), min(110, size.height() - max(0, y - 46)))
+            assert window.grab(grab_rect).save(shot)
         press()
-        assert not recorder.is_recording
+        assert not recorder.is_recording and label.isHidden()
         query('No hay ninguna grabación en curso')
         parts = sorted(Path(recorder.output_dir).glob('*.wav'))
         assert len(parts) >= 3 and all(sf.info(p).samplerate == fs for p in parts), parts
@@ -133,7 +146,7 @@ with tempfile.TemporaryDirectory(prefix='srb-rec-elapsed-', ignore_cleanup_error
         app.processEvents()
         assert not spoken and not recorder.is_recording
         dialog.close()
-        print('PASS Mayús+R grabación: tecla real, WAV escrito y dividido, sesión nueva, grabación automática y sin grabación', mode, flush=True)
+        print('PASS Mayús+R grabación: tecla real, WAV escrito y dividido, sesión nueva, grabación automática y sin grabación; contador visible fuera de Tab', mode, flush=True)
     finally:
         encoder_manager.encoders = []
         engine.shutdown()
