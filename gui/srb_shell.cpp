@@ -45,6 +45,7 @@
 #include <QMenu>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QGridLayout>
 #include <QListWidget>
 #include <QMainWindow>
 #include <QMenuBar>
@@ -3359,8 +3360,9 @@ Activa los dispositivos de Master 1, Master 2, Monitor 1, Monitor 2 y preescucha
 Ajusta sus volúmenes independientes.
 En Salidas, Enrrutado, selecciona las entradas y efectos de cada salida.
 Cada micrófono y línea dispone de volumen y preamplificación manual en dB.
-Ctrl+Mayús+1 a 4 activa o desactiva los micrófonos 1 a 4.
-Ctrl+Mayús+5 a 8 controla las líneas de entrada 1 a 4.
+Alt+RePág selecciona la zona de micrófonos y Alt+AvPág la zona de líneas.
+Ctrl+Mayús+1 a 0 activa o desactiva la entrada de ese número en la zona elegida (0 es la entrada 10).
+El menú Herramientas > Zona de entradas también permite cambiar de zona sin abrir ni cerrar ninguna entrada.
 M alterna la atenuación manual.
 
 4.
@@ -6433,28 +6435,32 @@ public:
         connect(preview_sc, &QShortcut::activated, this, [this] {
             if (!typing_focus()) toggle_preview();
         });
-        // Entradas en directo (presentador): Ctrl+Mayús+1..4 abren o
-        // cierran los micrófonos 1-4 y Ctrl+Mayús+5..8 las líneas 1-4,
-        // como la app actual.
-        for (int i = 0; i < 4; ++i) {
-            auto mic = std::make_unique<LiveInput>();
-            mic->kind = QStringLiteral("mic");
-            mic->index = i + 1;
-            inputs_.push_back(std::move(mic));
+        // La zona solo selecciona el destino de las teclas, nunca los flujos abiertos.
+        for (int bank = 0; bank < 2; ++bank) {
+            for (int i = 0; i < kInputsPerBank; ++i) {
+                auto input = std::make_unique<LiveInput>();
+                input->kind = bank == 0 ? QStringLiteral("mic") : QStringLiteral("line");
+                input->index = i + 1;
+                inputs_.push_back(std::move(input));
+            }
         }
-        for (int i = 0; i < 4; ++i) {
-            auto line = std::make_unique<LiveInput>();
-            line->kind = QStringLiteral("line");
-            line->index = i + 1;
-            inputs_.push_back(std::move(line));
-        }
-        for (int i = 0; i < 8; ++i) {
-            auto* in_sc = new QShortcut(
-                QKeySequence(QStringLiteral("Ctrl+Shift+%1").arg(i + 1)), this);
-            connect(in_sc, &QShortcut::activated, this, [this, i] {
-                if (!typing_focus()) toggle_input(i);
+        for (int bank = 0; bank < 2; ++bank) {
+            auto* sc = new QShortcut(QKeySequence(bank == 0 ? QStringLiteral("Alt+PgUp")
+                                                           : QStringLiteral("Alt+PgDown")), this);
+            sc->setAutoRepeat(false);
+            connect(sc, &QShortcut::activated, this, [this, bank] {
+                if (!typing_focus() && !QApplication::activeModalWidget()) select_input_bank(bank);
             });
         }
+        for (int i = 0; i < kInputsPerBank; ++i) {
+            auto* sc = new QShortcut(QKeySequence(input_shortcut(i + 1)), this);
+            sc->setAutoRepeat(false);
+            connect(sc, &QShortcut::activated, this, [this, i] {
+                if (!typing_focus() && !QApplication::activeModalWidget())
+                    toggle_input(input_slot(input_bank_, i + 1));
+            });
+        }
+        refresh_input_buttons();
         refresh_inputs_cfg();
         // Con el micro abierto, un latido lento reaplica "silenciar al
         // abrir el micrófono" a los decks que empiezan después.
@@ -10377,6 +10383,34 @@ public:
     }
 
     QString entradas_selftest() {
+        if (int(inputs_.size()) != kLiveInputCount || input_bank_ != 0 || !input_bank_label_ ||
+            !input_bank_actions_[0] || !input_bank_actions_[1])
+            return QStringLiteral("fallo: entradas iniciales");
+        for (int bank = 0; bank < 2; ++bank) {
+            for (int n = 1; n <= kInputsPerBank; ++n) {
+                const int slot = input_slot(bank, n);
+                const auto& in = *inputs_[slot];
+                const auto kind = bank == 0 ? QStringLiteral("mic") : QStringLiteral("line");
+                if (in.kind != kind || in.index != n || in.active.load() || !input_buttons_[slot] ||
+                    input_shortcut(n) != QStringLiteral("Ctrl+Shift+%1").arg(n == 10 ? 0 : n))
+                    return QStringLiteral("fallo: posición de entrada");
+            }
+        }
+        // Marcas sintéticas bien separadas: cambiar de zona no toca el audio.
+        auto& mic10 = *inputs_[input_slot(0, 10)];
+        auto& line1 = *inputs_[input_slot(1, 1)];
+        mic10.active.store(true);
+        line1.active.store(true);
+        select_input_bank(1, false);
+        const bool kept = mic10.active.load() && line1.active.load() &&
+            !inputs_[input_slot(1, 10)]->active.load() && input_bank_ == 1 &&
+            input_bank_label_->accessibleName() == input_bank_name(1) &&
+            input_bank_actions_[1]->isChecked() && !input_bank_actions_[0]->isChecked();
+        mic10.active.store(false);
+        line1.active.store(false);
+        select_input_bank(0, false);
+        if (!kept || input_bank_ != 0 || !input_bank_actions_[0]->isChecked())
+            return QStringLiteral("fallo: conmutación de zona");
         // Ganancia de entrada: volumen (0-200 %) por preamplificación en dB,
         // con los límites de la app actual (-24..24 dB, 0..200 %).
         if (qAbs(input_gain(100, 0) - 1.0) > 1e-9)
@@ -10481,15 +10515,67 @@ public:
     }
 
     // ── Entradas en directo (presentador) ──────────────────────────────
-    // Micrófonos 1-4 y líneas 1-4 con captura nativa, volumen y
+    // Micrófonos 1-10 y líneas 1-10 con captura nativa, volumen y
     // preamplificación, enrutado por salida, envío al bus de emisión,
     // ducking por voz y "silenciar al abrir el micrófono", como la app
     // actual. La configuración vive en audio.mics / audio.lines /
     // audio.output_routes / audio.mute_on_mic / audio.ducking_*.
 
+    static constexpr int kInputsPerBank = 10;
+    static constexpr int kLiveInputCount = 2 * kInputsPerBank;
+
+    static int input_slot(int bank, int number) {
+        return bank * kInputsPerBank + number - 1;
+    }
+
+    static QString input_shortcut(int number) {
+        return QStringLiteral("Ctrl+Shift+%1").arg(number % 10);
+    }
+
+    QString input_bank_name(int bank) const {
+        return bank == 0 ? tr("Zona de micrófonos") : tr("Zona de líneas");
+    }
+
+    void select_input_bank(int bank, bool speak = true) {
+        input_bank_ = bank;
+        const QString name = input_bank_name(bank);
+        if (input_bank_label_) {
+            input_bank_label_->setText(name);
+            input_bank_label_->setAccessibleName(name);
+        }
+        for (int i = 0; i < 2; ++i) {
+            if (input_bank_actions_[i]) input_bank_actions_[i]->setChecked(i == bank);
+        }
+        if (speak) {
+            input_bank_notice_ = std::chrono::steady_clock::now();
+            announce(name);
+        }
+    }
+
+    void refresh_input_buttons() {
+        for (size_t i = 0; i < inputs_.size(); ++i) {
+            auto* button = input_buttons_[i];
+            if (!button) continue;
+            const auto& in = *inputs_[i];
+            const bool active = in.active.load();
+            const bool mic = in.kind == QLatin1String("mic");
+            const QString full = mic ? tr("Micrófono %1").arg(in.index) : tr("Línea %1").arg(in.index);
+            const QString brief = mic ? tr("Mic %1").arg(in.index) : full;
+            const QString state = mic ? (active ? tr("activo") : tr("inactivo"))
+                                      : (active ? tr("activa") : tr("inactiva"));
+            const QString label = brief + QStringLiteral(": ") + state;
+            if (button->text() != label) {
+                button->setAccessibleName(full + QStringLiteral(", ") + state);
+                button->setToolTip(button->accessibleName());
+                button->setText(label);
+                button->setStyleSheet(active ? QStringLiteral("QPushButton { background-color: #237a3b; color: white; }") : QString());
+            }
+        }
+    }
+
     struct LiveInput {
         QString kind;                 // "mic" o "line"
-        int index = 1;                // 1..4
+        int index = 1;                // 1..10
         std::atomic<bool> active{false};
         int channels = 1;
         void* queue = nullptr;        // cola nativa de captura
@@ -10563,8 +10649,8 @@ public:
             bool wanted = dev != -4;
             if (wanted) {
                 wanted = false;
-                for (int s = 0; s < 8 && !wanted; ++s) {
-                    const LiveInput& in = *inputs_[size_t(s)];
+                for (size_t s = 0; s < inputs_.size() && !wanted; ++s) {
+                    const LiveInput& in = *inputs_[s];
                     const QString sid = QStringLiteral("%1_%2")
                                             .arg(in.kind)
                                             .arg(in.index);
@@ -10694,6 +10780,7 @@ public:
         }
         apply_mute_on_mic();
         maybe_stop_inputs_thread();
+        refresh_input_buttons();
     }
 
     bool start_input(LiveInput& in, QString* error) {
@@ -11117,6 +11204,11 @@ public:
             mics[QStringLiteral("1")] = m1;
             a2[QStringLiteral("mics")] = mics;
             QJsonObject c2 = config_object();
+            QJsonObject line_cfg = a2.value(QStringLiteral("lines")).toObject();
+            auto line10 = line_cfg.value(QStringLiteral("10")).toObject();
+            line10[QStringLiteral("preamp_db")] = 9;
+            line_cfg[QStringLiteral("10")] = line10;
+            a2[QStringLiteral("lines")] = line_cfg;
             c2[QStringLiteral("audio")] = a2;
             const QByteArray raw2 =
                 QJsonDocument(c2).toJson(QJsonDocument::Compact);
@@ -11129,6 +11221,10 @@ public:
                 config_object().value(QStringLiteral("audio")).toObject()
                     .value(QStringLiteral("mics")).toObject()
                     .value(QStringLiteral("1")).toObject();
+            const auto l_back = input_cfg_entry(config_object().value(QStringLiteral("audio")).toObject(),
+                                                QStringLiteral("line"), 10);
+            if (l_back.value(QStringLiteral("preamp_db")).toInt() != 9)
+                return QStringLiteral("fallo: roundtrip línea 10");
             if (m_back.value(QStringLiteral("preamp_db")).toInt(0) != -7 ||
                 m_back.value(QStringLiteral("send_encoder")).toBool(true)) {
                 return QStringLiteral("fallo: roundtrip mics");
@@ -11605,6 +11701,14 @@ private:
         menu_config->addAction(audio_action);
 
         QMenu* menu_tools = bar->addMenu(tr("&Herramientas"));
+        auto* input_bank_menu = menu_tools->addMenu(tr("Zona de entradas"));
+        for (int bank = 0; bank < 2; ++bank) {
+            auto* action = input_bank_menu->addAction(input_bank_name(bank));
+            action->setCheckable(true);
+            action->setChecked(bank == input_bank_);
+            input_bank_actions_[bank] = action;
+            connect(action, &QAction::triggered, this, [this, bank] { select_input_bank(bank); });
+        }
         menu_tools->setAccessibleName(tr("Menú Herramientas"));
         auto* record_action = new QAction(tr("Iniciar grabación (R)"), this);
         record_action->setShortcut(QKeySequence(QStringLiteral("R")));
@@ -11676,6 +11780,7 @@ private:
             QObject::connect(m, &QMenu::aboutToHide, this, [this] {
                 QTimer::singleShot(150, this, [this] {
                     if (QApplication::activePopupWidget() != nullptr) return;
+                    if (std::chrono::steady_clock::now() - input_bank_notice_ < std::chrono::milliseconds(500)) return;
                     QWidget* w = QApplication::focusWidget();
                     QString name = w ? w->accessibleName() : QString();
                     if (name.isEmpty() && w) name = w->objectName();
@@ -11770,6 +11875,16 @@ private:
                     reinterpret_cast<LPCWSTR>(tr("&Configuración").utf16()));
 
         HMENU m_tools = CreatePopupMenu();
+        HMENU input_bank_menu = CreatePopupMenu();
+        for (int bank = 0; bank < 2; ++bank) {
+            auto* action = reg_menu_action(input_bank_menu, input_bank_name(bank), QString(),
+                                           [this, bank] { select_input_bank(bank); });
+            action->setCheckable(true);
+            action->setChecked(bank == input_bank_);
+            input_bank_actions_[bank] = action;
+        }
+        AppendMenuW(m_tools, MF_POPUP, (UINT_PTR)input_bank_menu,
+                    reinterpret_cast<LPCWSTR>(tr("Zona de entradas").utf16()));
         record_action_ = reg_menu_action(m_tools, tr("Iniciar grabación (R)"),
                                          QStringLiteral("R"), [this] { if (!typing_focus()) toggle_recording(); });
         reg_menu_action(m_tools, tr("Recepciones de audio remoto..."), QString(), [this] { manage_remote_receptions(); });
@@ -11993,6 +12108,28 @@ private:
         connect(record_button_, &QPushButton::clicked, this,
                 [this] { toggle_recording(); });
         main_layout->addWidget(record_button_);
+
+        input_bank_label_ = new QLabel(input_bank_name(input_bank_));
+        input_bank_label_->setObjectName(QStringLiteral("inputBankLabel"));
+        input_bank_label_->setAccessibleName(input_bank_label_->text());
+        input_bank_label_->setToolTip(tr("Ctrl+Mayús+1 a 0: el 0 es la entrada 10"));
+        input_bank_label_->setFocusPolicy(Qt::NoFocus);
+        main_layout->addWidget(input_bank_label_);
+        auto* input_rows = new QHBoxLayout;
+        for (int bank = 0; bank < 2; ++bank) {
+            auto* group = new QGroupBox(bank == 0 ? tr("Micrófonos") : tr("Líneas de entrada"));
+            auto* grid = new QGridLayout(group);
+            for (int n = 1; n <= kInputsPerBank; ++n) {
+                auto* button = new QPushButton(group);
+                button->setFocusPolicy(Qt::NoFocus);
+                const int slot = input_slot(bank, n);
+                input_buttons_[slot] = button;
+                connect(button, &QPushButton::clicked, this, [this, slot] { toggle_input(slot); });
+                grid->addWidget(button, (n - 1) / 5, (n - 1) % 5);
+            }
+            input_rows->addWidget(group);
+        }
+        main_layout->addLayout(input_rows);
 
         auto* cart = new QGroupBox(tr("Cartuchera de pisadores"));
         cart->setAccessibleName(tr("Cartuchera de pisadores"));
@@ -12474,7 +12611,7 @@ private:
             audio0.value(QStringLiteral("output_routes")).toObject();
         const QJsonObject effects0 =
             audio0.value(QStringLiteral("output_effects")).toObject();
-        QCheckBox* route_checks[4][8] = {};
+        QCheckBox* route_checks[4][kLiveInputCount] = {};
         QCheckBox* effect_checks[4][3] = {};
         const QString fx_keys[3] = {QStringLiteral("delay"),
                                     QStringLiteral("reverb"),
@@ -12490,7 +12627,7 @@ private:
                     kind == 0 ? QStringLiteral("mic") : QStringLiteral("line");
                 const QString kind_label =
                     kind == 0 ? tr("Micrófono") : tr("Línea de entrada");
-                for (int n = 1; n <= 4; ++n) {
+                for (int n = 1; n <= kInputsPerBank; ++n) {
                     const QString sid =
                         QStringLiteral("%1_%2").arg(kind_key).arg(n);
                     auto* check = new QCheckBox(
@@ -12501,7 +12638,7 @@ private:
                         group);
                     check->setChecked(r0.value(sid).toBool(true));
                     form->addRow(check);
-                    route_checks[i][(kind * 4) + (n - 1)] = check;
+                    route_checks[i][input_slot(kind, n)] = check;
                 }
             }
             const QJsonObject e0 = effects0.value(keys[i]).toObject();
@@ -12567,7 +12704,7 @@ private:
         preview_form->addRow(tr("Volumen (%):"), preview_volume);
         outputs->addTab(preview, tr("Preescucha"));
 
-        // Micrófonos y Líneas de entrada, como la app actual: cuatro
+        // Micrófonos y líneas de entrada, como la app actual: diez
         // apartados cada una con dispositivo de entrada, ganancia, DSP,
         // envío a encoders, preamplificación y botones de efectos.
         struct InputCtl {
@@ -12577,7 +12714,7 @@ private:
             QCheckBox* send = nullptr;
             QSlider* preamp = nullptr;
         };
-        InputCtl in_ctl[2][4];
+        InputCtl in_ctl[2][kInputsPerBank];
         const QJsonObject mics0 =
             audio0.value(QStringLiteral("mics")).toObject();
         const QJsonObject lines0 =
@@ -12606,11 +12743,6 @@ private:
             const int at = combo->findData(current);
             combo->setCurrentIndex(at >= 0 ? at : 0);
         };
-        const QString input_shortcuts[2][4] = {
-            {QStringLiteral("Ctrl+Shift+1"), QStringLiteral("Ctrl+Shift+2"),
-             QStringLiteral("Ctrl+Shift+3"), QStringLiteral("Ctrl+Shift+4")},
-            {QStringLiteral("Ctrl+Shift+5"), QStringLiteral("Ctrl+Shift+6"),
-             QStringLiteral("Ctrl+Shift+7"), QStringLiteral("Ctrl+Shift+8")}};
         auto* entradas = new QTabWidget;
         entradas->setAccessibleName(tr("Apartados de Entradas"));
         for (int kind = 0; kind < 2; ++kind) {
@@ -12622,14 +12754,12 @@ private:
                                           : tr("Apartados de línea"));
             tab_layout->addWidget(sub);
             const QJsonObject src = is_mic ? mics0 : lines0;
-            for (int n = 1; n <= 4; ++n) {
+            for (int n = 1; n <= kInputsPerBank; ++n) {
                 const QJsonObject c0 =
                     src.value(QString::number(n)).toObject();
                 const QString title =
                     is_mic ? tr("Micrófono %1").arg(n)
-                           : tr("Línea de Entrada %1 (%2)")
-                                 .arg(n)
-                                 .arg(input_shortcuts[kind][n - 1]);
+                           : tr("Línea de Entrada %1").arg(n);
                 auto* group = new QGroupBox(title);
                 auto* form = new QFormLayout(group);
                 InputCtl& c = in_ctl[kind][n - 1];
@@ -12705,7 +12835,7 @@ private:
             refresh_in->setAccessibleName(tr("Actualizar dispositivos de audio"));
             QObject::connect(refresh_in, &QPushButton::clicked, &dialog, [&] {
                 for (int k = 0; k < 2; ++k) {
-                    for (int m = 0; m < 4; ++m) {
+                    for (int m = 0; m < kInputsPerBank; ++m) {
                         fill_inputs(in_ctl[k][m].device,
                                     in_ctl[k][m].device->currentData().toInt());
                     }
@@ -12767,7 +12897,7 @@ private:
                 kind == 0 ? QStringLiteral("mic") : QStringLiteral("line");
             const QString kind_label =
                 kind == 0 ? tr("Micrófono") : tr("Línea de entrada");
-            for (int n = 1; n <= 4; ++n) {
+            for (int n = 1; n <= kInputsPerBank; ++n) {
                 const QString sid =
                     QStringLiteral("%1_%2").arg(kind_key).arg(n);
                 auto* check = new QCheckBox(
@@ -13900,9 +14030,9 @@ private:
             for (int kind = 0; kind < 2; ++kind) {
                 const QString kind_key =
                     kind == 0 ? QStringLiteral("mic") : QStringLiteral("line");
-                for (int n = 1; n <= 4; ++n) {
+                for (int n = 1; n <= kInputsPerBank; ++n) {
                     r[QStringLiteral("%1_%2").arg(kind_key).arg(n)] =
-                        route_checks[i][(kind * 4) + (n - 1)]->isChecked();
+                        route_checks[i][input_slot(kind, n)]->isChecked();
                 }
             }
             routes[keys[i]] = r;
@@ -13930,7 +14060,7 @@ private:
             QJsonObject lines = lines0;
             for (int kind = 0; kind < 2; ++kind) {
                 QJsonObject& target = kind == 0 ? mics : lines;
-                for (int n = 1; n <= 4; ++n) {
+                for (int n = 1; n <= kInputsPerBank; ++n) {
                     const InputCtl& c = in_ctl[kind][n - 1];
                     QJsonObject o = target.value(QString::number(n)).toObject();
                     o[QStringLiteral("device_id")] = c.device->currentData().toInt();
@@ -19707,11 +19837,15 @@ public:
     bool manual_ducking_ = false;
     double pisador_music_ = 30.0;
     QTimer* duck_timer_ = nullptr;
-    // Entradas en directo (presentador): micrófonos 1-4 (índices 0-3) y
-    // líneas 1-4 (índices 4-7). La captura la alimenta PortAudio; un hilo
+    // Entradas en directo: una zona de 10 micrófonos y otra de 10 líneas. La captura la alimenta PortAudio; un hilo
     // mezcla cada bloque hacia las salidas enrutadas y hacia el bus de
     // emisión (anillo bus_ring_ que lee ensure_mixer), como la app actual.
     std::vector<std::unique_ptr<LiveInput>> inputs_;
+    int input_bank_ = 0;
+    QLabel* input_bank_label_ = nullptr;
+    QAction* input_bank_actions_[2] = {};
+    QPushButton* input_buttons_[kLiveInputCount] = {};
+    std::chrono::steady_clock::time_point input_bank_notice_{};
     std::thread inputs_thread_;
     std::atomic<bool> inputs_stop_{false};
     std::mutex inputs_outs_mutex_;
@@ -20052,6 +20186,7 @@ int main(int argc, char** argv) {
         const QString cart_result = window.pisadores_selftest();
         QFile out(QStringLiteral("srb_shell_selftest_result.txt"));
         bool ok = out.open(QIODevice::WriteOnly | QIODevice::Text);
+        bool input_tests_ok = false;
         if (ok) {
             QTextStream ts(&out);
             ts << "SRB_SHELL_SELFTEST\n";
@@ -20074,11 +20209,14 @@ int main(int argc, char** argv) {
             ts << "actualizaciones=" << window.updates_selftest() << "\n";
             ts << "reproduccion=" << window.playback_selftest() << "\n";
             ts << "sesion=" << window.sesion_selftest() << "\n";
-            ts << "audio=" << window.audio_selftest() << "\n";
+            const QString audio_result = window.audio_selftest();
+            ts << "audio=" << audio_result << "\n";
             ts << "oculto=" << window.nvda_hidden_selftest() << "\n";
             ts << "salida=" << window.salida_selftest() << "\n";
             ts << "atenuador=" << window.atenuador_selftest() << "\n";
-            ts << "entradas=" << window.entradas_selftest() << "\n";
+            const QString input_result = window.entradas_selftest();
+            ts << "entradas=" << input_result << "\n";
+            input_tests_ok = audio_result == QStringLiteral("ok") && input_result == QStringLiteral("ok");
             ts << "reloj=" << window.reloj_selftest() << "\n";
             ts << "encoders=" << window.encoders_selftest() << "\n";
             ts << "grabacion=" << window.grabacion_selftest() << "\n";
@@ -20114,7 +20252,7 @@ int main(int argc, char** argv) {
                    << real_best.toString(Qt::ISODate) << "\n";
             }
         }
-        return ok && cart_result == QStringLiteral("ok") ? 0 : 2;
+        return ok && input_tests_ok && cart_result == QStringLiteral("ok") ? 0 : 2;
     }
 
     window.start_hide_shortcut(show_server_name);

@@ -901,24 +901,38 @@ def _selectable_audio_devices(devices=None):
             if "wasapi" in apis[dev["hostapi"]]["name"].lower()]
 
 
-# Entradas físicas: cantidad de micrófonos y de líneas (mismas opciones para cada una). Atajos: micrófonos 1-4 = Ctrl+Mayús+1-4, líneas 1-4 = Ctrl+Mayús+5-8.
-INPUT_COUNT = 4
-_INPUT_SHORTCUTS = {("mic", 1): "Ctrl+Shift+1", ("mic", 2): "Ctrl+Shift+2", ("mic", 3): "Ctrl+Shift+3", ("mic", 4): "Ctrl+Shift+4",
-                    ("line", 1): "Ctrl+Shift+5", ("line", 2): "Ctrl+Shift+6", ("line", 3): "Ctrl+Shift+7", ("line", 4): "Ctrl+Shift+8"}
+# Entradas físicas: las dos zonas comparten los atajos, no los dispositivos.
+INPUT_COUNT = 10
+_INPUT_BANK_SHORTCUTS = {"mic": "Alt+PgUp", "line": "Alt+PgDown"}
+_URL_TONE_SLOT = 13
 
 
-def input_shortcut(kind, number):
-    """Atajo de teclado de un micrófono o línea."""
-    return _INPUT_SHORTCUTS[(kind, number)]
+def input_shortcut(number):
+    """Atajo del número en la zona de entradas seleccionada."""
+    return f"Ctrl+Shift+{number % 10}"
 
 
-# Ranuras del detector de tonos de eventos: 0-9 receptores remotos, 10-12 líneas 1-3, 13 URL, 14 línea 4.
 def line_tone_slot(number):
-    return 10 + number - 1 if 1 <= number <= 3 else 14 if number == 4 else -1
+    # Receptores 0–9; líneas 1–3 en 10–12, URL en 13, líneas 4–10 en 14–20.
+    if not 1 <= number <= INPUT_COUNT:
+        return -1
+    return number + (9 if number <= 3 else 10)
 
 
 def line_for_tone_slot(slot):
-    return slot - 9 if 10 <= slot <= 12 else 4 if slot == 14 else 0
+    if 10 <= slot < _URL_TONE_SLOT:
+        return slot - 9
+    if _URL_TONE_SLOT < slot <= line_tone_slot(INPUT_COUNT):
+        return slot - 10
+    return 0
+
+
+def input_tone_slot(source, number):
+    if source == "remote":
+        return number - 1 if 1 <= number <= 10 else -1
+    if source == "line":
+        return line_tone_slot(number)
+    return _URL_TONE_SLOT if source == "url" else -1
 
 
 class AudioDevicesConfig:
@@ -5587,7 +5601,7 @@ class RadioScheduler(QDialog):
             number = QSpinBox()
             number.setAccessibleName("Número de receptor o línea de " + label)
             def refresh_source(*args, source=source, number=number):
-                number.setRange(1, 10 if source.currentData() == "remote" else 3)
+                number.setRange(1, {"remote": 10, "line": INPUT_COUNT}.get(source.currentData(), 1))
                 number.setEnabled(source.currentData() != "url")
             source.currentIndexChanged.connect(refresh_source)
             refresh_source()
@@ -5628,8 +5642,8 @@ class RadioScheduler(QDialog):
             tone_line.addItem(f"Línea de entrada {number}", number)
         connection_line.setAccessibleName("Línea de entrada a activar")
         tone_line.setAccessibleName("Línea de entrada a desactivar")
-        connection_line.setCurrentIndex(max(0, min(2, int(old.get("connection_line", old.get("tone_line", 1))) - 1)))
-        tone_line.setCurrentIndex(max(0, min(2, int(old.get("tone_line", 1)) - 1)))
+        connection_line.setCurrentIndex(max(0, min(INPUT_COUNT - 1, int(old.get("connection_line", old.get("tone_line", 1))) - 1)))
+        tone_line.setCurrentIndex(max(0, min(INPUT_COUNT - 1, int(old.get("tone_line", 1)) - 1)))
         connect_form.addRow(open_line)
         connect_form.addRow("Línea de entrada a activar:", connection_line)
         disconnect_form.addRow(close_line)
@@ -6679,7 +6693,7 @@ class AudioSettingsDialog(QDialog):
         entradas_tabs.setAccessibleName("Apartados de Entradas")
         entradas_tabs.addTab(tab_mics, "Micrófonos")
 
-        # 4. Líneas de Entrada (1-3)
+        # 4. Líneas de entrada
         tab_lines = QWidget()
         l_lines_main = QVBoxLayout(tab_lines)
         container_lines = QWidget()
@@ -6691,7 +6705,7 @@ class AudioSettingsDialog(QDialog):
         self.line_tone_settings = json.loads(json.dumps(self.engine.tone_detector_settings.get("lines", {})))
         self.line_configs = []
         for i in range(1, INPUT_COUNT + 1):
-            group_line = QGroupBox(f"Línea de Entrada {i} ({input_shortcut('line', i)})")
+            group_line = QGroupBox(f"Línea de Entrada {i}")
             g_layout = QFormLayout(group_line)
 
             combo_line_dev = QComboBox()
@@ -9198,6 +9212,8 @@ class RadioAutomationMainWindow(QMainWindow):
         self._dtmf_active = False
         self._load_pisadores()
         self._load_sintonias_cart()
+        self._input_bank = "mic"
+        self._input_bank_announced_at = None
         self._create_menu_bar()
         self._setup_show_server()
         self._tone_input = []
@@ -9301,14 +9317,20 @@ class RadioAutomationMainWindow(QMainWindow):
 
         self._input_mouse_buttons = []
         inputs_layout = QHBoxLayout()
+        self._input_bank_label = QLabel("Zona de micrófonos")
+        self._input_bank_label.setObjectName("inputBankLabel")
+        self._input_bank_label.setAccessibleName(self._input_bank_label.text())
+        self._input_bank_label.setFocusPolicy(Qt.NoFocus)
+        self._input_bank_label.setToolTip("Ctrl+Mayús+1 a 0 actúa en la zona indicada; 0 es la entrada 10")
+        main_layout.addWidget(self._input_bank_label)
         for kind, title, callback in (("mic", "Micrófonos", self._toggle_mic), ("line", "Líneas de entrada", self._toggle_line)):
             group = QGroupBox(title)
-            controls = QHBoxLayout(group)
+            controls = QGridLayout(group)
             for number in range(1, INPUT_COUNT + 1):
                 button = QPushButton()
                 button.setFocusPolicy(Qt.NoFocus)
                 button.clicked.connect(lambda checked=False, n=number, cb=callback: cb(n))
-                controls.addWidget(button)
+                controls.addWidget(button, (number - 1) // 5, (number - 1) % 5)
                 self._input_mouse_buttons.append((kind, number, button))
             inputs_layout.addWidget(group)
         main_layout.addLayout(inputs_layout)
@@ -9805,16 +9827,20 @@ class RadioAutomationMainWindow(QMainWindow):
                 shortcut.setAutoRepeat(False)
                 shortcut.activated.connect(lambda i=index, cb=callback: self._run_if_main_active_and_not_typing(lambda: cb(i)))
                 self._shortcuts.append(shortcut)
+        for kind, sequence in _INPUT_BANK_SHORTCUTS.items():
+            shortcut = QShortcut(QKeySequence(sequence), self)
+            shortcut.setContext(Qt.WindowShortcut)
+            shortcut.setAutoRepeat(False)
+            shortcut.activated.connect(lambda bank=kind: self._run_if_main_active_and_not_typing(
+                lambda: self._select_input_bank(bank)))
+            self._shortcuts.append(shortcut)
         for i in range(1, INPUT_COUNT + 1):
-            sc_m = QShortcut(QKeySequence(input_shortcut("mic", i)), self)
-            sc_m.setContext(Qt.ApplicationShortcut)
-            sc_m.activated.connect(lambda idx=i: self._toggle_mic(idx))
-            self._shortcuts.append(sc_m)
-
-            sc_l = QShortcut(QKeySequence(input_shortcut("line", i)), self)
-            sc_l.setContext(Qt.ApplicationShortcut)
-            sc_l.activated.connect(lambda idx=i: self._toggle_line(idx))
-            self._shortcuts.append(sc_l)
+            shortcut = QShortcut(QKeySequence(input_shortcut(i)), self)
+            shortcut.setContext(Qt.WindowShortcut)
+            shortcut.setAutoRepeat(False)
+            shortcut.activated.connect(lambda n=i: self._run_if_main_active_and_not_typing(
+                lambda: self._toggle_banked_input(n)))
+            self._shortcuts.append(shortcut)
 
         sc_f3 = QShortcut(QKeySequence("F3"), self)
         sc_f3.setContext(Qt.ApplicationShortcut)
@@ -10143,10 +10169,27 @@ class RadioAutomationMainWindow(QMainWindow):
             streams = self.audio_engine.mic_streams if kind == "mic" else self.audio_engine.line_streams
             active = bool(streams[number].is_active)
             label = ("Micrófono" if kind == "mic" else "Línea") + f" {number}"
-            caption = label + (" - Activo" if active else " - Inactivo")
+            brief = f"Mic {number}" if kind == "mic" else label
+            state = ("activo" if active else "inactivo") if kind == "mic" else ("activa" if active else "inactiva")
+            caption = f"{brief}: {state}"
             if button.text() != caption:
+                button.setAccessibleName(f"{label}, {state}")
+                button.setToolTip(button.accessibleName())
                 button.setText(caption)
                 button.setStyleSheet("QPushButton { background-color: #237a3b; color: white; }" if active else "")
+
+    def _select_input_bank(self, kind):
+        self._input_bank = kind
+        message = "Zona de micrófonos" if kind == "mic" else "Zona de líneas"
+        self._input_bank_label.setText(message)
+        self._input_bank_label.setAccessibleName(message)
+        for bank, action in self._input_bank_actions.items():
+            action.setChecked(bank == kind)
+        self._input_bank_announced_at = time.monotonic()
+        accessibility.speak_player(message, interrupt=True)
+
+    def _toggle_banked_input(self, number):
+        (self._toggle_mic if self._input_bank == "mic" else self._toggle_line)(number)
 
     def _toggle_mic(self, mic_num):
         is_active = self.audio_engine.toggle_mic(mic_num)
@@ -14712,10 +14755,10 @@ class RadioAutomationMainWindow(QMainWindow):
                     self.relay.tone_action = ev.get("tone_action", "Ejecutar eventos pendientes")
                     self.relay.connection_open_line = ev.get("connection_open_line", self.relay.tone_action == "Activar línea de entrada")
                     self.relay.disconnect_close_line = ev.get("disconnect_close_line", self.relay.tone_action == "Desactivar línea de entrada")
-                    self.relay.connection_line = max(1, min(3, int(ev.get("connection_line", ev.get("tone_line", 1)))))
+                    self.relay.connection_line = max(1, min(INPUT_COUNT, int(ev.get("connection_line", ev.get("tone_line", 1)))))
                     if self.relay.tone_action in ("Detener retransmisión", "Activar línea de entrada", "Desactivar línea de entrada"):
                         self.relay.tone_action = "Sin acción"
-                    self.relay.tone_line = max(1, min(3, int(ev.get("tone_line", 1))))
+                    self.relay.tone_line = max(1, min(INPUT_COUNT, int(ev.get("tone_line", 1))))
                     self.relay.detector = (LowMFSequenceDetector([ev.get("mf_d_hz",50)],ev.get("mf_d_seconds",2)) if mf else DTMFDetector(code)) if ev.get("dtmf_enabled", False) else None
                     connect_code = ev.get("connection_code", "#").upper()
                     connection_mf = ev.get("connection_type", ev.get("tone_type", "DTMF")) == "MF"
@@ -15291,7 +15334,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     stream.close()
                 except Exception:
                     logging.exception("Error cerrando detector de evento")
-            if slot == 13:
+            if slot == _URL_TONE_SLOT:
                 self.relay.external_tone_feed = None
         remote = getattr(self.audio_engine.master_bus, "remote_tone_callbacks", {})
         for slot, callback in list(remote.items()):
@@ -15326,8 +15369,8 @@ class RadioAutomationMainWindow(QMainWindow):
             number = int(ev.get(prefix+"_source_number", index+1))
             if relay_event and source == "url":
                 continue
-            slot = number-1 if source == "remote" else (line_tone_slot(number) if source == "line" else 13)
-            if not 0 <= slot <= 14 or (source == "line" and not 1 <= number <= INPUT_COUNT):
+            slot = input_tone_slot(source, number)
+            if slot < 0:
                 continue
             job = {"detector":None, "rate":None, "kind":kind, "code":code, "hz":hz, "seconds":seconds, "deadline":time.monotonic()+max(1,int(ev.get("connection_wait",5)))*60, "event":dict(ev), "relay_event":relay_event}
             jobs[index,prefix,slot] = job
@@ -15357,8 +15400,8 @@ class RadioAutomationMainWindow(QMainWindow):
             number = int(ev.get(prefix + "_source_number", line))
             if source == "url":
                 continue  # Esta acción no escucha en una URL
-            slot = number - 1 if source == "remote" else line_tone_slot(number)
-            if not 0 <= slot <= 14 or (source == "line" and not 1 <= number <= INPUT_COUNT):
+            slot = input_tone_slot(source, number)
+            if slot < 0:
                 continue
             job = {"detector": None, "rate": None, "kind": kind, "code": code, "hz": hz, "seconds": seconds,
                    "deadline": time.monotonic() + max(1, int(ev.get("connection_wait", 5))) * 60,
@@ -15427,7 +15470,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 if not hasattr(self, "_event_tone_streams"):
                     self._event_tone_streams = {}
                 self._event_tone_streams[slot] = stream
-            elif slot == 13:
+            elif slot == _URL_TONE_SLOT:
                 self.relay.external_tone_feed = feed
 
     def _poll_tone_actions(self):
@@ -15574,7 +15617,7 @@ class RadioAutomationMainWindow(QMainWindow):
             line=QSpinBox()
             def update_target():
                 selected = action.currentText()
-                line.setMaximum(10 if "recepción remota" in selected else 3)
+                line.setMaximum(10 if "recepción remota" in selected else INPUT_COUNT)
                 line.setEnabled(selected != "Reproducir publicidad")
             line.setMinimum(1)
             update_target()
@@ -16507,6 +16550,13 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_config.addAction(QAction(ui_text('Ajustes de Audio, Dispositivos y Encoders...'), self, shortcut=QKeySequence("Ctrl+O"), triggered=self._open_settings))
 
         menu_tools = menu_bar.addMenu("&Herramientas")
+        bank_menu = menu_tools.addMenu("Zona de entradas")
+        self._input_bank_actions = {}
+        for kind, label in (("mic", "Zona de micrófonos"), ("line", "Zona de líneas")):
+            action = QAction(label, self, checkable=True, checked=kind == self._input_bank)
+            action.triggered.connect(lambda checked=False, bank=kind: self._select_input_bank(bank))
+            bank_menu.addAction(action)
+            self._input_bank_actions[kind] = action
         play_enlatado = QAction("Lanzar programa enlatado en cola", self)
         play_enlatado.setShortcut(QKeySequence("Alt+P"))
         play_enlatado.setShortcutContext(Qt.WindowShortcut)
@@ -16570,7 +16620,8 @@ class RadioAutomationMainWindow(QMainWindow):
             # el mismo instante, nuestro aviso muere antes de oírse (337).
             all_closed = QApplication.activePopupWidget() is None
             set_global_shortcuts(all_closed)
-            if all_closed:
+            if all_closed and (self._input_bank_announced_at is None or
+                               time.monotonic() - self._input_bank_announced_at > .5):
                 self._announce_menu_closed_focus()
         for top_menu in menu_bar.findChildren(QMenu):
             top_menu.aboutToShow.connect(lambda: set_global_shortcuts(False))
@@ -17252,8 +17303,9 @@ Activa los dispositivos de Master 1, Master 2, Monitor 1, Monitor 2 y preescucha
 Ajusta sus volúmenes independientes.
 En Salidas, Enrrutado, selecciona las entradas y efectos de cada salida.
 Cada micrófono y línea dispone de volumen y preamplificación manual en dB.
-Ctrl+Mayús+1 a 4 activa o desactiva los micrófonos 1 a 4.
-Ctrl+Mayús+5 a 8 controla las líneas de entrada 1 a 4.
+Alt+RePág selecciona la zona de micrófonos y Alt+AvPág la zona de líneas.
+Ctrl+Mayús+1 a 0 activa o desactiva la entrada de ese número en la zona elegida (0 es la entrada 10).
+El menú Herramientas > Zona de entradas también permite cambiar de zona sin abrir ni cerrar ninguna entrada.
 M alterna la atenuación manual.
 En la ventana principal, Ctrl+M y Mayús+M silencian o reactivan el Monitor 1 y 2. Ctrl+U y Mayús+U hacen lo mismo con las salidas físicas Master 1 y 2, sin cortar los encoders de Broadcaster.
 
