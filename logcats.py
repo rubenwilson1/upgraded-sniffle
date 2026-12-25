@@ -26,11 +26,17 @@ _KEYWORDS = (
 )
 
 ENABLED = {key: True for key, _label in CATEGORIES}
+LISTENER_LOGGER = 'server.listener_diagnostics'
+LISTENER_DIAGNOSTICS_KEY = 'listener_diagnostics'
+LISTENER_DIAGNOSTICS_ENABLED = False
 
 
 def set_enabled(values):
     """Actualiza las categorías desde un diccionario guardado; lo que falta queda activado."""
+    global LISTENER_DIAGNOSTICS_ENABLED
     values = values if isinstance(values, dict) else {}
+    LISTENER_DIAGNOSTICS_ENABLED = values.get(LISTENER_DIAGNOSTICS_KEY) is True
+    logging.getLogger(LISTENER_LOGGER).setLevel(logging.INFO if LISTENER_DIAGNOSTICS_ENABLED else logging.WARNING)
     for key, _label in CATEGORIES:
         ENABLED[key] = bool(values.get(key, True))
 
@@ -51,6 +57,8 @@ class CategoryFilter(logging.Filter):
     def filter(self, record):
         if record.levelno >= logging.ERROR:
             return True
+        if record.name == LISTENER_LOGGER:
+            return LISTENER_DIAGNOSTICS_ENABLED
         try:
             return ENABLED.get(classify(record.name, record.getMessage()), True)
         except Exception:

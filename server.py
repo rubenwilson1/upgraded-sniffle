@@ -12,8 +12,10 @@ import ipaddress
 import queue
 import threading
 from collections import deque
+from itertools import count
 
 from acme_lego import lego_command
+from logcats import LISTENER_LOGGER
 from native_mixer import NativeAudienceHub, NativeIcyStream, pump_audience_source
 
 from PySide6.QtCore import Qt, QTimer
@@ -41,6 +43,7 @@ SERVER_CONFIG_PATH = os.path.join(os.environ.get("SRB_PROFILE_DIR") or os.enviro
 
 INTEGRATED_LISTENER_QUEUE_CHUNKS = 96
 INTEGRATED_START_BURST_CHUNKS = 40
+_listener_connection_ids = count(1)
 
 def _normalize_mount(mount: str) -> str:
     m = (mount or "/stream").strip()
@@ -436,7 +439,7 @@ class ServerPortInstance:
                 if path in ("/status-json.xsl", "/status.json"):
                     self._send_status_json(conn)
                 else:
-                    self._handle_listener(conn, method, path, headers)
+                    self._handle_listener(conn, method, path, headers, peer=addr)
             else:
                 conn.sendall(b"HTTP/1.0 405 Method Not Allowed\r\n\r\n")
                 conn.close()
@@ -524,7 +527,21 @@ class ServerPortInstance:
             if not data or not publish(data):
                 break
 
-    def _handle_listener(self, conn: socket.socket, method: str, path: str, headers: dict):
+    @staticmethod
+    def _log_listener_connection(connection_id, peer, mount, headers, phase, exc=None):
+        logger = logging.getLogger(LISTENER_LOGGER)
+        if not logger.isEnabledFor(logging.INFO):
+            return
+        def one_line(value, limit):
+            return ''.join(c if c.isprintable() else ' ' for c in value[:limit]).strip() or 'no indicado'
+        address = peer[0] if peer else 'desconocida'
+        # TCP peer, not a claim from X-Forwarded-For. Do not write request
+        # queries, cookies, credentials or arbitrary headers to the log.
+        logger.info("%s de escucha: conexión=%d IP=%s montaje=%r agente=%r fase=%s motivo=%s",
+                    'Inicio' if exc is None else 'Fin', connection_id, address, one_line(mount,180),
+                    one_line(headers.get('user-agent',''),180), phase, type(exc).__name__ if exc else '-')
+
+    def _handle_listener(self, conn: socket.socket, method: str, path: str, headers: dict, *, peer=None):
         req_mount = _normalize_mount(path)
         with self._lock:
             mount_state = self._mounts.get(req_mount)
@@ -566,6 +583,10 @@ class ServerPortInstance:
             conn.close()
             return
         metaint = 8192 if headers.get("icy-metadata") == "1" else 0
+        phase = "cabecera HTTP"
+        connection_id = next(_listener_connection_ids) if q is not None else None
+        if connection_id is not None:
+            self._log_listener_connection(connection_id, peer, mount_state.mount, headers, phase)
         try:
             conn.sendall((
                 "HTTP/1.0 200 OK\r\n"
@@ -591,6 +612,7 @@ class ServerPortInstance:
             def get_title():
                 return mount_state.title
 
+            phase = "envío de audio"
             while self._running:
                 try:
                     chunk = q.get(timeout=1.0)
@@ -617,9 +639,11 @@ class ServerPortInstance:
                         else:
                             conn.sendall(b"\x00")
                         remaining = metaint
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, TimeoutError) as exc:
+            if connection_id is not None:
+                self._log_listener_connection(connection_id, peer, mount_state.mount, headers, phase, exc)
         except Exception:
-            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
-            pass
+            logging.getLogger(__name__).exception("Fallo interno al atender un oyente durante %s", phase)
         finally:
             mount_state.remove_listener(q)
             try:

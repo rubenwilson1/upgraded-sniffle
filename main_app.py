@@ -7452,6 +7452,10 @@ class AudioSettingsDialog(QDialog):
             check.setChecked(bool(current_logs.get(key, True)))
             logs_layout.addRow(check)
             self.log_checks[key] = check
+        self.log_listener_diagnostics = QCheckBox("Diagnóstico de desconexiones de oyentes del servidor integrado")
+        self.log_listener_diagnostics.setAccessibleDescription("Solo para investigar: anota la IP, el montaje y la identificación del reproductor si se conoce.")
+        self.log_listener_diagnostics.setChecked(current_logs.get(logcats.LISTENER_DIAGNOSTICS_KEY) is True)
+        logs_layout.addRow(self.log_listener_diagnostics)
         logs_layout.addRow(QLabel("Los errores internos siempre se anotan, aunque desmarque todo."))
         # Registros y Accesibilidad son subpestañas de Sistema (antes de Plugins VST).
         vst_index = system_tabs.indexOf(self._vst_placeholder)
@@ -8768,6 +8772,7 @@ class AudioSettingsDialog(QDialog):
         audio_engine.system_settings.pop("update_interval", None)
         import logcats
         audio_engine.system_settings["log_categories"] = {key: check.isChecked() for key, check in self.log_checks.items()}
+        audio_engine.system_settings["log_categories"][logcats.LISTENER_DIAGNOSTICS_KEY] = self.log_listener_diagnostics.isChecked()
         logcats.set_enabled(audio_engine.system_settings["log_categories"])
         if (sys.platform == "win32" and PROFILE_NAME is None
                 and self.system_autostart.isChecked() != audio_engine.system_settings.get("autostart", False)):
