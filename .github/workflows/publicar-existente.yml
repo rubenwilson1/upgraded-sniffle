@@ -1,27 +1,34 @@
-name: Publicar solo el instalador dev 641 verificado
+name: Publicar solo el instalador dev 681 verificado
 on:
   workflow_dispatch:
 permissions:
   actions: read
   contents: read
 concurrency:
-  group: publish-exact-srb-dev-641
+  group: publish-exact-srb-dev-681
   cancel-in-progress: false
 jobs:
   publish:
-    if: github.ref == 'refs/heads/validar-dev-fundidos-referencia-015'
+    if: github.ref == 'refs/heads/cartucheras-sin-reproductor'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
+      - name: Verificar la validación Windows exacta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api repos/rubenwilson1/upgraded-sniffle/actions/runs/51839981440 | jq -e '.conclusion=="success" and .status=="completed" and .run_number==681 and .head_sha=="017a488361586ec9b253a0c997e255740a6eb4a7"'
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '17649610817'
-          run-id: '51293985075'
+          artifact-ids: '17870874766'
+          run-id: '51839981440'
           github-token: ${{ github.token }}
           path: setup
       - name: Recuperar exactamente el instalador probado
         env:
-          SRB_INSTALLER_KEY: ${{ secrets.SRB_CMS_641_ONCE }}
+          SRB_INSTALLER_KEY: ${{ secrets.SRB_CMS_681_ONCE }}
         shell: bash
         run: |
           set -euo pipefail
@@ -35,11 +42,11 @@ jobs:
           trap 'rm -f "$key"' EXIT
           printf '%s\n' "$SRB_INSTALLER_KEY" > "$key"
           unset SRB_INSTALLER_KEY
-          install -d "$RUNNER_TEMP/srb641"
-          asset="$RUNNER_TEMP/srb641/ServiciosRadioBroadcaster_Setup_DEV.exe"
+          install -d "$RUNNER_TEMP/srb681"
+          asset="$RUNNER_TEMP/srb681/ServiciosRadioBroadcaster_Setup_DEV.exe"
           openssl cms -decrypt -binary -inform DER -in "$cms" -inkey "$key" -out "$asset"
-          test "$(stat -c %s "$asset")" = 287492678
-          printf '%s  %s\n' 4e895c420f1ab43c50351058723a9db84b67ef343132682ba6fb5635e5799cf2 "$asset" | sha256sum -c
+          test "$(stat -c %s "$asset")" = 287799616
+          printf '%s  %s\n' 8c7cc57fad09f66170d7b48b990ac136497274c761b4a00a2920fc0a52068e6f "$asset" | sha256sum -c
       - name: Publicar únicamente en desarrollo y comprobar los dos canales
         env:
           GH_TOKEN: ${{ secrets.UPDATE_TOKEN }}
@@ -48,17 +55,28 @@ jobs:
           set -euo pipefail
           test -n "$GH_TOKEN"
           repo=rubenwilson1/ServiciosRadioBroadcaster-Updates
-          tag=v1.70.641-dev
+          tag=v1.70.681-dev
           name=ServiciosRadioBroadcaster_Setup_DEV.exe
-          asset="$RUNNER_TEMP/srb641/$name"
-          digest=4e895c420f1ab43c50351058723a9db84b67ef343132682ba6fb5635e5799cf2
-          size=287492678
+          asset="$RUNNER_TEMP/srb681/$name"
+          digest=8c7cc57fad09f66170d7b48b990ac136497274c761b4a00a2920fc0a52068e6f
+          size=287799616
           baseline=sha256:a68f4bcceb9549b6dc2fcb57138b810b08083850342ca667c622ff2d7f0a3c3b
           previous=sha256:6e7f901cc95d0090af97e576b4a0c6d2815b9e1c859fbe3c0b7bdb5b9c5b9564
+          last_dev=sha256:4e895c420f1ab43c50351058723a9db84b67ef343132682ba6fb5635e5799cf2
+          current_base=sha256:345c484c544446f197bce2bd35ea10a576f9988b7ca1e9640708fea3bcabb51e
+          deployed=sha256:2bbcee8b5dc87c00e330011cb7c29b90bb6c5e9989b616aefc17f3afbe8e2ab7
+          last_662=sha256:ad5022ecf587775f2a984eea0fd9c5435a19e8f5f31b54de78eb1af22e5496d8
           stable=sha256:f9d1e03b3eb5de32227c1ff0876956baa5dbd1bf0c69a4db82c583edecdde7ab
           trap 'rm -f "$asset"' EXIT
           printf '%s  %s\n' "$digest" "$asset" | sha256sum -c
           preserved() {
+            gh api "repos/$repo/releases/tags/v1.70.675-dev" | jq -e --arg n "$name" '.tag_name=="v1.70.675-dev" and (.draft|not) and .prerelease and any(.assets[]; .name==$n and .digest=="sha256:694b023e317ec524630523a9420dfbf9336996bd9a874bb67a384eb8e310386e" and .size==287811101)'
+            gh api "repos/$repo/releases/tags/v1.70.667-dev" | jq -e --arg n "$name" '.tag_name=="v1.70.667-dev" and (.draft|not) and .prerelease and any(.assets[]; .name==$n and .digest=="sha256:aab45a42747d363ff4719713c39617646a06fdfdb107d3b2b9a4ae5a02b82231" and .size==287851993)'
+            gh api "repos/$repo/releases/tags/v1.70.665-dev" | jq -e --arg n "$name" '.tag_name=="v1.70.665-dev" and (.draft|not) and .prerelease and any(.assets[]; .name==$n and .digest=="sha256:557c49bad3686a44b37befcb9d7d27c5d68e9a845842fd335cee709ab26bfd07" and .size==287841039)'
+            gh api "repos/$repo/releases/tags/v1.70.662-dev" | jq -e --arg d "$last_662" --arg n "$name" '.tag_name=="v1.70.662-dev" and (.draft|not) and .prerelease and any(.assets[]; .name==$n and .digest==$d)'
+            gh api "repos/$repo/releases/tags/v1.70.655-dev" | jq -e --arg d "$deployed" --arg n "$name" '.tag_name=="v1.70.655-dev" and (.draft|not) and .prerelease and any(.assets[]; .name==$n and .digest==$d)'
+            gh api "repos/$repo/releases/tags/v1.70.641-dev" | jq -e --arg d "$last_dev" --arg n "$name" '.tag_name=="v1.70.641-dev" and (.draft|not) and .prerelease and any(.assets[]; .name==$n and .digest==$d)'
+            gh api "repos/$repo/releases/tags/v1.70.646-dev" | jq -e --arg d "$current_base" --arg n "$name" '.tag_name=="v1.70.646-dev" and (.draft|not) and .prerelease and any(.assets[]; .name==$n and .digest==$d)'
             gh api "repos/$repo/releases/latest" | jq -e --arg d "$stable" '.tag_name=="v1.70.156" and (.draft|not) and (.prerelease|not) and any(.assets[]; .name=="ServiciosRadioBroadcaster_Setup.exe" and .digest==$d)'
             gh api "repos/$repo/releases/tags/v1.70.633-dev" | jq -e --arg d "$baseline" --arg n "$name" '.tag_name=="v1.70.633-dev" and (.draft|not) and .prerelease and any(.assets[]; .name==$n and .digest==$d)'
             gh api "repos/$repo/releases/tags/v1.70.639-dev" | jq -e --arg d "$previous" --arg n "$name" '.tag_name=="v1.70.639-dev" and (.draft|not) and .prerelease and any(.assets[]; .name==$n and .digest==$d)'
@@ -70,12 +88,13 @@ jobs:
             gh release view "$tag" --repo "$repo" --json tagName,isDraft,isPrerelease,assets,url | jq -e --arg tag "$tag" --argjson draft "$1" --arg n "$name" --arg d "sha256:$digest" --argjson size "$size" '.tagName==$tag and .isDraft==$draft and .isPrerelease and (.assets|length)==1 and .assets[0].name==$n and .assets[0].digest==$d and .assets[0].size==$size and .assets[0].state=="uploaded"'
           }
           preserved
-          test "$(current_dev)" = v1.70.639-dev
+          test "$(current_dev)" = v1.70.675-dev
+          test "$(gh api "repos/$repo/branches/main" --jq .commit.sha)" = 059021fdf3dfe180dbbe55fc9e3e8d162a0b851a
           gh api "repos/$repo/releases?per_page=100" | jq -e --arg tag "$tag" 'all(.[]; .tag_name!=$tag) and all(.[]; (.tag_name|test("^v1\\.7[1-9]\\."))|not)'
-          gh release create "$tag" "$asset" --repo "$repo" --title 'Servicios Radio Broadcaster v1.70.641-dev' --notes '' --target 059021fdf3dfe180dbbe55fc9e3e8d162a0b851a --draft --prerelease --latest=false
+          gh release create "$tag" "$asset" --repo "$repo" --title 'Servicios Radio Broadcaster v1.70.681-dev' --notes 'Canal dev. Sintonías tiene su propia cartuchera y suena sobre Principal sin tocar su cola. Ctrl+1 a Ctrl+0 dispara la página cargada; Ctrl+J abre el gestor, con repetición y atenuador por casilla y parada propia. Pisadores mantiene las teclas 1 a 0 y Ctrl+K. Ambos gestores permiten añadir y cargar páginas. Mayús+J anuncia la duración de la selección marcada. Exportar sigue visible y disponible por menú y Ctrl+Mayús+E, fuera de Tab y Mayús+Tab.' --target 059021fdf3dfe180dbbe55fc9e3e8d162a0b851a --draft --prerelease --latest=false
           verify true
           preserved
-          test "$(current_dev)" = v1.70.639-dev
+          test "$(current_dev)" = v1.70.675-dev
           gh release edit "$tag" --repo "$repo" --draft=false --prerelease=true --latest=false
           verify false
           preserved
