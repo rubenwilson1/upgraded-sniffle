@@ -10511,7 +10511,8 @@ class RadioAutomationMainWindow(QMainWindow):
         if return_due and (len(return_due) > 2 or not getattr(self, "_priority_queue", [])):
             return  # La vuelta y la canción no se encadenan por solape.
         fades_now = getattr(self, "_current_track_fades", e.fade_settings)
-        if self._hidden_event_active() or self._event_lock or deck_num != e.player_principal.deck_num or not e.player_principal.is_playing or self.relay_live or self._pending_scheduled_events or not fades_now["enabled"] or (self.list_tracks.count() < 2 and not getattr(self, "_priority_queue", [])):
+        zero_edge = not fades_now.get("enabled") or not fades_now.get("overlap", 0)
+        if self._hidden_event_active() or self._event_lock or deck_num != e.player_principal.deck_num or not e.player_principal.is_playing or self.relay_live or self._pending_scheduled_events or (self.list_tracks.count() < 2 and not getattr(self, "_priority_queue", [])):
             return
         if self._event_due_soon(float(fades_now.get("overlap", 0)) + 2.0) or self._hourly_due_soon(float(fades_now.get("overlap", 0)) + 2.0):
             # Un evento o la hora (toks/locución) están a punto de entrar: la
@@ -10539,6 +10540,36 @@ class RadioAutomationMainWindow(QMainWindow):
                     if isinstance(first_submit, float) and overlap > 0
                     and self._ordinary_overlap_track(outgoing.current_track)
                     and self._ordinary_overlap_track(raw) else None)
+        if zero_edge:
+            # A zero-fade handoff must not wait for the GUI's finished callback
+            # or start a song on top of any samples still queued from the old one.
+            # Only two direct music files qualify; leave triggers, remote takes,
+            # clock, pause, Ads, and Sintonias on their existing routes.
+            current_item = self.list_tracks.item(self._playing_row) if self._playing_row >= 0 else None
+            next_item = self.list_tracks.item(row) if not queue else next(
+                (self.list_tracks.item(i) for i in range(self.list_tracks.count())
+                 if self.list_tracks.get_item_path(self.list_tracks.item(i)) == raw), None)
+            if ((queue and queue[0][0] != 1) or self._automatic_remote_busy()
+                    or getattr(self, '_dtmf_active', False) or return_due
+                    or any(item is not None and item.data(self.EVENT_ENTRY_ROLE) for item in (current_item, next_item))
+                    or not self._direct_local_music(outgoing.current_track)
+                    or not self._direct_local_music(raw) or not os.path.isfile(raw)):
+                return
+            spare = next((d for d in e.principal_decks if d is not outgoing and not d.is_playing), None)
+            if spare is None:
+                return
+            e.master_bus.reserve_local_source(spare.source_id)
+            release = self._hourly_pcm_release(outgoing, play_token, spare, 0.)
+            if release is None:
+                return
+            self._principal_song_handoff_at = (raw, release)
+            self._crossfading = True
+            try:
+                self._next_track_deck(1, auto_advance=True)
+            finally:
+                self._crossfading = False
+                self._principal_song_handoff_at = None
+            return
         if queue and queue[0][0] == 2:
             head = queue[0]
             if (ready_at is not None and not e.player_sintonias.is_playing and not self._automatic_remote_busy()
@@ -11598,6 +11629,10 @@ class RadioAutomationMainWindow(QMainWindow):
             handoff_cue=cue_for_path(getattr(e, 'verified_music_cues', {}), track_text) if fades['enabled'] and fades['overlap'] > 0 else None,
             handoff_cue_advance=PROGRAMME_MUSIC_CUE_ADVANCE,
             handoff_cue_preferred_advance=PROGRAMME_MUSIC_PREFERRED_ADVANCE,
+            transition_on_tail=(self._direct_local_music(track_text)
+                                and (not fades.get('enabled') or not fades.get('overlap', 0))),
+            omit_opening_impulse=(auto_advance and self._direct_local_music(track_text)
+                                  and (selected is None or not selected.data(self.EVENT_ENTRY_ROLE))),
             **handoff_audio,
         )
         self._playing_resolved_path = track_text
@@ -11622,6 +11657,11 @@ class RadioAutomationMainWindow(QMainWindow):
         if e.track_type(track_text) == "Música":
             encoder_manager.update_music_metadata(os.path.splitext(os.path.basename(track_text))[0])
         self._refresh_playlist_schedule()
+
+    def _direct_local_music(self, path):
+        from scheduled_audio_prep import safe_local_audio
+        return (safe_local_audio(path, allow_mp3=True) and not os.path.basename(path).startswith('SILENCIO_ZERO_')
+                and self.audio_engine.track_type(path) == 'Música')
 
     def _offer_principal_playlist_audio(self, path):
         # Ordinary songs usually exceed the decoded PCM budget. For a local MP3,

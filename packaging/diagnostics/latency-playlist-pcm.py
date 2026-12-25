@@ -28,6 +28,9 @@ p.add_argument('--delay', type=float, default=0)
 p.add_argument('--duration', type=float, default=7., help='fixture length; keep above 0.5 s')
 p.add_argument('--cold', action='store_true')
 p.add_argument('--long-local-mp3', action='store_true', help='exercise the local playlist reader over its PCM budget')
+p.add_argument('--opening-pop', choices=('short', 'long'), help='one brief transient before the incoming music')
+p.add_argument('--pop-control', action='store_true', help='prove that the known opening stall remains when the new rule does not apply')
+p.add_argument('--protect-boundary', action='store_true', help='a planner event within the guard blocks early staging')
 p.add_argument('--music-cue', type=float, help='verified cue in the disposable source file')
 p.add_argument('--cue-floor', type=float, default=0., help='protected boundary before which no overlap is allowed')
 p.add_argument('--emit-json', action='store_true', help='print a final JSON summary for Windows native tests')
@@ -70,9 +73,13 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
     for timer in ('clock_timer','_presenter_timer','_tone_timer'):
         getattr(w,timer).stop()
     encoder_manager.stop_auto_connect()
+    if a.protect_boundary:
+        w._event_due_soon = lambda *_: True
     if a.cold:
         w._offer_playlist_audio = lambda *_, **__: False
         m.preload_audio_file = lambda *_: None
+        if a.long_local_mp3:
+            w._hourly_pcm_release = lambda *_, **__: None  # Previous late-dispatch control.
     lock=threading.Lock(); pcm=[]
     class Sink:
         _op_lock=threading.RLock(); id='fixture'; is_connected=True; processed=True
@@ -108,6 +115,11 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
             x1[-round(.237 * fs):] = 0
             x2[:round(.213 * fs)] = 0
             x2[round(.213 * fs):round(.413 * fs)] *= .14
+        if a.opening_pop:
+            quiet_at = .220 if a.opening_pop == 'short' else 1.8
+            x2[:round(quiet_at * fs)] = 0
+            start, stop = round(.030 * fs), round(.043 * fs)
+            x2[start:stop] = .09 * np.sin(2*np.pi*137*t[:stop-start])
         for file,x in ((first,x1),(second,x2),(spare,-x2)):
             if a.long_local_mp3 and file == second:
                 x = np.resize(x, 65 * fs)  # >16 MiB of decoded, stereo float32 PCM.
@@ -136,6 +148,11 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
         if a.test_trim_edges:
             e.fade_settings['silence_margin_ms'] = 0
             e.folder_fades[0]['silence_db'] = -45
+        if a.opening_pop:
+            e.fade_settings['silence_margin_ms'] = 0
+            if a.pop_control:
+                track_kind = e.track_type
+                e.track_type = lambda path: 'Indicativo' if path == str(second) else track_kind(path)
         w._playlist_replace([str(first),str(second),str(spare)] if a.route=='principal' else [str(first),str(spare)],None,w.deck_principal_list,announce=False)
         if a.route=='sintonias-principal':
             w.deck_sintonias_list.set_tracks([(str(first),'Synthetic start')]); w.deck_sintonias_list.setCurrentRow(0)
@@ -248,15 +265,34 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
             runs=np.flatnonzero(np.diff(np.r_[False,level>.04,False])).reshape(-1,2)
             return next((int(lo),int(hi)) for lo,hi in runs if hi-lo>=8)
         old_on,old_off=track_run(0); new_on,new_off=track_run(1)
-        if a.long_local_mp3:
+        def quiet_run_at_handoff():
+            lo = max(0, (min(old_off, new_on) - 4) * n)
+            hi = (max(old_off, new_on) + 4) * n
+            quiet = np.abs(x[lo:hi]) < 1.e-7
+            edges = np.flatnonzero(np.diff(np.r_[False, quiet, False])).reshape(-1, 2)
+            return max((int(end-begin) for begin, end in edges), default=0)
+        entrant = next(z for z in trace if z[0] == 'play' and z[1] == second.name)
+        if a.protect_boundary:
+            assert not entrant[3], trace
+            print('PASS near planner event: no early staging with zero configured overlap', flush=True)
+        if a.opening_pop:
+            measured = quiet_run_at_handoff()
+            if a.pop_control:
+                assert measured >= int((.13 if a.opening_pop == 'short' else 1.7) * fs), (measured, trace)
+            else:
+                assert entrant[3] and measured <= 1, (measured, trace)
+            print(f'PASS opening pop {a.opening_pop}: control={a.pop_control}, quiet_frames={measured}', flush=True)
+        if a.long_local_mp3 and not a.opening_pop:
             gap = (new_on - old_off) * 10
             opens = [z for z in trace if z[0] == 'open' and '_run' in z[3]]
             prepared = [z for z in trace if z[0] == 'prepare' and z[3].get('detached_stream')]
+            quiet_frames = quiet_run_at_handoff()
             if a.cold:
-                assert not prepared and opens and gap >= 150, (gap, trace)
+                assert not prepared and opens and quiet_frames >= int(.15 * fs), (gap, quiet_frames, trace)
             else:
-                assert prepared and not opens and gap <= 70, (gap, trace)
-            print(f'PASS long local MP3 cold={a.cold}: gap_ms={gap}, queued={a.queued}', flush=True)
+                # Permit a single zero sample at a tone zero crossing, not silence.
+                assert prepared and not opens and quiet_frames <= 1, (gap, quiet_frames, trace)
+            print(f'PASS long local MP3 cold={a.cold}: gap_ms={gap}, quiet_frames={quiet_frames}, queued={a.queued}', flush=True)
         if a.test_trim_edges:
             # Use the actual captured stream, not estimated duration. Inspect
             # the quiet section separately so a lost soft intro cannot pass.

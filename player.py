@@ -266,11 +266,54 @@ def ensure_stereo_float32(audio_data) -> np.ndarray:
     return data
 
 
+
+class _ContinuousMp3Reader:
+    """Read consecutive MP3 blocks without SoundFile's post-read seek."""
+
+    def __init__(self, source):
+        self.source = source
+        self._handle = source._file
+        self._position = source.tell()
+
+    def __getattr__(self, name):
+        return getattr(self.source, name)
+
+    def tell(self):
+        return self._position
+
+    def seek(self, frame):
+        value = sf._snd.sf_seek(self._handle, int(frame), 0)
+        if value < 0:
+            raise RuntimeError('No se pudo buscar la muestra del MP3')
+        self._position = value
+        return value
+
+    def read(self, frames, *, dtype, always_2d):
+        assert dtype == 'float32' and always_2d
+        out = np.empty((frames, self.channels), dtype=np.float32)
+        pointer = sf._ffi.cast('float *', out.ctypes.data)
+        count = sf._snd.sf_readf_float(self._handle, pointer, frames)
+        if count < 0 or sf._snd.sf_error(self._handle):
+            raise RuntimeError('Lectura incompleta del MP3')
+        self._position += count
+        return out[:count]
+
+
+def seek_audio_boundary(source, frame, mp3_trim_preroll=False):
+    if mp3_trim_preroll and 0 < frame <= round(source.samplerate * 2.11):
+        # Some MP3 decoders return warm-up zeros after a direct seek to an
+        # arbitrary frame. Decode a bounded prefix to build codec history.
+        source.seek(0)
+        source.read(frame, dtype="float32", always_2d=True)
+    elif source.tell() != frame:
+        source.seek(frame)
+
 class _StreamingResampler:
     """Sequential bounded-memory interpolation over a trimmed SoundFile."""
-    def __init__(self, source, first, last, target_rate):
+    def __init__(self, source, first, last, target_rate, *, mp3_trim_preroll=False):
         self.source = source
         self.first = first
+        self.mp3_trim_preroll = mp3_trim_preroll
         self.frames = last - first
         self.total = max(1, round(self.frames * target_rate / source.samplerate))
         self.scale = (self.frames - 1) / max(1, self.total - 1)
@@ -284,8 +327,18 @@ class _StreamingResampler:
         lo = min(int(pos * self.scale), last_source_frame)
         hi = min(int((pos + count - 1) * self.scale) + 1, last_source_frame) + 1
         if lo < self.start or hi > self.start + len(self.cache):
-            self.source.seek(self.first + lo)
-            self.cache = ensure_stereo_float32(self.source.read(min(self.frames - lo, max(16384, hi - lo)), dtype="float32", always_2d=True))
+            end = self.start + len(self.cache)
+            requested = min(self.frames - lo, max(16384, hi - lo))
+            if (self.mp3_trim_preroll and self.start <= lo < end
+                    and self.source.tell() == self.first + end):
+                # Keep the one interpolation sample overlapping the prior read.
+                # Re-seeking an MP3 discards decoder state even in mid-song.
+                old = self.cache[lo-self.start:]
+                rest = self.source.read(requested - len(old), dtype="float32", always_2d=True)
+                self.cache = np.concatenate((old, ensure_stereo_float32(rest)))
+            else:
+                seek_audio_boundary(self.source, self.first + lo, self.mp3_trim_preroll)
+                self.cache = ensure_stereo_float32(self.source.read(requested, dtype="float32", always_2d=True))
             self.start = lo
         if hi > self.start + len(self.cache):
             raise RuntimeError("Lectura incompleta durante el remuestreo")
@@ -820,6 +873,40 @@ def audible_edge(data, threshold, *, tail=False):
         return len(data) if tail else 0
     return int(indices[-1] + 1 if tail else indices[0])
 
+
+def opening_impulse_onset(data, sample_rate, threshold):
+    """Find music after a single short edge transient and a bounded quiet span.
+
+    This is deliberately opt-in for automatic music transitions. Do not turn a
+    succession of rhythmic attacks, a sustained soft lead-in or a file with
+    only a short sound into a new start point.
+    """
+    width = round(sample_rate * .020)
+    quiet = round(sample_rate * .080)
+    longest_gap = round(sample_rate * 1.90)
+    sustain = round(sample_rate * .050)
+    step = max(1, round(sample_rate * .010))
+    above = np.flatnonzero(np.any(np.abs(data[:, :2]) >= threshold, axis=1))
+    if len(above) < 2 or above[0] > step:
+        return None
+    # A first segment ending more than 20 ms after its first audible sample is
+    # not a pop. A continuous attack needs no probe over the rest of the file.
+    after_impulse = int(above.searchsorted(above[0] + width))
+    if not 0 < after_impulse < len(above):
+        return None
+    first = int(above[after_impulse])
+    if not quiet <= first - int(above[after_impulse - 1]) <= longest_gap:
+        return None
+    if first + sustain >= len(data):
+        return None
+    # Protect an isolated hit followed by another isolated hit. The return
+    # must be consistently present in all five consecutive 10 ms windows.
+    bed = above[after_impulse:] - first
+    counts = np.bincount(bed[bed < 5 * step] // step, minlength=5)
+    if not np.all(counts >= max(1, step // 8)):
+        return None
+    return first
+
 class AudioPlayerDeck:
     """Motor de reproducción independiente por canal (Principal, Sintonías, Auxiliar)."""
 
@@ -920,7 +1007,7 @@ class AudioPlayerDeck:
         config=None,
         fade_in=0.0, fade_out=0.0, overlap=0.0, trim_silence=False, silence_db=-50.0, on_started=None, on_error=None, fade_curve="linear", on_opened=None, earliest_pcm_at=None, preview_processor=None, prepared_audio=None, duration_cap=None, on_first_pcm=None, cut_fade=True, stream_tail_fade=False, prepared_stream=None,
         transition_on_tail=False, resume_at=None, drain_on_natural_end=False, handoff_cue=None,
-        handoff_cue_advance=None, handoff_cue_preferred_advance=None,
+        handoff_cue_advance=None, handoff_cue_preferred_advance=None, omit_opening_impulse=False,
     ):
         if preview_processor is not None and (engine is not None or send_to_broadcast or device_id is None or device_id < 0):
             raise ValueError("El Procesor de prueba solo admite una salida de preescucha independiente")
@@ -1015,6 +1102,7 @@ class AudioPlayerDeck:
                 # Stream native-rate long files without allocating the complete recording.
                 total_frames = 0
                 trim_origin_seconds = 0.0
+                mp3_trim_preroll = False
                 tail_reserve = 0
                 confirmed_stream_end = False
                 duration_hint = None
@@ -1080,18 +1168,30 @@ class AudioPlayerDeck:
                                         trailing = candidate.read(region_end - last, dtype="float32", always_2d=True)
                                         first = first + audible_edge(leading, threshold)
                                         region_end = last + audible_edge(trailing, threshold, tail=True)
+                                    if omit_opening_impulse and first <= int(samplerate * .060):
+                                        candidate.seek(first)
+                                        probe = candidate.read(min(round(samplerate * 2.05), region_end - first),
+                                                               dtype="float32", always_2d=True)
+                                        onset = opening_impulse_onset(probe, samplerate, threshold)
+                                        if onset is not None:
+                                            first += onset
+                                            mp3_trim_preroll = local_path.lower().endswith('.mp3')
                                     first_frame = max(0, first - margin)
                                     last_frame = min(last_frame, region_end + margin)
                             scanner = None
                         trim_origin_seconds = first_frame / samplerate
-                        candidate.seek(first_frame)
+                        if mp3_trim_preroll:
+                            file_stream = candidate = _ContinuousMp3Reader(candidate)
+                        seek_audio_boundary(candidate, first_frame, mp3_trim_preroll)
                         total_frames = last_frame - first_frame
-                        track_reader = NativeTrackReader.open(sf, candidate, first_frame, last_frame, native_sr)
+                        if not mp3_trim_preroll:
+                            track_reader = NativeTrackReader.open(sf, candidate, first_frame, last_frame, native_sr)
                         if track_reader is not None:
                             total_frames = track_reader.total
                             samplerate = native_sr
                         elif samplerate != native_sr and total_frames:
-                            stream_resampler = _StreamingResampler(candidate, first_frame, last_frame, native_sr)
+                            stream_resampler = _StreamingResampler(candidate, first_frame, last_frame, native_sr,
+                                                                     mp3_trim_preroll=mp3_trim_preroll)
                             total_frames = stream_resampler.total
                             samplerate = native_sr
                     else:
@@ -1146,6 +1246,11 @@ class AudioPlayerDeck:
                             if margin_ms == 0:
                                 first = first + audible_edge(data[first:first + window], threshold)
                                 region_end = last + audible_edge(data[last:region_end], threshold, tail=True)
+                            if omit_opening_impulse and first <= int(samplerate * .060):
+                                probe = data[first:min(region_end, first + round(samplerate * 2.05))]
+                                onset = opening_impulse_onset(probe, samplerate, threshold)
+                                if onset is not None:
+                                    first += onset
                             trim_start = max(0, first - margin)
                             trim_origin_seconds = trim_start / samplerate
                             data = data[trim_start:min(len(data), region_end + margin)]
@@ -1211,7 +1316,7 @@ class AudioPlayerDeck:
                 reserve = 0.14 if local_stream is None and send_to_broadcast and engine and engine.master_bus else 0.0
                 base = min(total_frames,max(0,round((resume_at or 0.)*samplerate)))
                 if base and file_stream is not None and track_reader is None and stream_resampler is None:
-                    file_stream.seek(first_frame+base)
+                    seek_audio_boundary(file_stream, first_frame + base, mp3_trim_preroll)
                 cue_lead = None
                 if cue_in_scope and not clipped and not tail_reserve and not virtual and handoff_cue.matches(local_path):
                     cue_frame = preferred_audible_anchor(
@@ -1254,7 +1359,7 @@ class AudioPlayerDeck:
                                 cue_lead = self._cue_anchor_from_eof = None
                                 self._tail_pcm_anchor = None
                             if file_stream is not None and track_reader is None and stream_resampler is None:
-                                file_stream.seek(first_frame + target)
+                                seek_audio_boundary(file_stream, first_frame + target, mp3_trim_preroll)
                             base = target
                             pos = target
                             new_timeline = DeckTimeline(samplerate, total_frames - base, local_stream is None, reserve, stop_requested)
