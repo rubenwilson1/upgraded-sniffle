@@ -27,8 +27,51 @@ jobs:
           python -m unittest discover -s tests -p "test_presentador.py" -v
       - name: Verificar reproducción y cola
         run: python -m unittest discover -s tests -p test_programme_routing.py -v
+  icy-preflight:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Dependencias del cliente de audio
+        run: python -m pip install -r requirements.txt
+      - name: Recuperar FFmpeg
+        uses: actions/cache@v4
+        with:
+          path: ffmpeg.exe
+          key: ffmpeg-windows-x64-v1
+      - name: FFmpeg
+        shell: pwsh
+        run: |
+          if (!(Test-Path ffmpeg.exe)) {
+            $existing = Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
+            if ($existing -and $existing.Source -notlike '*chocolatey*') {
+              Copy-Item $existing.Source ffmpeg.exe
+            } else {
+              choco install ffmpeg -y --no-progress
+              $ff = Get-ChildItem C:\ProgramData\chocolatey\lib\ffmpeg -Recurse -Filter ffmpeg.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+              if (!$ff) {
+                Invoke-WebRequest https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip -OutFile ffmpeg.zip
+                Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-dist -Force
+                $ff = Get-ChildItem ffmpeg-dist -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+              }
+              if (!$ff) { throw 'FFmpeg no encontrado' }
+              Copy-Item $ff.FullName ffmpeg.exe
+            }
+          }
+          & .\ffmpeg.exe -version
+          if ($LASTEXITCODE -ne 0) { throw 'FFmpeg inválido' }
+      - name: Probar ICY y los controles HTTP y HTTPS antes de empaquetar
+        shell: pwsh
+        run: |
+          $env:SRB_TEST_FFMPEG = (Get-Item 'ffmpeg.exe').FullName
+          $env:SRB_REQUIRE_STRICT_ICY = '1'
+          $env:PYTHONUTF8 = '1'
+          python -m unittest discover -s tests -p test_icy_relay.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Control previo HTTP/HTTPS/ICY' }
   build:
-    needs: programme-regression
+    needs: [programme-regression, icy-preflight]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
