@@ -146,3 +146,21 @@ class EventRecording(unittest.TestCase):
                 failures.append(attempt)
         print(f'COLD-TRIALS failures={failures} total=8',flush=True)
         self.assertEqual(failures, [], 'A cold bulletin lost the exact PCM boundary')
+
+
+@unittest.skipUnless(sys.platform == 'win32' and os.environ.get('GITHUB_REF_NAME') == 'validar-lab-relevo-url-672',
+                     'Explicit Windows diagnostics branch only')
+class UrlReceiverWindowsDiagnostics(unittest.TestCase):
+    def test_early_diagnostics_for_relay_takeover(self):
+        from pathlib import Path
+        import subprocess
+        root = Path(__file__).resolve().parents[1]
+        script = root / 'packaging' / 'diagnostics' / 'relevo-url-recepcion-pcm.py'
+        for mode in ('native', 'split', 'python'):
+            with self.subTest(mode=mode):
+                p = subprocess.run([sys.executable, '-u', '-X', 'faulthandler', str(script), str(root), mode],
+                                   cwd=root, env=dict(os.environ, QT_QPA_PLATFORM='offscreen', PYTHONUTF8='1'),
+                                   capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=40)
+                print(mode, 'return code', p.returncode, p.stdout, p.stderr, flush=True)
+                self.assertEqual(p.returncode, 0, p.stdout + '\n' + p.stderr)
+                self.assertIn(mode + ' PASS: URL waits for receiver tone', p.stdout)
