@@ -1,5 +1,5 @@
 """Local HTTP relay and synthetic receiver, sampled at the real encoder bus."""
-import os,sys,time,tempfile,threading
+import logging,os,sys,time,tempfile,threading
 from unittest.mock import patch
 import numpy as np
 from PySide6.QtWidgets import QApplication
@@ -152,3 +152,12 @@ with tempfile.TemporaryDirectory(prefix='srb-air-isolation-') as tmp:
     finally:
         gate.set()
         stop.set();worker.join(1);w.relay.stop_stream();e.stop_principal();bus.stop();w.hide();http.shutdown();http.server_close();httpt.join(1)
+        # Windows cannot delete the temporary profile while the product's
+        # RotatingFileHandler still holds error.log. Detach it first, so the
+        # context can delete the folder and the exit code stays clean.
+        logger=logging.getLogger()
+        for handler in tuple(logger.handlers):
+            filename=getattr(handler,'baseFilename',None)
+            if filename and Path(filename).resolve().is_relative_to(Path(tmp).resolve()):
+                logger.removeHandler(handler);handler.close()
+        logging.shutdown()
