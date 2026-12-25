@@ -8524,6 +8524,26 @@ public:
         if (!play_from_priority_queue(0)) advance_from(0, row);
     }
 
+    void advance_from(int deck, int row, int hops = 0) {
+        DeckSlot& slot = slots_[deck];
+        const int count = slot.list ? slot.list->count() : 0;
+        if (count > 0) play_row(deck, (row + 1) % count, hops);
+    }
+
+    // N: siguiente pista de la lista Principal, como la app actual.
+    void next_track() {
+        DeckSlot& slot = slots_[0];
+        const int count = slot.list ? slot.list->count() : 0;
+        if (!count) {
+            announce(tr("La Lista Principal está vacía"));
+            return;
+        }
+        const int base = slot.playing_row >= 0
+            ? slot.playing_row : slot.list->currentRow();
+        play_row(0, ((base < 0 ? 0 : base) + 1) % count);
+    }
+
+    // Fila de una ruta en una lista, o -1.
     int find_path_row(QListWidget* list, const QString& path) const {
         if (!list) return -1;
         for (int i = 0; i < list->count(); ++i) {
