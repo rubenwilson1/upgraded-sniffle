@@ -18,7 +18,7 @@ import numpy as np
 from publicidad_runtime import AdvertisingRuntime
 
 
-METHODS = ('_publicidad_clock', '_publicidad_queue_due', '_pending_event_dispatch_blocker',
+METHODS = ('_publicidad_clock', '_publicidad_queue_due', '_pending_event_dispatch_blocker', '_enlatado_waits_for_live_url',
            '_dispatch_pending_clock_event', '_check_pending_expiry', '_event_wait_expired',
            '_take_explicit_publicidad', '_publicidad_drop_replaced_playback', '_run_first_pending', '_dtmf_break',
            '_queue_pending_events', '_finish_publicidad_manual_relay_break', '_execute_event_action', '_relay_changed', '_release_receivers_for_url_relay')
