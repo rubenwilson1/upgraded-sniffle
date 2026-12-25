@@ -19,6 +19,7 @@ _METHODS = {
     '_queue_pending_events', '_high_priority_pending', '_finish_podcast_download',
     '_execute_scheduled_event', '_hidden_event_active', '_cancel_manual_event_playback',
     '_protected_hourly_in_progress', '_enlatado_waits_for_live_url',
+    '_scheduled_relay_waits_for_live_url',
 }
 _TREE = ast.parse((Path(__file__).resolve().parents[1] / 'main_app.py').read_text(encoding='utf-8'))
 _NO = lambda *a, **k: False

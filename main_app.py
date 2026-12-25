@@ -13212,6 +13212,12 @@ class RadioAutomationMainWindow(QMainWindow):
                     and not event.get('immediate') and not event.get('_manual_dispatch')
                     and not event.get('_relay_tone_dispatch'))
 
+    def _scheduled_relay_waits_for_live_url(self, event):
+        return bool(getattr(self, "relay_live", False)
+                    and event.get("action") == "Iniciar retransmisión"
+                    and event.get("kind", "Normal") == "Normal"
+                    and not any(event.get(key) for key in ("immediate", "_manual_dispatch", "_relay_tone_dispatch")))
+
     def _dispatch_pending_clock_event(self):
         blocker = self._pending_event_dispatch_blocker()
         if blocker is None:
@@ -13518,6 +13524,9 @@ class RadioAutomationMainWindow(QMainWindow):
                         from planner_positions import apply_frozen_ranks
                         matching_events = apply_frozen_ranks(matching_events, direct_ranks)
                     first_ev = matching_events[0]
+                    if first_ev.get("action") == "Iniciar retransmisión" and self._scheduled_relay_waits_for_live_url(first_ev):
+                        self._queue_pending_events(matching_events)
+                        return True
                     if len(matching_events) > 1:
                         self._queue_pending_events(matching_events[1:])
                     self._execute_scheduled_event(first_ev)
@@ -14502,6 +14511,11 @@ class RadioAutomationMainWindow(QMainWindow):
         # of the queue without changing the programme's stored mode.
         if ev.get('_enlatado_show') and self._enlatado_waits_for_live_url(ev):
             self._queue_pending_events([ev], front=bool(ev.get('_queue_dispatch')))
+            return
+        # The direct clock path and older queue consumers can reach here
+        # without the pending queue's relay blocker. Use that same queue.
+        if ev.get("action") == "Iniciar retransmisión" and self._scheduled_relay_waits_for_live_url(ev):
+            self._queue_pending_events([ev], front=ev.get("_queued_at") is not None)
             return
         if delayed and ev.get("_podcast_wait"):
             # Algunos caminos antiguos sacan directamente la cabeza de la cola.
@@ -15943,6 +15957,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         if (self._pending_scheduled_events and not self._pending_scheduled_events[0].get("_podcast_wait")
                 and not self._enlatado_waits_for_live_url(self._pending_scheduled_events[0])
+                and not self._scheduled_relay_waits_for_live_url(self._pending_scheduled_events[0])
                 and not self._event_lock and not self._programme_track_busy()):
             self._execute_scheduled_event(self._pending_scheduled_events.popleft())
             if not self._hidden_event_active():
