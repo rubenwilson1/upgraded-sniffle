@@ -1,0 +1,125 @@
+"""Exercise the actual Latin-digit shortcuts and both Qt cart managers."""
+import json
+import logging
+import os
+from pathlib import Path
+import sys
+import tempfile
+from unittest.mock import patch
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QComboBox, QDialogButtonBox, QLineEdit, QPushButton
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+with tempfile.TemporaryDirectory(prefix='srb-cart-ui-') as tmp:
+    os.environ.update(LOCALAPPDATA=tmp, APPDATA=tmp, SRB_MAIN_DATA_DIR=tmp)
+    sys.argv[:] = [sys.argv[0], '--profile', 'CartTest']
+    import accessibility_manager
+    with patch.object(accessibility_manager.AccessibilityManager, '_init_speech', lambda _: None):
+        import main_app as product
+    product.NativeCycleDriver = product.NativeEngine = product.NativeRemoteMix = None
+    product.NativeBusQueue.open = classmethod(lambda cls, *args: None)
+    for name in ('_startup_services', '_start_configured_remote_server', '_start_remote_services', '_check_updates'):
+        setattr(product.RadioAutomationMainWindow, name, lambda *_: None)
+    product.sd.query_devices = lambda *_, **__: []
+    calls = []
+    product.accessibility.speak_player = lambda text, **_: calls.append(('voz', text))
+    app = QApplication([])
+
+    class Window(product.RadioAutomationMainWindow):
+        def _play_pisador(self, index):
+            calls.append(('pisador', index))
+
+        def _announce_playlist_duration(self):
+            calls.append(('duración', None))
+
+    window = Window()
+    engine = window.audio_engine
+    for name in ('clock_timer', '_presenter_timer', '_tone_timer', '_ddns_timer', 'relay_title_timer', '_update_timer', '_duration_refresh_timer'):
+        getattr(window, name).stop()
+    engine.time_announcement_enabled = False
+    engine.toks_settings['enabled'] = False
+    failures = []
+
+    def action(dialog, text):
+        return next(b for b in dialog.findChildren(QPushButton) if b.text() == text)
+
+    def drive(title, key, mods, callback, screenshot=None):
+        window.show()
+        app.setActiveWindow(window)
+        window.deck_principal_list.setFocus()
+        app.processEvents()
+
+        def on_dialog():
+            dialog = app.activeModalWidget()
+            try:
+                assert dialog is not None and dialog.windowTitle() == title
+                if screenshot:
+                    target = os.environ.get('SRB_CART_SCREENSHOTS')
+                    if target:
+                        assert dialog.grab().save(str(Path(target) / screenshot))
+                callback(dialog, dialog.findChild(QComboBox))
+            except Exception as exc:
+                failures.append(exc)
+                if dialog:
+                    dialog.reject()
+
+        QTimer.singleShot(30, on_dialog)
+        QTest.keyClick(window.deck_principal_list, key, mods)
+        QTest.qWait(50)
+        if failures:
+            raise failures.pop(0)
+
+    def add_two_and_load(dialog, pages):
+        for _ in range(2):
+            action(dialog, 'Añadir página').click()
+        assert pages.count() == 12
+        dialog.findChild(QLineEdit).setText('Programa de prueba')
+        action(dialog, 'Cargar página').click()
+
+    def browse_and_save(dialog, pages):
+        pages.setCurrentIndex(1)
+        dialog.findChild(QDialogButtonBox).accepted.emit()
+
+    try:
+        drive('Gestor de sintonías', Qt.Key_J, Qt.ControlModifier, add_two_and_load, 'gestor-sintonias.png')
+        drive('Gestor de pisadores', Qt.Key_K, Qt.ControlModifier, add_two_and_load, 'gestor-pisadores.png')
+        assert window._sintonia_page == window._pisador_page == 11
+        for path in (window._sintonia_path, window._pisador_path):
+            stored = json.loads(Path(path).read_text(encoding='utf-8'))
+            assert stored['active'] == 11 and len(stored['pages']) == 12
+        drive('Gestor de sintonías', Qt.Key_J, Qt.ControlModifier, browse_and_save)
+        assert window._sintonia_page == 11, 'Browsing before Save changed the page on air'
+        sample = Path(tmp) / 'sintonía.wav'
+        sample.touch()
+        window._sintonia_pages[11]['slots'][9] = {'name': 'Prueba', 'path': str(sample)}
+        window._play_sintonias = lambda **kwargs: calls.append(('sintonía', kwargs))
+        window._save_sintonias_cart()
+        window._load_sintonias_cart()
+        assert len(window._sintonia_pages) == 12 and window._sintonia_page == 11
+        app.setActiveWindow(window)
+        window.deck_principal_list.setFocus()
+        app.processEvents()
+        QTest.keyClick(window.deck_principal_list, Qt.Key_0, Qt.ControlModifier)
+        QTest.keyClick(window.deck_principal_list, Qt.Key_0)
+        QTest.keyClick(window.deck_principal_list, Qt.Key_J, Qt.ShiftModifier)
+        assert calls[-3:] == [('sintonía', {'manual': True, 'path': str(sample)}),
+                              ('pisador', 9), ('duración', None)], calls[-8:]
+        QTest.keyClick(window.deck_principal_list, Qt.Key_1, Qt.ControlModifier)
+        assert calls[-1][0] == 'voz' and 'sin asignar' in calls[-1][1]
+        window._sintonia_pages.pop()
+        window._sintonia_page = 10
+        window._save_sintonias_cart()
+        window._load_sintonias_cart()
+        assert len(window._sintonia_pages) == 11 and window._sintonia_page == 10
+        print('PASS cartucheras Qt: gestores, carga y persistencia de 12 páginas, Ctrl+0, 0, Mayús+J y casilla vacía', flush=True)
+    finally:
+        window.hide()
+        engine.shutdown()
+        root_logger = logging.getLogger()
+        for handler in tuple(root_logger.handlers):
+            filename = getattr(handler, 'baseFilename', None)
+            if filename and Path(filename).resolve().is_relative_to(Path(tmp).resolve()):
+                root_logger.removeHandler(handler)
+                handler.close()

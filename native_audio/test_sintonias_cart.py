@@ -1,4 +1,7 @@
 """Cartuchera de sintonías: atajos, páginas ilimitadas y reproducción de la página activa."""
+import os
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -32,6 +35,20 @@ class SintoniasCartSource(unittest.TestCase):
         self.assertIn('def _play_sintonia_slot(self, slot):', SRC)
         self.assertIn('self._play_sintonias(manual=True, path=path)', SRC)
         self.assertIn('def _play_sintonias(self, checked=False, queued_path=None, auto_advance=False, *, manual=False, handoff_pcm_at=None, path=None):', SRC)
+
+
+@unittest.skipUnless(sys.platform == 'win32' and os.environ.get('GITHUB_ACTIONS') == 'true',
+                     'Disposable Windows CI only')
+class SintoniasCartQtWindows(unittest.TestCase):
+    def test_both_cart_managers_and_shortcuts(self):
+        root = Path(__file__).resolve().parents[1]
+        proof = subprocess.run([sys.executable, '-X', 'faulthandler', '-u',
+                                str(root / 'packaging' / 'diagnostics' / 'cartucheras-sintonias-ui.py')],
+                               cwd=root, env=dict(os.environ, QT_QPA_PLATFORM='offscreen', PYTHONUTF8='1'),
+                               capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30)
+        print(proof.stdout + proof.stderr, flush=True)
+        self.assertEqual(proof.returncode, 0, proof.stdout + proof.stderr)
+        self.assertIn('PASS cartucheras Qt', proof.stdout)
 
 
 if __name__ == '__main__':
