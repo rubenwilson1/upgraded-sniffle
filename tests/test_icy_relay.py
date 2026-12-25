@@ -114,7 +114,7 @@ class IcyRelayTest(unittest.TestCase):
         host = "localhost" if tls else "127.0.0.1"
         return srv, f"{'https' if tls else 'http'}://{host}:{srv.server_address[1]}/;"
 
-    def play(self, url):
+    def play(self, url, ca_file=None):
         bus = CapturedBus()
         states = []
         def changed(state):
@@ -122,7 +122,14 @@ class IcyRelayTest(unittest.TestCase):
             if state == "live":
                 relay.ready.set()
         relay = PersistentURLStreamManager(bus, changed)
-        with patch("stream_manager.find_ffmpeg", return_value=self.ffmpeg):
+        popen = subprocess.Popen
+        def fixture_popen(args, *rest, **kwargs):
+            if ca_file is not None:
+                self.assertIn(url, args)
+                i = args.index("-i")
+                args = [*args[:i], "-tls_verify", "1", "-ca_file", str(ca_file), *args[i:]]
+            return popen(args, *rest, **kwargs)
+        with patch("stream_manager.find_ffmpeg", return_value=self.ffmpeg), patch("stream_manager.subprocess.Popen", side_effect=fixture_popen):
             try:
                 self.assertTrue(relay.start_stream(url, -2))
                 self.assertTrue(bus.audible.wait(12), f"states={states}")
@@ -138,17 +145,27 @@ class IcyRelayTest(unittest.TestCase):
 
     def test_normal_http_and_https_use_ffmpeg_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:
-            # Simple RSA/SAN test identity for GnuTLS clients, no machine trust edits.
+            # Trust only this ephemeral test CA in the test FFmpeg process.
+            # Keep peer verification enabled and never change system trust.
+            ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
             key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+            ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "SRB loopback test CA")])
             name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
             now = datetime.datetime.now(datetime.timezone.utc)
-            cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
-                    .public_key(key.public_key()).serial_number(x509.random_serial_number())
-                    .not_valid_before(now - datetime.timedelta(minutes=5))
-                    .not_valid_after(now + datetime.timedelta(days=1))
+            def identity(subject, issuer, public_key):
+                return (x509.CertificateBuilder().subject_name(subject).issuer_name(issuer)
+                        .public_key(public_key).serial_number(x509.random_serial_number())
+                        .not_valid_before(now - datetime.timedelta(minutes=5))
+                        .not_valid_after(now + datetime.timedelta(days=1)))
+            ca = (identity(ca_name, ca_name, ca_key.public_key())
+                  .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+                  .sign(ca_key, hashes.SHA256()))
+            cert = (identity(name, ca_name, key.public_key())
+                    .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
                     .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False)
-                    .sign(key, hashes.SHA256()))
-            cert_path, key_path = Path(tmp) / "cert.pem", Path(tmp) / "key.pem"
+                    .sign(ca_key, hashes.SHA256()))
+            ca_path, cert_path, key_path = (Path(tmp) / x for x in ("ca.pem", "cert.pem", "key.pem"))
+            ca_path.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
             cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
             key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM,
                 serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
@@ -159,10 +176,11 @@ class IcyRelayTest(unittest.TestCase):
                 with self.subTest(https=bool(tls)):
                     srv, url = self.server(b"HTTP/1.1 200 OK", tls=tls, continuous=True)
                     try:
-                        self.play(url)
+                        self.play(url, ca_file=ca_path if tls else None)
                     except AssertionError as err:
                         probe = subprocess.run([self.ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "debug",
-                            "-rw_timeout", "5000000", "-i", url, "-t", "1", "-f", "null", "-"],
+                            "-rw_timeout", "5000000", *(["-tls_verify", "1", "-ca_file", str(ca_path)] if tls else []),
+                            "-i", url, "-t", "1", "-f", "null", "-"],
                             capture_output=True, text=True, timeout=12)
                         raise AssertionError(f"{err}, TLS fixture={srv.tls_errors}, FFmpeg={probe.stderr[-6000:]}") from err
                     self.assertEqual(len(srv.requests), 1)
