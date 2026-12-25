@@ -68,7 +68,7 @@ except Exception:
     _native_audio_io = None
 from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, NativePlaybackQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, NativePipe, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer, scale_envelope, programme_gain, programme_routes, mix_programme, remote_jitter_plan, duck_control, scheduled_dtmf_pcm, NativeBusQueue, BroadcastClock
 from remote_audio import (RemoteAudioRouter, REMOTE_BUFFER_DEFAULT_MS, normalize_remote_buffer_ms,
-                          effective_remote_silence)
+                          effective_remote_silence, REMOTE_LISTEN_OUTPUTS)
 from ddns_service import DdnsService
 from silence_margin import add_silence_margin_control, add_folder_silence_threshold
 from autointro_duck import AutoIntroDuck, autointro_music_level
@@ -3180,16 +3180,21 @@ class BroadcastMasterBus:
                 if self.recorder and self.recorder.is_recording:
                     automatic_destinations.add("recording")
                 monitor_candidates = []
-                for index in tuple(self.effective_remote_monitor_slots()):
+                blocked_monitors = self._publicidad_muted_monitor_outputs()
+                manual_slots = tuple(self.effective_remote_monitor_slots())
+                prefer_monitor = set()
+                for index in manual_slots:
                     receiver = self.remote_audio.receivers[index]
                     block = remote_blocks.get(f"remote:{index+1}")
                     if block is not None and receiver.enabled:
-                        destinations = tuple(receiver.monitor_destinations)
+                        destinations = receiver.monitor_destinations.difference(blocked_monitors)
                         if destinations:
                             # Shared read-only candidate; each destination accumulator owns its copy.
                             scaled = scale_audio(block, receiver.volume)
                             for destination in destinations:
                                 monitor_candidates.append((index, destination, scaled))
+                                if destination in REMOTE_LISTEN_OUTPUTS:
+                                    prefer_monitor.add((index, destination))
                 # Count missing PCM as silence as well as quiet received blocks.
                 for index in range(10):
                     sid = f"remote:{index+1}"
@@ -3223,8 +3228,8 @@ class BroadcastMasterBus:
                     try:
                         remote_outputs, monitor_remote_outputs = native_remote.route_and_monitor(
                             remote_blocks, prefade_blocks, self.remote_audio.receivers, automatic_destinations,
-                            remote_toks_gain, transitions, transition_now, tuple(self.effective_remote_monitor_slots()),
-                            event_active, self.sample_rate)
+                            remote_toks_gain, transitions, transition_now, manual_slots,
+                            event_active, self.sample_rate, blocked_monitors=blocked_monitors)
                         native_done = True
                     except Exception:
                         logging.getLogger(__name__).exception("Mezcla remota nativa: error; vuelvo a Python")
@@ -3242,6 +3247,11 @@ class BroadcastMasterBus:
                                 progress = np.clip((transition_now - start + np.arange(self.block_size) / self.sample_rate) / max(duration, 0.000001), 0.0, 1.0)
                                 gain = (progress if entering else 1.0 - progress).astype(np.float32)[:, None]
                         for destination, routed in routed_by_receiver[index].items():
+                            if (index, destination) in prefer_monitor:
+                                # Preserve the programme gate without adding this copy.
+                                if destination not in remote_outputs:
+                                    remote_outputs[destination] = np.zeros_like(routed)
+                                continue
                             # route_received already gives each destination an owned buffer.
                             if remote_toks_gain != 1.0:
                                 routed = scale_audio(routed, remote_toks_gain)
@@ -3255,16 +3265,11 @@ class BroadcastMasterBus:
                             else:
                                 remote_outputs[destination] = routed
                     for index, destination, block in monitor_candidates:
-                        # El monitor suena siempre, aunque el receptor ya
-                        # suene en esa salida por su ruta normal (doble),
-                        # a pedido de Ruben (dic 2026): antes se suprimia.
                         if destination in monitor_remote_outputs:
                             if not native_mix_add(monitor_remote_outputs[destination], block, 1.0):
                                 monitor_remote_outputs[destination] += block
                         else:
                             monitor_remote_outputs[destination] = block.copy()
-                for name in self._publicidad_muted_monitor_outputs():
-                    monitor_remote_outputs.pop(name, None)
                 if self.remote_audio.server_enabled:
                     try:
                         server_sources = {}

@@ -28,8 +28,9 @@ class PublicidadWindows(unittest.TestCase):
             ('receptor-por-tono-25',), ('pips-mismo-segundo',), ('pips-y-dos-pases',),
             ('pips-superpuestos',), ('pips-referencia',), ('otro-receptor-y-pase',), ('tarde',), ('bloque-secuencia-25',),
             ('planificador-previo', '--delete-before-25', '--follow-55'),
-            ('monitor-manual-25', '--capture-master'),
-            ('monitor-manual-25', '--programme-monitor-muted', '--raw-encoder'),
+            ('monitor-manual-25', '--capture-master', '--single-copy-check'),
+            ('monitor-manual-25', '--programme-monitor-muted', '--raw-encoder', '--single-copy-check'),
+            ('monitor-manual-25', '--python-mixer', '--single-copy-check'),
         ]
         for args in scenarios:
             with self.subTest(scenario=' '.join(args)):

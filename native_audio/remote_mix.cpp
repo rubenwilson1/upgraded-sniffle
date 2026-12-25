@@ -70,14 +70,16 @@ extern "C" SRB_EXPORT void srb_rm_destroy(void* h) { delete static_cast<RemoteMi
 // Ruteo por receptor a destinos, con ganancia toks y envolvente de evento.
 // dest_acc[d] llega a cero; el primer bloque se copia y los siguientes se suman,
 // como hace el bucle Python (0 + x es exactamente x en flotante).
-extern "C" SRB_EXPORT void srb_rm_route(
+extern "C" SRB_EXPORT void srb_rm_route_monitor_priority(
     void* h, const SrbRmReceiverCfg* cfg, int nrcv,
     const float* const* blocks, std::uint64_t auto_mask,
     double toks_gain, double rate,
-    std::uint64_t* routed_masks, float* const* dest_acc, int ndest) {
+    std::uint64_t* routed_masks, float* const* dest_acc, int ndest,
+    const std::uint64_t* prefer_monitor_masks) {
     auto* s = static_cast<RemoteMix*>(h);
-    if (!s || !cfg || !blocks || !routed_masks || !dest_acc) return;
+    if (!s || !cfg || !blocks || !routed_masks || !dest_acc || ndest < 0) return;
     const std::size_t frames = s->frames;
+    const std::uint64_t valid_dest = ndest >= 64 ? ~std::uint64_t(0) : (std::uint64_t(1) << ndest) - 1;
     std::fill(s->touched.begin(), s->touched.end(), 0);
     for (int i = 0; i < nrcv; ++i) {
         routed_masks[i] = 0;
@@ -86,6 +88,10 @@ extern "C" SRB_EXPORT void srb_rm_route(
         const SrbRmReceiverCfg& c = cfg[i];
         if (!c.enabled || c.muted) continue;
         std::uint64_t mask = c.automatic_active ? auto_mask : 0;
+        if (!mask) continue;
+        // Keep programme presence even if its audio copy is replaced in headphones.
+        routed_masks[i] = mask & valid_dest;
+        if (prefer_monitor_masks) mask &= ~prefer_monitor_masks[i];
         if (!mask) continue;
         const double volume = std::clamp(c.volume, 0.0, 1.0);
         const float* env = nullptr;
@@ -116,15 +122,19 @@ extern "C" SRB_EXPORT void srb_rm_route(
                 std::memcpy(dest_acc[d], routed, frames * 2 * sizeof(float));
             }
             s->touched[d] = 1;
-            routed_masks[i] |= std::uint64_t(1) << d;
         }
     }
 }
 
-// Monitor por ranura: usa el bloque ANTES del fundido y el volumen sin acotar.
-// Suena siempre en todas las salidas de monitorizacion de la ranura, aunque
-// el receptor ya suene ahi por su ruta normal (doble permitido, pedido de
-// Ruben en dic 2026); antes se suprimian los destinos ya enrutados.
+extern "C" SRB_EXPORT void srb_rm_route(
+    void* h, const SrbRmReceiverCfg* cfg, int nrcv,
+    const float* const* blocks, std::uint64_t auto_mask, double toks_gain, double rate,
+    std::uint64_t* routed_masks, float* const* dest_acc, int ndest) {
+    srb_rm_route_monitor_priority(h, cfg, nrcv, blocks, auto_mask, toks_gain, rate,
+                                  routed_masks, dest_acc, ndest, nullptr);
+}
+
+// Monitor manual: siempre conserva el bloque previo al fundido y su propio volumen.
 extern "C" SRB_EXPORT void srb_rm_monitor(
     void* h, const SrbRmReceiverCfg* cfg,
     const float* const* blocks, const int* slot_order, int nslots,

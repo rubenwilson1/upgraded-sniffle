@@ -7,6 +7,7 @@ import numpy as np
 from native_mixer import mix_add, remote_fade, peak_level, scale_audio, sanitize_clip_inplace, receiver_state, mix_programme
 
 RECEIVER_COUNT = 10
+REMOTE_LISTEN_OUTPUTS = frozenset(("monitor", "monitor2"))
 REMOTE_BUFFER_MIN_MS = 25
 REMOTE_BUFFER_DEFAULT_MS = 200  # Rubén, 15 dic 2026: +100 ms sobre el búfer anterior (100) por cortes pequeños
 

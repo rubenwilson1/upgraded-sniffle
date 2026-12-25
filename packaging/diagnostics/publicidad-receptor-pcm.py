@@ -25,6 +25,8 @@ p.add_argument('case', choices=('inmediato', 'retardado', 'sin-cunas', 'tarde',
                                'pips-superpuestos', 'pips-referencia', 'monitor-manual-25', 'bloque-secuencia-25', 'planificador-previo'))
 p.add_argument('--follow-55', action='store_true', help='measure a second later pass without restarting the fixture')
 p.add_argument('--capture-master', action='store_true')
+p.add_argument('--single-copy-check', action='store_true', help='check steady monitor and encoder levels before the ad')
+p.add_argument('--python-mixer', action='store_true', help='exercise the Python fallback without native composition')
 p.add_argument('--programme-monitor-muted', action='store_true')
 p.add_argument('--expect-monitor-mix', action='store_true')
 p.add_argument('--monitor-on-master', action='store_true')
@@ -33,6 +35,7 @@ p.add_argument('--observe', action='store_true', help='report baseline even if a
 p.add_argument('--delete-before-25', action='store_true', help='remove the spent 18:55 event from the isolated Planner before 19:25')
 p.add_argument('--witness-activation-first',action='store_true',help='test alternative tick order without modifying programme policy')
 a = p.parse_args()
+assert not a.single_copy_check or a.case == 'monitor-manual-25'
 with_pips = a.case.startswith('pips-')
 second_receiver = a.case.startswith('otro-receptor-')
 receiver_recovery = a.case == 'otro-receptor-y-pase'
@@ -52,6 +55,8 @@ with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors
     with patch.object(accessibility_manager.AccessibilityManager,'_init_speech',lambda _:None):
         import main_app as m
     import native_mixer
+    if a.python_mixer:
+        m.NativeCycleDriver = m.NativeEngine = m.NativeRemoteMix = None
     from stream_encoder import encoder_manager
     sys.excepthook=sys.__excepthook__
     for key in ('_startup_services','_start_configured_remote_server','_start_remote_services','_check_updates'):
@@ -223,6 +228,13 @@ with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors
         pump(.55)
         assert receiver.automatic_active and receiver.enabled and links==[0],(receiver,links)
         assert not w.relay_live
+        if a.single_copy_check:
+            assert (bus._ndriver is None) == a.python_mixer
+            assert bool(monitor) and bool(heard)
+            mon_peak = max(float(np.max(np.abs(x))) for x in monitor)
+            air_peak = max(float(np.max(np.abs(x))) for x in heard)
+            assert .23 < mon_peak < .27 and .23 < air_peak < .27, (mon_peak, air_peak)
+            print('PASS retorno sin copia doble, monitor/encoder:', round(mon_peak,3), round(air_peak,3), flush=True)
         if full_sequence:
             real_block=w._publicidad_build_block(w._publicidad_config_data(), {'name':'Banco', '_publicidad_scheduled_at':at_25},at_25)
             print('Orden',[(kind,Path(path).name) for kind,path in real_block['sequence']],flush=True)

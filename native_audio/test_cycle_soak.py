@@ -28,6 +28,11 @@ def python_remote_cycle(router, remote_blocks, prefade, automatic, toks_gain, tr
             start, duration, entering = envelope
             gain = transition_envelope(FRAMES, now - start, duration, RATE, entering)
         for destination, routed in routed_by_receiver[index].items():
+            if (destination in ("monitor", "monitor2") and index in slot_order
+                    and sid in prefade and destination in router.receivers[index].monitor_destinations):
+                if destination not in remote_outputs:
+                    remote_outputs[destination] = np.zeros_like(routed)
+                continue
             if toks_gain != 1.0:
                 routed = scale_audio(routed, toks_gain)
             if gain is not None:
@@ -46,8 +51,6 @@ def python_remote_cycle(router, remote_blocks, prefade, automatic, toks_gain, tr
             continue
         scaled = scale_audio(block, receiver.volume)
         for destination in receiver.monitor_destinations:
-            # Sin regla anti-doble: el monitor suena aunque el receptor ya
-            # suene en ese destino (pedido de Ruben, dic 2026).
             if destination in monitor_remote_outputs:
                 mix_add(monitor_remote_outputs[destination], scaled, 1.0)
             else:

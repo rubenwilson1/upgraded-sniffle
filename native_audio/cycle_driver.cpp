@@ -55,8 +55,9 @@ struct SrbRmReceiverCfg {
 };
 
 extern "C" void* srb_rm_create(std::size_t, int);
-extern "C" void srb_rm_route(void*, const SrbRmReceiverCfg*, int, const float* const*, uint64_t,
-                             double, double, uint64_t*, float* const*, int);
+extern "C" void srb_rm_route_monitor_priority(void*, const SrbRmReceiverCfg*, int,
+                                              const float* const*, uint64_t, double, double,
+                                              uint64_t*, float* const*, int, const uint64_t*);
 extern "C" void srb_rm_monitor(void*, const SrbRmReceiverCfg*, const float* const*, const int*,
                                int, const uint64_t*, int, float* const*, int);
 extern "C" void srb_rm_server(float*, const float* const*, const float* const*, const float*, int, std::size_t);
@@ -248,7 +249,7 @@ struct CycleDriver {
 CycleDriver* drv(void* h) { return static_cast<CycleDriver*>(h); }
 }  // namespace
 
-extern "C" SRB_EXPORT int srb_cyc_abi() { return 1; }
+extern "C" SRB_EXPORT int srb_cyc_abi() { return 2; }
 
 extern "C" SRB_EXPORT void* srb_cyc_create(std::size_t frames, double rate) {
     if (!frames || rate <= 0) return nullptr;
@@ -628,8 +629,6 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
         std::memset(d->route_acc[t].data(), 0, frames * 2 * sizeof(float));
         std::memset(d->mon_acc[t].data(), 0, frames * 2 * sizeof(float));
     }
-    srb_rm_route(d->rm, d->rcfg, kReceivers, d->blocks.data(), auto_mask, toks_gain, d->rate,
-                 d->masks.data(), d->route_ptr.data(), ndest);
     int slots_buf[kReceivers];
     // nslots < 0 (o lista ausente con nslots > 0): todas las ranuras.
     // nslots == 0: ninguna ranura monitorizada. Antes una lista vacia se leia
@@ -640,7 +639,27 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
     } else if (!slot_order) {
         slot_order = slots_buf; nslots = 0;
     }
-    srb_rm_monitor(d->rm, d->rcfg, d->prefade_ptr.data(), slot_order, nslots, d->masks.data(),
+    uint64_t headphones = 0;
+    for (int t = 0; t < ndest && t < 64; ++t) {
+        const auto& dst = d->dests[t];
+        if (dst.kind == 0 && (dst.name == "monitor" || dst.name == "monitor2"))
+            headphones |= uint64_t(1) << t;
+    }
+    SrbRmReceiverCfg receivers[kReceivers];
+    {
+        std::lock_guard<std::mutex> lock(d->m);
+        std::copy_n(d->rcfg, kReceivers, receivers);
+    }
+    uint64_t prefer_monitor[kReceivers] = {};
+    for (int k = 0; k < nslots; ++k) {
+        const int i = slot_order[k];
+        if (i >= 0 && i < kReceivers && d->has_prefade[i] && receivers[i].enabled)
+            prefer_monitor[i] = receivers[i].monitor_mask & headphones;
+    }
+    srb_rm_route_monitor_priority(d->rm, receivers, kReceivers, d->blocks.data(), auto_mask,
+                                  toks_gain, d->rate, d->masks.data(), d->route_ptr.data(),
+                                  ndest, prefer_monitor);
+    srb_rm_monitor(d->rm, receivers, d->prefade_ptr.data(), slot_order, nslots, d->masks.data(),
                    event_active, d->mon_ptr.data(), ndest);
 
     // Que destinos reciben remoto / monitor (misma regla que la envolvente Python).
@@ -655,12 +674,10 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
     for (int k = 0; k < nslots; ++k) {
         const int i = slot_order[k];
         if (i < 0 || i >= kReceivers || !d->has_prefade[i]) continue;
-        const SrbRmReceiverCfg& c = d->rcfg[i];
+        const SrbRmReceiverCfg& c = receivers[i];
         if (!c.enabled) continue;
         for (int t = 0; t < ndest && t < 64; ++t) {
             if (!(c.monitor_mask & (uint64_t(1) << t))) continue;
-            // Sin la regla anti-doble: el monitor cuenta aunque el receptor
-            // ya suene en ese destino (pedido de Ruben, dic 2026).
             has_monitor[t] = 1;
         }
     }

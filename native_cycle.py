@@ -75,7 +75,7 @@ def _load():
             for fn, (res, args) in _SIG.items():
                 f = getattr(lib, fn)
                 f.restype, f.argtypes = res, args
-            if lib.srb_cyc_abi() != 1:
+            if lib.srb_cyc_abi() != 2:
                 continue
             return lib
         except (OSError, AttributeError):
