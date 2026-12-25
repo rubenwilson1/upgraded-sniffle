@@ -10231,6 +10231,19 @@ class RadioAutomationMainWindow(QMainWindow):
                 accessibility.speak_player("Error al iniciar grabación local", interrupt=True)
         self._update_record_button()
 
+    def _announce_recorded_duration(self):
+        total = self.audio_engine.recorder.recorded_seconds()
+        if total is None:
+            accessibility.speak_player("No hay ninguna grabación en curso", interrupt=True)
+            return
+        hours, rest = divmod(total, 3600)
+        minutes, seconds = divmod(rest, 60)
+        parts = [f"{value} {singular if value == 1 else plural}"
+                 for value, singular, plural in ((hours, "hora", "horas"),
+                     (minutes, "minuto", "minutos"), (seconds, "segundo", "segundos")) if value]
+        duration = ", ".join(parts[:-1]) + " y " + parts[-1] if len(parts) > 1 else (parts[0] if parts else "0 segundos")
+        accessibility.speak_player(f"Tiempo grabado: {duration}", interrupt=True)
+
     def _update_record_button(self):
         button = getattr(self, "btn_record", None)
         if button is None:
@@ -16597,6 +16610,11 @@ class RadioAutomationMainWindow(QMainWindow):
 
         self.act_record_menu = QAction("Iniciar grabación (R)", self, triggered=self._manual_toggle_recording)
         menu_tools.addAction(self.act_record_menu)
+        record_duration = QAction("Consultar el tiempo grabado", self,
+                                  shortcut=QKeySequence("Shift+R"), shortcutContext=Qt.WindowShortcut)
+        record_duration.setAutoRepeat(False)
+        record_duration.triggered.connect(lambda: self._run_if_main_active_and_not_typing(self._announce_recorded_duration))
+        menu_tools.addAction(record_duration)
         menu_tools.addAction(QAction("Gestor de pisadores...", self, shortcut=QKeySequence("Ctrl+K"), shortcutContext=Qt.WindowShortcut, triggered=self._manage_pisadores))
         menu_tools.addAction(QAction("Gestor de sintonías...", self, shortcut=QKeySequence("Ctrl+J"), shortcutContext=Qt.WindowShortcut, triggered=self._manage_sintonias))
         menu_tools.addAction(QAction("Detener pisador", self, shortcut=QKeySequence("Escape"), shortcutContext=Qt.WindowShortcut, triggered=self._stop_pisador))
