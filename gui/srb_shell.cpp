@@ -8495,8 +8495,10 @@ public:
             const auto path = cart.value(QStringLiteral("path")).toString();
             if (cart.value(QStringLiteral("repeat")).toBool() && QFileInfo(path).isFile())
                 start_sintonia_file(cart, false);
-            else
+            else {
                 sintonias_active_slot_ = {};
+                sintonias_key_slot_ = {-1, -1};
+            }
             return;
         }
         if (deck == 2) return;  // el Auxiliar no encadena
@@ -8686,21 +8688,34 @@ public:
 
     void play_sintonia(int index) {
         if (sintonia_page_ < 0 || sintonia_page_ >= sintonia_pages_.size()) return;
-        play_sintonia_slot(pisador_slot_at(sintonia_pages_.at(sintonia_page_), index));
+        const QPair<int, int> key{sintonia_page_, index};
+        auto& deck = slots_[1];
+        const int state = deck.player ? srb_deck_state(deck.player) : 0;
+        const bool repeating = sintonias_active_slot_.value(QStringLiteral("repeat")).toBool();
+        if (sintonias_key_slot_ == key && (deck.decode || deck.after_fade || state == 1 ||
+                                           (state == 2 && repeating))) {
+            stop_deck(1, true);
+            return;
+        }
+        play_sintonia_slot(pisador_slot_at(sintonia_pages_.at(sintonia_page_), index), key);
     }
 
-    void start_sintonia_file(QJsonObject cart, bool replace = true) {
+    void start_sintonia_file(QJsonObject cart, bool replace = true,
+                            QPair<int, int> key = {-1, -1}) {
         const QString path = cart.value(QStringLiteral("path")).toString();
         QString label = cart.value(QStringLiteral("name")).toString();
         if (label.isEmpty()) label = QFileInfo(path).fileName();
-        if (replace) stop_deck(1, false);
+        if (replace) {
+            stop_deck(1, false);
+            sintonias_key_slot_ = key;
+        }
         sintonias_active_slot_ = cart;
         sintonias_announce_ = replace;
         slots_[1].playing_row = -2;  // cart: no playlist selection
         decode_and_play(1, path, label, false);
     }
 
-    void play_sintonia_slot(const QJsonObject& cart_slot) {
+    void play_sintonia_slot(const QJsonObject& cart_slot, QPair<int, int> key = {-1, -1}) {
         const QString path = cart_slot.value(QStringLiteral("path")).toString();
         if (!QFileInfo(path).isFile()) {
             announce(tr("Sintonía sin asignar o archivo no disponible"));
@@ -8714,10 +8729,11 @@ public:
         if (srb_deck_state(deck.player) == 1 && seconds > 0.0 &&
             srb_deck_fade_stop(deck.player, seconds,
                 fade_curve_index(f.value(QStringLiteral("curve")).toString())) == 1) {
-            deck.after_fade = [this, cart_slot] { start_sintonia_file(cart_slot); };
+            sintonias_key_slot_ = key;
+            deck.after_fade = [this, cart_slot, key] { start_sintonia_file(cart_slot, true, key); };
             if (deck_poll_) deck_poll_->start(500);
         } else {
-            start_sintonia_file(cart_slot);
+            start_sintonia_file(cart_slot, true, key);
         }
     }
 
@@ -9571,7 +9587,10 @@ public:
     }
 
     void stop_deck(int deck, bool announce_it) {
-        if (deck == 1) sintonias_active_slot_ = {};
+        if (deck == 1) {
+            sintonias_active_slot_ = {};
+            sintonias_key_slot_ = {-1, -1};
+        }
         if (deck == 0 && announce_it) ++podcast_immediate_generation_;
         if (deck == 0) cancel_xfade();
         slots_[deck].playing_path.clear();
@@ -19733,6 +19752,7 @@ public:
     void* preview_player_ = nullptr;
     QProcess* preview_decode_ = nullptr;
     QJsonObject sintonias_active_slot_;
+    QPair<int, int> sintonias_key_slot_{-1, -1};  // Loaded page and slot, not the audio path.
     bool sintonias_announce_ = false;
     // Music queue belongs to Principal (origin 0) only.
     QList<QPair<int, QString>> priority_queue_;

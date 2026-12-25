@@ -153,14 +153,29 @@ with tempfile.TemporaryDirectory(prefix='srb-cart-pcm-', ignore_cleanup_errors=T
             assert np.median(end[-10:,1]) < .02, end[-10:,1]
             assert not e.player_sintonias.is_playing
             results[str(follow)] = [round(float(music_ratio), 2), round(float(cart_ratio), 2)]
-        play(repeat=True)
+        cart = {'path': str(paths[1]), 'repeat': True}
+        w._sintonia_pages[0]['slots'][0] = cart.copy()
+        w._sintonia_pages[1]['slots'][0] = cart.copy()
+        w._sintonia_page = 0
+        w._play_sintonia(0)
         first = e.player_sintonias._play_token
         pump(2.45)
         repeated = measure(mark()-12)
         assert e.player_sintonias._play_token > first and np.median(repeated[:,1]) > .12, repeated
-        w._stop_sintonias()
+        w._play_sintonia(0)  # Second press stops even after the slot has looped.
         pump(.35)
         stopped = window(.25)
+        assert np.max(stopped[:,1]) < .02 and np.min(stopped[:,0]) > base*.9, stopped
+        assert e.player_principal._play_token == token and w._priority_queue == queued
+        w._play_sintonia(0)  # Third press starts again.
+        pump(.40)
+        assert np.median(window(.12)[:,1]) > .12
+        w._sintonia_page = 1
+        w._play_sintonia(0)  # The same key on another page starts that slot, even for identical audio.
+        assert w._cart_sintonias_switch_pending
+        w._play_sintonia(0)  # Cancel during the source-only outgoing fade; it must not restart later.
+        pump(.40)
+        stopped = window(.22)
         assert np.max(stopped[:,1]) < .02 and np.min(stopped[:,0]) > base*.9, stopped
         assert e.player_principal._play_token == token and w._priority_queue == queued
         w._next_track_deck(1)
@@ -168,7 +183,7 @@ with tempfile.TemporaryDirectory(prefix='srb-cart-pcm-', ignore_cleanup_errors=T
         incoming = window(.22)
         assert np.median(incoming[:,2]) > .12 and not w._priority_queue, incoming
         print(json.dumps({'proof': 'cartuchera-independiente', 'mode': mode, 'ratios_music_cart': results,
-                          'repeat_stop_fades': True, 'principal_queue': 'unchanged until Principal advances'}), flush=True)
+                          'repeat_stop_fades': True, 'same_shortcut_toggles': True, 'principal_queue': 'unchanged until Principal advances'}), flush=True)
     finally:
         encoder_manager.encoders = []
         e.shutdown()

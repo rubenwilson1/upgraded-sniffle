@@ -12149,6 +12149,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._sintonias_switch_gen = getattr(self, "_sintonias_switch_gen", 0) + 1
         generation = self._sintonias_switch_gen
         self._cart_sintonias_slot = (path, repeat, follow_duck)
+        self._cart_sintonias_key = None
         self.current_sintonias_file = path
         filename = format_track_display(path)
         dur_sec = self._get_cached_duration(path, sync=False)
@@ -12190,12 +12191,14 @@ class RadioAutomationMainWindow(QMainWindow):
             self._start_sintonia_cycle(slot[0], slot[2])
         else:
             self._cart_sintonias_slot = None
+            self._cart_sintonias_key = None
             self._set_deck_status(2, "Detenido")
 
     def _stop_sintonias(self):
         self._sintonias_switch_gen = getattr(self, "_sintonias_switch_gen", 0) + 1
         self._cart_sintonias_switch_pending = False
         self._cart_sintonias_slot = None
+        self._cart_sintonias_key = None
         deck = self.audio_engine.player_sintonias
         deck.stop()
         self.audio_engine.master_bus.clear_source(deck.source_id)
@@ -16723,15 +16726,23 @@ class RadioAutomationMainWindow(QMainWindow):
         os.replace(self._sintonia_path + ".tmp", self._sintonia_path)
 
     def _play_sintonia(self, index):
-        self._play_sintonia_slot(self._sintonia_pages[self._sintonia_page]["slots"][index])
+        key = (self._sintonia_page, index)
+        slot = getattr(self, "_cart_sintonias_slot", None)
+        deck = self.audio_engine.player_sintonias
+        if (getattr(self, "_cart_sintonias_key", None) == key and
+                (deck.is_playing or getattr(self, "_cart_sintonias_switch_pending", False)
+                 or (slot is not None and slot[1]))):
+            self._stop_sintonias()
+        elif self._play_sintonia_slot(self._sintonia_pages[key[0]]["slots"][key[1]]):
+            self._cart_sintonias_key = key
 
     def _play_sintonia_slot(self, slot):
         path = os.path.expanduser(os.path.expandvars(slot.get("path", "")))
         if not path or os.path.isdir(path) or not os.path.isfile(path):
             accessibility.speak_player("Sintonía sin asignar o archivo no disponible", interrupt=True)
             return
-        self._play_sintonias(path, repeat=slot.get("repeat") is True,
-                             follow_duck=slot.get("follow_duck") is True)
+        return self._play_sintonias(path, repeat=slot.get("repeat") is True,
+                                    follow_duck=slot.get("follow_duck") is True)
 
     def _manage_sintonias(self):
         pages = json.loads(json.dumps(self._sintonia_pages))

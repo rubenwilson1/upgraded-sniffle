@@ -141,7 +141,7 @@ with tempfile.TemporaryDirectory(prefix='srb-cart-ui-') as tmp:
         sample = Path(tmp) / 'sintonía.wav'
         sample.touch()
         window._sintonia_pages[11]['slots'][9] = {'name': 'Prueba', 'path': str(sample)}
-        window._play_sintonias = lambda path, **kwargs: calls.append(('sintonía', dict(path=path, **kwargs)))
+        window._play_sintonias = lambda path, **kwargs: calls.append(('sintonía', dict(path=path, **kwargs))) or True
         def set_slot_flags(dialog, pages):
             assert pages.currentIndex() == 11
             listing = dialog.findChild(QListWidget)
@@ -168,6 +168,13 @@ with tempfile.TemporaryDirectory(prefix='srb-cart-ui-') as tmp:
         QTest.keyClick(window.deck_principal_list, Qt.Key_J, Qt.ShiftModifier)
         assert calls[-3:] == [('sintonía', {'path': str(sample), 'repeat': True, 'follow_duck': True}),
                               ('pisador', 9), ('duración', None)], calls[-8:]
+        # Re-press the real keyboard shortcut while that slot is active.
+        window._cart_sintonias_switch_pending = True
+        QTest.keyClick(window.deck_principal_list, Qt.Key_0, Qt.ControlModifier)
+        assert calls[-1] == ('voz', 'Cartuchera de Sintonías detenida')
+        assert not window._cart_sintonias_switch_pending and window._cart_sintonias_key is None
+        QTest.keyClick(window.deck_principal_list, Qt.Key_0, Qt.ControlModifier)
+        assert calls[-1] == ('sintonía', dict(path=str(sample), repeat=True, follow_duck=True))
         QTest.keyClick(window.deck_principal_list, Qt.Key_1, Qt.ControlModifier)
         assert calls[-1][0] == 'voz' and 'sin asignar' in calls[-1][1]
         window._sintonia_pages.pop()
