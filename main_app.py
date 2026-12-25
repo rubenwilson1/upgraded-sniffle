@@ -13207,6 +13207,11 @@ class RadioAutomationMainWindow(QMainWindow):
                 and not any(d.is_playing for d in self._overlay_decks)):
             self._resume_programme_if_idle()
 
+    def _enlatado_waits_for_live_url(self, event):
+        return bool(getattr(self, 'relay_live', False) and event.get('_enlatado_show')
+                    and not event.get('immediate') and not event.get('_manual_dispatch')
+                    and not event.get('_relay_tone_dispatch'))
+
     def _dispatch_pending_clock_event(self):
         blocker = self._pending_event_dispatch_blocker()
         if blocker is None:
@@ -13441,6 +13446,14 @@ class RadioAutomationMainWindow(QMainWindow):
                     matching_events = [ev for ev in matching_events if not ev.get('_enlatado_show')]
                     if not matching_events:
                         return True
+            # An active URL is programme even without a DTMF/MF detector. Only
+            # delayed shows wait here; immediate shows and other kinds keep their policy.
+            relay_wait = [ev for ev in matching_events if self._enlatado_waits_for_live_url(ev)]
+            if relay_wait:
+                self._queue_pending_events(relay_wait)
+                matching_events = [ev for ev in matching_events if not self._enlatado_waits_for_live_url(ev)]
+                if not matching_events:
+                    return True
             priority_active = self._high_priority_pending() or any(
                 not ev.get("immediate") and native_scheduler.queued_event_priority(ev) for ev in matching_events)
             if self._protected_hourly_in_progress():
@@ -14083,6 +14096,9 @@ class RadioAutomationMainWindow(QMainWindow):
         if ev.get('_enlatado_show'):
             if not self._enlatado_still_eligible(ev):
                 return
+            if self._enlatado_waits_for_live_url(ev):
+                self._queue_pending_events([ev], front=bool(ev.get('_queue_dispatch')))
+                return
             if getattr(getattr(self, '_publicidad_runtime', None), 'state', None) is not None:
                 self._queue_pending_events([dict(ev, _after_hourly_voice=True)])
                 return
@@ -14482,6 +14498,11 @@ class RadioAutomationMainWindow(QMainWindow):
             self._resume_programme_if_idle()
             return
         delayed = not ev.get("immediate") and not ev.get("_manual_dispatch")
+        # Covers direct dispatch, audio-ready callbacks and older consumers
+        # of the queue without changing the programme's stored mode.
+        if ev.get('_enlatado_show') and self._enlatado_waits_for_live_url(ev):
+            self._queue_pending_events([ev], front=bool(ev.get('_queue_dispatch')))
+            return
         if delayed and ev.get("_podcast_wait"):
             # Algunos caminos antiguos sacan directamente la cabeza de la cola.
             # Un resultado pendiente vuelve al mismo lugar, sin repetir descarga.
@@ -15900,7 +15921,7 @@ class RadioAutomationMainWindow(QMainWindow):
         for ev in native_scheduler.order_by_priority(ev for ev, _ in ready):
             path = paths[id(ev)]
             self._pending_scheduled_events.remove(ev)
-            self._dtmf_events.append(dict(ev, param=path))
+            self._dtmf_events.append(dict(ev, param=path, _relay_tone_dispatch=True))
         self._dtmf_active = True
         self.relay.local_break.set()
         self.audio_engine.master_bus.clear_source("relay")
@@ -15921,6 +15942,7 @@ class RadioAutomationMainWindow(QMainWindow):
             QTimer.singleShot(0, self._dtmf_next)
             return
         if (self._pending_scheduled_events and not self._pending_scheduled_events[0].get("_podcast_wait")
+                and not self._enlatado_waits_for_live_url(self._pending_scheduled_events[0])
                 and not self._event_lock and not self._programme_track_busy()):
             self._execute_scheduled_event(self._pending_scheduled_events.popleft())
             if not self._hidden_event_active():

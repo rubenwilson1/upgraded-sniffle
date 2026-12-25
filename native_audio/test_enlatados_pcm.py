@@ -39,6 +39,11 @@ class ProgramasEnlatadosWindows(unittest.TestCase):
     def test_pausing_cancels_pending_but_keeps_playing_block(self):
         self.run_fixture('enlatados-pcm.py','PASS PCM Enlatados desactivado:', '--pause')
 
+    def test_retarded_show_respects_live_url_without_disabling_explicit_interruptions(self):
+        for mode in ('wait', 'immediate', 'manual', 'tone', 'expiry'):
+            with self.subTest(mode=mode):
+                self.run_fixture('enlatado-retransmision-pcm.py', f'PASS Enlatado URL {mode}:', mode)
+
     def test_synced_same_name_reads_new_pcm_at_next_pass(self):
         self.run_fixture('enlatados-pcm.py','PASS PCM Enlatados sincronizado:', '--sync')
 
