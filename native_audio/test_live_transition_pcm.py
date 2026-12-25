@@ -19,14 +19,19 @@ class LiveTransitionPCM(unittest.TestCase):
         print(json.dumps(data), flush=True)
         return data
 
-    def test_manual_player_switch_respects_outgoing_folder_fade_both_directions(self):
-        for direction in ("principal-sintonias", "sintonias-principal"):
-            with self.subTest(direction=direction):
-                data = self.run_lab("manual-player-switch-pcm.py", [direction, "150", "folder"])
-                self.assertTrue(data['decoder_delay_applied'], data)
-                self.assertEqual(data['gap_ms'],0,data)
-                self.assertGreaterEqual(data['overlap_ms'],160,data)
-                self.assertGreaterEqual(data['outgoing_ramp_ms'],170,data)
+    def test_manual_principal_switch_keeps_the_outgoing_folder_fade(self):
+        data = self.run_lab("manual-player-switch-pcm.py", ["principal-principal", "0", "folder"])
+        self.assertEqual(data['gap_ms'], 0, data)
+        self.assertGreaterEqual(data['overlap_ms'], 160, data)
+        self.assertGreaterEqual(data['outgoing_ramp_ms'], 170, data)
+
+    def test_cart_fades_repeat_and_mic_attenuator_in_real_encoder_pcm(self):
+        for mode in ('native', 'fallback'):
+            with self.subTest(mode=mode):
+                data = self.run_lab('cartuchera-sintonias-pcm.py', [mode], QT_QPA_PLATFORM='offscreen')
+                self.assertEqual(data['proof'], 'cartuchera-independiente')
+                self.assertEqual(data['mode'], mode)
+                self.assertTrue(data['repeat_stop_fades'])
 
     def test_immediate_m3u_music_enters_during_configured_fade(self):
         data = self.run_lab("latency-event-bridges.py", ["folder", "150"], SRB_FIXTURE_EVENT_IMMEDIATE="1",

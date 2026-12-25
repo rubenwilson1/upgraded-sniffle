@@ -16,7 +16,7 @@ import soundfile as sf
 from PySide6.QtWidgets import QApplication
 
 p = ArgumentParser(description=__doc__)
-p.add_argument('route', choices=('principal', 'sintonias', 'sintonias-principal'))
+p.add_argument('route', choices=('principal',))
 p.add_argument('--in', dest='fade_in', type=float, default=0.)
 p.add_argument('--curve', choices=('linear','fast','log','power','smooth'), default='linear')
 p.add_argument('--silence-db', type=int)
@@ -153,12 +153,7 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
             if a.pop_control:
                 track_kind = e.track_type
                 e.track_type = lambda path: 'Indicativo' if path == str(second) else track_kind(path)
-        w._playlist_replace([str(first),str(second),str(spare)] if a.route=='principal' else [str(first),str(spare)],None,w.deck_principal_list,announce=False)
-        if a.route=='sintonias-principal':
-            w.deck_sintonias_list.set_tracks([(str(first),'Synthetic start')]); w.deck_sintonias_list.setCurrentRow(0)
-            w._playlist_replace([str(second),str(spare)],None,w.deck_principal_list,announce=False)
-        if a.route=='sintonias':
-            w.deck_sintonias_list.set_tracks([(str(second),'Synthetic'),(str(spare),'Synthetic spare')]); w.deck_sintonias_list.setCurrentRow(0)
+        w._playlist_replace([str(first), str(second), str(spare)], None, w.deck_principal_list, announce=False)
         if a.nonmusic:
             track_type=e.track_type
             e.track_type=lambda path: 'Publicidad' if str(path)==str(second) else track_type(path)
@@ -205,35 +200,28 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
             return preload(path, **kwargs)
         with (patch.object(player.sf,'SoundFile',open_file), patch.object(player.AudioPlayerDeck,'play_track',play),
               patch.object(ScheduledAudioPrep,'_load',staticmethod(prepare))):
-            if a.route=='sintonias' and not a.manual:
-                w._priority_queue=[(2,str(spare if a.change_queue else second))]
-            elif a.change_queue:
-                w._priority_queue=[(1,str(spare))]
-            elif a.queued and a.route == 'principal':
-                w._priority_queue=[(1,str(second))]
+            if a.change_queue:
+                w._priority_queue = [(1, str(spare))]
+            elif a.queued:
+                w._priority_queue = [(1, str(second))]
             w.list_tracks.setCurrentRow(0); w.deck_principal_list.setCurrentRow(0)
-            if a.route=='sintonias-principal':
-                if not a.manual:
-                    w._priority_queue=[(1,str(second))]
-                w._play_sintonias(manual=True)
-            else:
-                w._play_deck(1)
+            w._play_deck(1)
             from PySide6.QtCore import QTimer, Qt
             if a.manual:
-                manual_play = (lambda: w._play_deck(1)) if a.route == 'sintonias-principal' else (lambda: w._play_sintonias(manual=True))
                 def enter():
-                    trace.append(('manual',a.route,round((time.monotonic()-t0)*1000),True))
-                    manual_play()
+                    trace.append(('manual', a.route, round((time.monotonic()-t0)*1000), True))
+                    w.list_tracks.setCurrentRow(1)
+                    w._play_deck(1)
                 QTimer.singleShot(1700, enter)
             if a.change_queue:
                 def change():
                     trace.append(('queue-change',str(a.route),round((time.monotonic()-t0)*1000),a.warm_change))
-                    origin=1 if a.route=='principal' else 2
+                    origin=1
                     if not a.warm_change:
                         w._priority_queue=[(origin,str(second))]
                         return
                     w._priority_queue.append((origin,str(second)))
-                    focus=w.list_tracks if origin==1 else w.deck_sintonias_list
+                    focus=w.list_tracks
                     with patch.object(QApplication,'focusWidget',return_value=focus), patch.object(w,'_marked_paths',return_value=[str(spare)]):
                         w._unqueue_marked()
                 change_timer=QTimer(w)

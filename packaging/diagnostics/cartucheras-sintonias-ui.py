@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QComboBox, QDialogButtonBox, QLineEdit, QPushButton
+from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QDialogButtonBox, QLineEdit, QListWidget, QListWidgetItem, QPushButton
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 with tempfile.TemporaryDirectory(prefix='srb-cart-ui-') as tmp:
@@ -83,6 +83,27 @@ with tempfile.TemporaryDirectory(prefix='srb-cart-ui-') as tmp:
         dialog.findChild(QDialogButtonBox).accepted.emit()
 
     try:
+        window.show()
+        app.setActiveWindow(window)
+        window.deck_principal_list.setFocus()
+        app.processEvents()
+        assert window.btn_playlist_export.isVisible() and window.btn_playlist_export.focusPolicy() == Qt.NoFocus
+        assert window.deck_sintonias_list.isHidden() and window.deck_sintonias_list.focusPolicy() == Qt.NoFocus
+        legacy = QListWidgetItem('Entrada anterior')
+        legacy.setData(Qt.UserRole, 'legado.m3u')
+        window.deck_sintonias_list.addItem(legacy)
+        for start, key, mods, expected in (
+            (window.deck_principal_list, Qt.Key_Tab, Qt.NoModifier, window.deck_auxiliar_list),
+            (window.deck_auxiliar_list, Qt.Key_Tab, Qt.NoModifier, window.deck_principal_list),
+            (window.deck_auxiliar_list, Qt.Key_Tab, Qt.ShiftModifier, window.deck_principal_list),
+            (window.deck_principal_list, Qt.Key_Tab, Qt.ShiftModifier, window.deck_auxiliar_list),
+        ):
+            start.setFocus()
+            QTest.keyClick(start, key, mods)
+            assert app.focusWidget() is expected, app.focusWidget()
+        target = os.environ.get('SRB_CART_SCREENSHOTS')
+        if target:
+            assert window.grab().save(str(Path(target) / 'principal-sin-sintonias.png'))
         drive('Gestor de sintonías', Qt.Key_J, Qt.ControlModifier, add_two_and_load, 'gestor-sintonias.png')
         drive('Gestor de pisadores', Qt.Key_K, Qt.ControlModifier, add_two_and_load, 'gestor-pisadores.png')
         assert window._sintonia_page == window._pisador_page == 11
@@ -94,7 +115,22 @@ with tempfile.TemporaryDirectory(prefix='srb-cart-ui-') as tmp:
         sample = Path(tmp) / 'sintonía.wav'
         sample.touch()
         window._sintonia_pages[11]['slots'][9] = {'name': 'Prueba', 'path': str(sample)}
-        window._play_sintonias = lambda **kwargs: calls.append(('sintonía', kwargs))
+        window._play_sintonias = lambda path, **kwargs: calls.append(('sintonía', dict(path=path, **kwargs)))
+        def set_slot_flags(dialog, pages):
+            assert pages.currentIndex() == 11
+            listing = dialog.findChild(QListWidget)
+            listing.setCurrentRow(9)
+            repeat, duck = dialog.findChildren(QCheckBox)
+            QTest.keyClick(repeat, Qt.Key_Space)
+            QTest.keyClick(duck, Qt.Key_Space)
+            assert repeat.isChecked() and duck.isChecked()
+            listing.setCurrentRow(8)
+            assert not repeat.isChecked() and not duck.isChecked()
+            listing.setCurrentRow(9)
+            assert repeat.isChecked() and duck.isChecked()
+            dialog.findChild(QDialogButtonBox).accepted.emit()
+        drive('Gestor de sintonías', Qt.Key_J, Qt.ControlModifier, set_slot_flags)
+        assert window.deck_sintonias_list.item(0).data(Qt.UserRole) == 'legado.m3u'
         window._save_sintonias_cart()
         window._load_sintonias_cart()
         assert len(window._sintonia_pages) == 12 and window._sintonia_page == 11
@@ -104,7 +140,7 @@ with tempfile.TemporaryDirectory(prefix='srb-cart-ui-') as tmp:
         QTest.keyClick(window.deck_principal_list, Qt.Key_0, Qt.ControlModifier)
         QTest.keyClick(window.deck_principal_list, Qt.Key_0)
         QTest.keyClick(window.deck_principal_list, Qt.Key_J, Qt.ShiftModifier)
-        assert calls[-3:] == [('sintonía', {'manual': True, 'path': str(sample)}),
+        assert calls[-3:] == [('sintonía', {'path': str(sample), 'repeat': True, 'follow_duck': True}),
                               ('pisador', 9), ('duración', None)], calls[-8:]
         QTest.keyClick(window.deck_principal_list, Qt.Key_1, Qt.ControlModifier)
         assert calls[-1][0] == 'voz' and 'sin asignar' in calls[-1][1]
@@ -113,7 +149,7 @@ with tempfile.TemporaryDirectory(prefix='srb-cart-ui-') as tmp:
         window._save_sintonias_cart()
         window._load_sintonias_cart()
         assert len(window._sintonia_pages) == 11 and window._sintonia_page == 10
-        print('PASS cartucheras Qt: gestores, carga y persistencia de 12 páginas, Ctrl+0, 0, Mayús+J y casilla vacía', flush=True)
+        print('PASS cartucheras Qt: Tab y Mayús+Tab, Exportar visible, ajustes por casilla, carga de 12 páginas y atajos', flush=True)
     finally:
         window.hide()
         engine.shutdown()

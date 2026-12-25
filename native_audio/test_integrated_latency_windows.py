@@ -38,7 +38,7 @@ class IntegratedLatencyWindows(unittest.TestCase):
         self.assertLessEqual(sample['pcm_gap_ms'], 125)
 
     def test_half_second_queue_uses_configured_window(self):
-        sample = self.run_pcm('latency-playlist-pcm.py',('sintonias-principal','--out','.5','--overlap','.5',
+        sample = self.run_pcm('latency-playlist-pcm.py',('principal','--queued','--out','.5','--overlap','.5',
                               '--curve','fast','--silence-db','-35','--duration','6','--delay','.15'),line_prefix='PROBE ')
         nominal = re.search(r'start_vs_nominal_end_overlap_ms (-?\d+)', sample)
         self.assertIsNotNone(nominal,sample)

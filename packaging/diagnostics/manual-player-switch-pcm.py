@@ -1,4 +1,4 @@
-"""Measure manual Principal/Sintonías handoffs in an isolated profile."""
+"""Measure manual Principal handoffs in an isolated profile."""
 import json
 import os
 from pathlib import Path
@@ -10,10 +10,10 @@ from unittest.mock import patch
 
 import numpy as np
 import soundfile as sf
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QListWidgetItem
+from PySide6.QtWidgets import QApplication
 
 mode, delay, case = sys.argv[1:]
+assert mode == "principal-principal", "Cart playback uses cartuchera-sintonias-pcm.py"
 with tempfile.TemporaryDirectory(prefix='srb-player-switch-', ignore_cleanup_errors=True) as tmp:
     d = Path(tmp)
     os.environ.update(LOCALAPPDATA=tmp, APPDATA=tmp, SRB_MAIN_DATA_DIR=tmp)
@@ -46,13 +46,10 @@ with tempfile.TemporaryDirectory(prefix='srb-player-switch-', ignore_cleanup_err
         sf.write(str(path),np.column_stack((x,x)),fs)
     if case=='folder':
         e.folder_fades=[dict(folder=str(first.parent),type='Música',enabled=True,curve='linear',**{'in':0,'out':.4,'overlap':.10})]
-    principal=first if mode=='principal-sintonias' else second
-    sintonias=second if mode=='principal-sintonias' else first
     w.list_tracks.clear()
-    for track in ((first, second) if mode=='principal-principal' else (principal,)):
+    for track in (first, second):
         w.list_tracks.add_track_path(str(track))
     w.list_tracks.setCurrentRow(0)
-    item=QListWidgetItem(sintonias.name);item.setData(Qt.UserRole,str(sintonias));w.deck_sintonias_list.addItem(item);w.deck_sintonias_list.setCurrentRow(0)
     chunks=[]; lock=threading.Lock()
     class Sink:
         _op_lock=threading.RLock();id='capture';is_connected=True;processed=True;volume=100;auto_connect=False;send_metadata=False
@@ -66,18 +63,13 @@ with tempfile.TemporaryDirectory(prefix='srb-player-switch-', ignore_cleanup_err
             delayed.append(time.monotonic());time.sleep(float(delay)/1000)
         return old_open(path,*args,**kwargs)
     player.sf.SoundFile=open_media
-    def start(which):
-        if which=='principal':w._play_deck(1)
-        else:w._play_sintonias(manual=True)
-    first_name,second_name=mode.split('-')
     def pump(seconds):
         until=time.monotonic()+seconds
         while time.monotonic()<until:app.processEvents();time.sleep(.004)
     try:
-        start(first_name);pump(1.0)
-        if mode=='principal-principal':
-            w.list_tracks.setCurrentRow(1)
-        start(second_name);pump(1.55)
+        w._play_deck(1);pump(1.0)
+        w.list_tracks.setCurrentRow(1)
+        w._play_deck(1);pump(1.55)
         with lock:pcm=np.concatenate(chunks)
         size=round(fs*.01);t=np.arange(size)/fs; bands=np.array([f(2*np.pi*h*t) for h in freqs for f in (np.sin,np.cos)]).T
         levels=np.linalg.norm((pcm[:len(pcm)//size*size].reshape(-1,size)@np.linalg.pinv(bands).T).reshape(-1,2,2),axis=2)

@@ -205,7 +205,7 @@ from PySide6.QtWidgets import (
     QListWidget, QListWidgetItem, QLineEdit, QSpinBox, QTabWidget, QFileDialog,
     QDoubleSpinBox, QMessageBox, QDateEdit, QTimeEdit, QGridLayout, QPlainTextEdit, QTextEdit, QStyle, QInputDialog,
 )
-from PySide6.QtCore import QTimer, Qt, QDate, QTime, QObject, Signal, QEvent, QRect, QSize
+from PySide6.QtCore import QTimer, Qt, QDate, QTime, QObject, Signal, QEvent, QRect, QSize, QSignalBlocker
 from PySide6.QtGui import QAction, QKeySequence, QShortcut, QFont, QPainter, QTextCursor, QAccessible, QAccessibleEvent
 from PySide6.QtWidgets import QStyleOptionButton, QProgressBar, QSystemTrayIcon
 
@@ -3129,7 +3129,9 @@ class BroadcastMasterBus:
                 duck_gain = 1.0
             else:
                 duck_gain = self._ducking_envelope(dry)
-            duck_sources = ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías", "deck_3_Auxiliar", "relay")
+            duck_sources = ("deck_1_Principal", "deck_5_Principal B", "deck_3_Auxiliar", "relay")
+            if getattr(self, "sintonias_follow_duck", False):
+                duck_sources += ("deck_2_Sintonías",)
             # Bajada de la música por el pisador: se calcula ANTES de la bomba nativa
             # (que hace continue); si no, con la bomba activa nunca se actualizaba.
             active = self.pisador_source
@@ -3279,7 +3281,7 @@ class BroadcastMasterBus:
                             # El pad del pisador tambien vale para la emision:
                             # antes solo lo llevaban las salidas y el publico
                             # oia la musica entera bajo el presentador.
-                            local_programme = sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías")
+                            local_programme = sid in ("deck_1_Principal", "deck_5_Principal B")
                             pad = self._programme_voice_pad() if local_programme else 1.0
                             if sid in duck_sources and not unity_duck:
                                 scaled = (scale_audio(block, duck_gain)
@@ -3331,7 +3333,7 @@ class BroadcastMasterBus:
                 inputs = []
                 for sid in programme_routes(blocks, routes, tok_active, preview, remote_here, event_source):
                     if sid not in source_gains:
-                        local_programme = sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías")
+                        local_programme = sid in ("deck_1_Principal", "deck_5_Principal B")
                         pad = self._programme_voice_pad() if local_programme else 1.0
                         previous_factor = previous_gain if local_programme or sid == "relay" else 1.0
                         toks_factor = toks_gain if sid in self.toks_music_sources or sid == self.toks_intro_source or sid == "relay" else 1.0
@@ -9256,29 +9258,11 @@ class RadioAutomationMainWindow(QMainWindow):
         decks_layout.addWidget(group_principal)
 
         # REPRODUCTOR SINTONÍAS (en formato de lista)
-        group_sintonias = QGroupBox("Sintonías")
-        group_sintonias.setAccessibleName("Sintonías")
-        l_s = QVBoxLayout(group_sintonias)
-        self.deck_sintonias_list = DeckListWidget("Sintonías")
-        self.deck_sintonias_list.activated_key.connect(lambda: self._play_sintonias(manual=True))
-        l_s.addWidget(self.deck_sintonias_list)
-
-        h_ctrls2 = QHBoxLayout()
-        btn_load2 = QPushButton("Cargar...")
-        btn_play2 = QPushButton("▶ Reproducir")
-        btn_stop2 = QPushButton("⏹ Detener")
-        for b in (btn_load2, btn_play2, btn_stop2):
-            b.setFocusPolicy(Qt.NoFocus)
-
-        self.current_sintonias_file = ""
-        btn_load2.clicked.connect(self._load_sintonias_file)
-        btn_play2.clicked.connect(lambda checked=False: self._play_sintonias(manual=True))
-        btn_stop2.clicked.connect(self._stop_sintonias)
-        h_ctrls2.addWidget(btn_load2)
-        h_ctrls2.addWidget(btn_play2)
-        h_ctrls2.addWidget(btn_stop2)
-        l_s.addLayout(h_ctrls2)
-        decks_layout.addWidget(group_sintonias)
+        # Keep the legacy list for profile round trips; the deck and its
+        # mixer/fades are still used by the cart, not exposed as a player.
+        self.deck_sintonias_list = DeckListWidget("Sintonías", central_widget)
+        self.deck_sintonias_list.setFocusPolicy(Qt.NoFocus)
+        self.deck_sintonias_list.hide()
 
         # REPRODUCTOR AUXILIAR (en formato de lista)
         group_auxiliar = QGroupBox("Auxiliar")
@@ -9425,6 +9409,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._playlist_export_target = self.deck_principal_list
         QApplication.instance().focusChanged.connect(self._remember_playlist_export_target)
         self.btn_playlist_export = QPushButton('Exportar lista…')
+        self.btn_playlist_export.setFocusPolicy(Qt.NoFocus)
         self.btn_playlist_export.setAccessibleName('Exportar lista')
         self.btn_playlist_export.setAccessibleDescription('Exporta el último reproductor seleccionado a TXT, PDF o Word. Atajo: Control, Mayúsculas y E.')
         self.btn_playlist_export.clicked.connect(self._playlist_export)
@@ -9436,11 +9421,9 @@ class RadioAutomationMainWindow(QMainWindow):
         self.list_tracks.setAccessibleName("Datos internos de Principal")
         main_layout.addWidget(group_playlist)
 
-        # Tres reproductores y Exportar lista. Grabar no entra en el recorrido con Tab.
-        self.setTabOrder(self.deck_principal_list, self.deck_sintonias_list)
-        self.setTabOrder(self.deck_sintonias_list, self.deck_auxiliar_list)
-        self.setTabOrder(self.deck_auxiliar_list, self.btn_playlist_export)
-        self.setTabOrder(self.btn_playlist_export, self.deck_principal_list)
+        # Tab / Mayús+Tab: only the two visible decks. Export keeps its
+        # mouse button, menu action and Ctrl+Mayús+E.
+        self.setTabOrder(self.deck_principal_list, self.deck_auxiliar_list)
 
         self.setCentralWidget(central_widget)
         self._setup_global_actions()
@@ -9776,8 +9759,6 @@ class RadioAutomationMainWindow(QMainWindow):
         fw = QApplication.focusWidget()
         if fw is self.deck_auxiliar_list:
             self._play_auxiliar_selection()
-        elif fw is self.deck_sintonias_list:
-            self._play_sintonias(manual=True)
         elif fw is self.deck_principal_list:
             self._play_principal_selection()
         else:
@@ -9789,7 +9770,6 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         self.relay.stop_stream()
         self.relay_live = False
-        self._stop_sintonias()
         self._stop_auxiliar()
         self.audio_engine.player_hora.stop()
         self.audio_engine.player_toks.stop()
@@ -9797,11 +9777,10 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _toggle_stop_after_track(self):
         focus = QApplication.focusWidget()
-        if focus not in (self.list_tracks, self.deck_principal_list, self.deck_sintonias_list):
+        if focus not in (self.list_tracks, self.deck_principal_list):
             return
-        number = 2 if focus is self.deck_sintonias_list else 1
-        e = self.audio_engine
-        deck = e.player_sintonias if number == 2 else e.player_principal
+        number = 1
+        deck = self.audio_engine.player_principal
         if getattr(self, "_programme_deck", 1) != number or not deck.is_playing:
             accessibility.speak_player("No hay una pista en reproducción en este reproductor", interrupt=True)
             return
@@ -10231,14 +10210,6 @@ class RadioAutomationMainWindow(QMainWindow):
         rule = e.folder_rule(path) if kind == 'Indicativo' else None
         return bool(rule and rule.get('enabled', True))
 
-    def _sintonias_return_overlap(self, source):
-        queue = getattr(self, '_priority_queue', [])
-        if (not queue or queue[0][0] != 1 or not self._ordinary_overlap_track(source)
-                or not self._ordinary_overlap_track(queue[0][1])):
-            return 0.0
-        fades = self.audio_engine.fades_for(source)
-        return max(0.0, float(fades.get('overlap', 0))) if fades.get('enabled') else 0.0
-
     def _file_transition_release(self, outgoing, incoming, token, overlap, fallback):
         """Use the prepared PCM anchor only for a verified cue and a free deck."""
         cue_lookup = getattr(outgoing, 'cue_anchor_from_eof', None)
@@ -10247,47 +10218,6 @@ class RadioAutomationMainWindow(QMainWindow):
             return fallback
         self.audio_engine.master_bus.reserve_local_source(incoming.source_id)
         return self._hourly_pcm_release(outgoing, token, incoming, overlap) or fallback
-
-    def _queued_sintonias_to_principal(self, deck_num, token):
-        e = self.audio_engine
-        outgoing = e.player_sintonias
-        if (deck_num != 2 or token is None or token != outgoing._play_token or not outgoing.is_playing
-                or getattr(self, '_programme_deck', 1) != 2 or self.relay_live or self._event_lock
-                or self._hidden_event_active() or self._protected_hourly_in_progress() or self._dtmf_active
-                or self._pending_scheduled_events or self._automatic_remote_busy()):
-            return False
-        self._prune_priority_queue()
-        queue = getattr(self, '_priority_queue', [])
-        if not queue or queue[0][0] != 1:
-            return False
-        head = queue[0]
-        raw = head[1]
-        first = getattr(outgoing, 'first_submit_at', None)
-        _, _, overlap = outgoing.fade_parameters
-        overlap = min(overlap, outgoing.duration_seconds / 2)
-        if (not isinstance(first, float) or overlap <= 0
-                or not self._ordinary_overlap_track(raw) or not self._ordinary_overlap_track(outgoing.current_track)
-                or self._event_due_soon(overlap+2) or self._hourly_due_soon(overlap+2)):
-            return False
-        before = [(deck, deck._play_token) for deck in e.principal_decks]
-        deadline = first + outgoing.duration_seconds - overlap
-        incoming = next((d for d in e.principal_decks if d is not e.player_principal and not d.is_playing), None)
-        release = self._file_transition_release(outgoing, incoming, token, overlap, deadline)
-        self._principal_song_handoff_at = (raw, release)
-        self._ordinary_sintonias_return = True
-        self._crossfading = True
-        try:
-            self._play_deck(1, queued_path=raw)
-        finally:
-            self._crossfading = False
-            self._ordinary_sintonias_return = False
-            self._principal_song_handoff_at = None
-        if any(deck._play_token != old for deck,old in before):
-            if queue and queue[0] is head:
-                queue.pop(0)
-            self._refresh_queue_pcm()
-            return True
-        return False
 
     def _return_from_ordinary_event(self, deck_num, token):
         """Crossfade a scheduled music/jingle back to the playlist, not a voice bulletin."""
@@ -10336,6 +10266,8 @@ class RadioAutomationMainWindow(QMainWindow):
         return e.player_principal is not outgoing
 
     def _transition_ready(self, deck_num, play_token=None):
+        if deck_num == 2:
+            return  # The cart does not signal a programme transition.
         if play_token is not None and getattr(self, "_stop_after_track", None) == (deck_num, play_token):
             return
         if play_token is not None:
@@ -10355,9 +10287,6 @@ class RadioAutomationMainWindow(QMainWindow):
             if runtime.state is not None or self._finish_publicidad_manual_relay_break():
                 return
         if getattr(self, "_immediate_fade_active", False):
-            return
-        queued_return = getattr(self, '_queued_sintonias_to_principal', None)
-        if deck_num == 2 and queued_return is not None and queued_return(deck_num, play_token):
             return
         e = self.audio_engine
         if (self._hidden_event_active() and getattr(self, "_event_m3u_remaining", None)
@@ -10455,50 +10384,10 @@ class RadioAutomationMainWindow(QMainWindow):
             finally:
                 self._crossfading = False
             return
-        if hourly and deck_num == e.player_principal.deck_num and e.player_principal.is_playing and not self._event_lock and not self.relay_live and not self._pending_scheduled_events and (self.list_tracks.count() or self.deck_sintonias_list.count() or getattr(self, "_priority_queue", [])) and e.time_fades.get("overlap", 0) > 0:
-            queue = getattr(self, "_priority_queue", [])
-            if queue and queue[0][0] == 1 and getattr(self, "_programme_deck", 1) == 2:
-                _, path = queue[0]
-                # Only overlap playable audio; leave special actions for normal completion.
-                resolved, _, error = self._resolve_playable_path(path)
-                if error or not resolved or not (os.path.isfile(resolved) or resolved.lower().startswith(("http://", "https://", "ftp://"))):
-                    return
-                previous_deck = e.player_principal
-                self._crossfading = True
-                try:
-                    self._play_deck(1, queued_path=path)
-                    if e.player_principal is not previous_deck:
-                        queue.pop(0)
-                        self._hidden_event_playback = None
-                        self._automatic_time_playback = None
-                        self._time_fade_token = None
-                finally:
-                    self._crossfading = False
-                return
-            if getattr(self, "_programme_deck", 1) == 2 or (queue and queue[0][0] == 2):
-                if getattr(self, "_programme_deck", 1) != 2:
-                    _, path = queue[0]
-                    self._hourly_sintonias_overlap = True
-                    try:
-                        if self._play_sintonias(queued_path=path):
-                            queue.pop(0)
-                            self._hidden_event_playback = None
-                            self._automatic_time_playback = None
-                            self._time_fade_token = None
-                    finally:
-                        self._hourly_sintonias_overlap = False
-                    return
-                if not queue and not self.deck_sintonias_list.count():
-                    return
-                self._hourly_sintonias_overlap = True
-                try:
-                    if self._advance_secondary_playlist(2):
-                        self._hidden_event_playback = None
-                        self._automatic_time_playback = None
-                        self._time_fade_token = None
-                finally:
-                    self._hourly_sintonias_overlap = False
-                return
+        if (hourly and deck_num == e.player_principal.deck_num and e.player_principal.is_playing
+                and not self._event_lock and not self.relay_live and not self._pending_scheduled_events
+                and getattr(self, "_programme_deck", 1) == 1 and (self.list_tracks.count() or getattr(self, "_priority_queue", []))
+                and e.time_fades.get("overlap", 0) > 0):
             self._hidden_event_playback = None
             self._automatic_time_playback = None
             self._time_fade_token = None
@@ -10572,16 +10461,6 @@ class RadioAutomationMainWindow(QMainWindow):
             finally:
                 self._crossfading = False
                 self._principal_song_handoff_at = None
-            return
-        if queue and queue[0][0] == 2:
-            head = queue[0]
-            if (ready_at is not None and not e.player_sintonias.is_playing and not self._automatic_remote_busy()
-                    and not getattr(self, "_dtmf_active", False) and self._play_sintonias(
-                        queued_path=raw, handoff_pcm_at=self._file_transition_release(
-                            outgoing, e.player_sintonias, play_token, overlap, ready_at))):
-                if queue and queue[0] is head:
-                    queue.pop(0)
-                self._refresh_queue_pcm()
             return
         handoff = None
         if ready_at is not None:
@@ -10892,7 +10771,7 @@ class RadioAutomationMainWindow(QMainWindow):
     def _hold_pause_return_for_previous_pcm(self, due):
         """For ordinary playlist resumption, wait for the previous PCM to leave the mix."""
         engine = self.audio_engine
-        decks = (*engine.principal_decks, engine.player_sintonias)
+        decks = tuple(engine.principal_decks)
         tokens = tuple((deck.source_id, deck._play_token) for deck in decks)
         pending = getattr(self, '_pause_return_previous_pcm', None)
         if pending is not None and pending[0] is due and pending[1] == tokens:
@@ -11200,7 +11079,7 @@ class RadioAutomationMainWindow(QMainWindow):
         wait = first.get("_wait_for_tracks")
         if wait and not ignore_wait:
             engine = self.audio_engine
-            decks = {deck.deck_num: deck for deck in [*engine.principal_decks, engine.player_sintonias]}
+            decks = {deck.deck_num: deck for deck in engine.principal_decks}
             live = [pair for pair in wait
                     if (lambda deck: deck is not None and deck.is_playing and deck._play_token == pair[1])(decks.get(pair[0]))]
             if len(live) != len(wait):
@@ -11238,6 +11117,9 @@ class RadioAutomationMainWindow(QMainWindow):
         return None
 
     def _on_deck_track_finished(self, deck_num, play_token=None):
+        if deck_num == 2:
+            self._sintonia_finished(play_token)
+            return
         ad_retiring = getattr(self, '_publicidad_retiring', None)
         if ad_retiring is not None and (ad_retiring[0].deck_num,ad_retiring[1]) == (deck_num,play_token):
             self._publicidad_retiring = None
@@ -11297,13 +11179,11 @@ class RadioAutomationMainWindow(QMainWindow):
             runtime.finished(play_token, native_clock.now())
             if runtime.state is not None or self._finish_publicidad_manual_relay_break():
                 return
-        if deck_num == 2 and getattr(self, "_programme_deck", 1) != 2:
-            return
-        if deck_num in (1, 2, 5) and any(r.automatic_active for r in self.audio_engine.master_bus.remote_audio.receivers):
+        if deck_num in (1, 5) and any(r.automatic_active for r in self.audio_engine.master_bus.remote_audio.receivers):
             if self._pending_scheduled_events:
                 logging.getLogger("programme").warning("Fin de pista ignorado: deck=%s token=%s motivo=receptor remoto automático activo (eventos_en_cola=%d)", deck_num, play_token, len(self._pending_scheduled_events))
             return
-        if deck_num in (1, 2, 5) and getattr(self, "_immediate_fade_active", False):
+        if deck_num in (1, 5) and getattr(self, "_immediate_fade_active", False):
             if self._pending_scheduled_events:
                 logging.getLogger("programme").warning("Fin de pista ignorado: deck=%s token=%s motivo=fundido inmediato activo (eventos_en_cola=%d)", deck_num, play_token, len(self._pending_scheduled_events))
             return
@@ -11313,8 +11193,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._intro_timer.stop()
             self.audio_engine.player_intro.stop()
             self._hidden_event_playback = None
-            getattr(self, "_secondary_playing_rows", {}).pop(2, None)
-            self._set_deck_status(2 if deck_num == 2 else 1, "Detenido")
+            self._set_deck_status(1, "Detenido")
             accessibility.speak_player("Parada automática ejecutada", interrupt=False)
             return
         tok = getattr(self, "_deferred_hourly_announcement", None)
@@ -11328,7 +11207,6 @@ class RadioAutomationMainWindow(QMainWindow):
                     logging.getLogger("programme").warning("Fin de pista ignorado: deck=%s token=%s motivo=el deck principal actual es el %s (eventos_en_cola=%d)", deck_num, play_token, self.audio_engine.player_principal.deck_num, len(self._pending_scheduled_events))
                 if (self.audio_engine.player_principal.is_playing
                         or any(d.is_playing for d in self.audio_engine.principal_decks)
-                        or self.audio_engine.player_sintonias.is_playing
                         or self._silence_timer.isActive()):
                     return
                 # El fin viene de un deck retirado, pero no suena nada: seguir
@@ -11372,28 +11250,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 next_ev = self._pending_scheduled_events.popleft()
                 self._execute_scheduled_event(dict(next_ev, _queue_dispatch=True, _finish_mono=time.monotonic()))
                 return
-            if getattr(self, "_programme_deck", 1) == 2:
-                if not self.audio_engine.player_sintonias.is_playing:
-                    self._advance_secondary_playlist(2)
-            else:
-                self._next_track_deck(1, auto_advance=True)
-        elif deck_num == 2:
-            if getattr(self, "_programme_deck", 1) != 2:
-                return
-            if self.audio_engine.player_sintonias.is_playing:
-                return
-            if self.audio_engine.player_principal.is_playing or self._silence_timer.isActive() or self._hidden_event_active() or self.relay_live:
-                getattr(self, "_secondary_playing_rows", {}).pop(2, None)
-                getattr(self, "_secondary_replaced_playing", set()).discard(2)
-                self._set_deck_status(2, "Detenido")
-                return
-            if (not self._event_lock and self._pending_scheduled_events
-                    and self._pending_scheduled_events[0].get("kind") != "Superpuesto"):
-                self._execute_scheduled_event(dict(self._pending_scheduled_events.popleft(), _queue_dispatch=True, _finish_mono=time.monotonic()))
-                return
-            if self._advance_secondary_playlist(2):
-                return
-            self._set_deck_status(2, "Detenido")
+            self._next_track_deck(1, auto_advance=True)
         elif deck_num == 3:
             getattr(self, "_secondary_playing_rows", {}).pop(3, None)
             getattr(self, "_secondary_replaced_playing", set()).discard(3)
@@ -11460,22 +11317,12 @@ class RadioAutomationMainWindow(QMainWindow):
         raw_entry = queued_path if queued_path is not None else (self.list_tracks.get_item_path(selected) if selected else "")
 
         def activate_principal():
-            if self._programme_deck != 1:
-                logging.getLogger("programme").warning("Cambio Sintonías -> Principal: %s", "cola" if queued_path is not None else "orden manual")
             self._programme_deck = 1
             if not auto_advance and not self._crossfading and (self._hidden_event_active() or self._remote_event_active()
                     or getattr(self,'_planner_m3u_suspended',None) is not None):
                 self._cancel_manual_event_playback()
             self._hidden_event_playback = None
             self._silence_timer.stop()
-            # Cancel secondary continuation even if its completion signal is already queued.
-            getattr(self, "_secondary_playing_rows", {}).pop(2, None)
-            getattr(self, "_secondary_replaced_playing", set()).discard(2)
-            if self.audio_engine.player_sintonias.is_playing and not getattr(self, "_ordinary_sintonias_return", False):
-                # Traspaso Sintonías -> Principal con el fundido de la pista que sale.
-                self._stop_decks_with_fade([self.audio_engine.player_sintonias], use_track_fades=True)
-                self._set_deck_status(2, "Detenido")
-
         now = native_clock.now()
         play_time_str = now.strftime("%H:%M:%S")
 
@@ -11641,12 +11488,11 @@ class RadioAutomationMainWindow(QMainWindow):
         self._playing_resolved_path = track_text
         # Preload the likely next local file without consuming the queue.
         queue = getattr(self, '_priority_queue', [])
-        if getattr(self, '_ordinary_sintonias_return', False) and queue and queue[0][1] == queued_path:
-            queue = queue[1:]
         if queue:
-            origin, queued_raw = queue[0]
-            source_list = self.list_tracks if origin == 1 else self.deck_sintonias_list
-            queued_item = next((source_list.item(i) for i in range(source_list.count()) if (self.list_tracks.get_item_path(source_list.item(i)) if origin == 1 else source_list.item(i).data(Qt.UserRole)) == queued_raw), None)
+            _, queued_raw = queue[0]
+            source_list = self.list_tracks
+            queued_item = next((source_list.item(i) for i in range(source_list.count())
+                                if source_list.get_item_path(source_list.item(i)) == queued_raw), None)
             next_path = (self._preload_playlist_item(queued_item, queued_raw) if queued_item is not None else None) or queued_raw
         elif self.list_tracks.count() and curr_row >= 0:
             next_item = self.list_tracks.item((curr_row + 1) % self.list_tracks.count())
@@ -11867,12 +11713,6 @@ class RadioAutomationMainWindow(QMainWindow):
         if queue:
             self._offer_playlist_audio(queue[0][1], allow_mp3=True)
             return
-        if getattr(self, '_programme_deck', 1) == 2:
-            listing = self.deck_sintonias_list
-            if listing.count():
-                current = getattr(self, '_secondary_playing_rows', {}).get(2, -1)
-                self._offer_playlist_audio(listing.item((current+1) % listing.count()).data(Qt.UserRole), allow_mp3=True)
-            return
         count = self.list_tracks.count()
         if not count:
             return
@@ -11887,23 +11727,14 @@ class RadioAutomationMainWindow(QMainWindow):
             self._offer_playlist_audio(raw, allow_mp3=True)
 
     def _refresh_queue_pcm(self):
-        deck = getattr(self, '_programme_deck', 1)
         queue = getattr(self, '_priority_queue', [])
         if self._hidden_event_active() or self.relay_live:
             return
-        if deck == 2 and self.audio_engine.player_sintonias.is_playing:
-            secondary = self.audio_engine.player_sintonias
-            fade_in, fade_out, _ = secondary.fade_parameters
-            secondary.fade_parameters = (fade_in, fade_out, self._sintonias_return_overlap(secondary.current_track))
         if queue:
-            offer = self._offer_principal_playlist_audio if deck == 1 and queue[0][0] == 1 else self._offer_playlist_audio
-            offer(queue[0][1])
-        elif deck == 1 and self.audio_engine.player_principal.is_playing and self.list_tracks.count() > 1 and self._playing_row >= 0:
+            self._offer_principal_playlist_audio(queue[0][1])
+        elif self.audio_engine.player_principal.is_playing and self.list_tracks.count() > 1 and self._playing_row >= 0:
             row = (self._playing_row + 1) % self.list_tracks.count()
             self._offer_principal_playlist_audio(self.list_tracks.get_item_path(self.list_tracks.item(row)))
-        elif deck == 2 and self.audio_engine.player_sintonias.is_playing and self.deck_sintonias_list.count() > 1:
-            row = (getattr(self, '_secondary_playing_rows', {}).get(2, -1) + 1) % self.deck_sintonias_list.count()
-            self._offer_playlist_audio(self.deck_sintonias_list.item(row).data(Qt.UserRole))
 
     def _handle_auto_track_failure(self, count: int, auto_advance: bool):
         if not auto_advance or count <= 1:
@@ -12073,21 +11904,15 @@ class RadioAutomationMainWindow(QMainWindow):
         return_due = getattr(self, "_pause_return_due", None)
         if auto_advance and queue and return_due and len(return_due) > 2 and self._pause_return_before_playlist(drain_previous=True):
             return
-        while queue and queue[0][0] not in (1, 2):
-            queue.pop(0)
         if queue:
-            origin, path = queue.pop(0)
-            logging.getLogger("programme").warning("Cola consumida por Principal: origen=%s, restantes=%s, fundido=%s", origin, len(queue), getattr(self, "_crossfading", False))
-            if origin == 2:
-                if not self._play_sintonias(queued_path=path):
-                    self._next_track_deck(deck_num, auto_advance=auto_advance)
+            _, path = queue.pop(0)
+            logging.getLogger("programme").warning("Cola consumida por Principal: restantes=%s, fundido=%s", len(queue), getattr(self, "_crossfading", False))
+            row = next((i for i in range(count) if self.list_tracks.get_item_path(self.list_tracks.item(i)) == path), -1)
+            if row >= 0:
+                self.list_tracks.setCurrentRow(row)
+                self._play_deck(1, auto_advance=auto_advance)
             else:
-                row = next((i for i in range(count) if self.list_tracks.get_item_path(self.list_tracks.item(i)) == path), -1)
-                if row >= 0:
-                    self.list_tracks.setCurrentRow(row)
-                    self._play_deck(1, auto_advance=auto_advance)
-                else:
-                    self._play_deck(1, auto_advance=auto_advance, queued_path=path)
+                self._play_deck(1, auto_advance=auto_advance, queued_path=path)
             return
         if not count:
             return
@@ -12260,38 +12085,20 @@ class RadioAutomationMainWindow(QMainWindow):
         return result
 
     def _advance_secondary_playlist(self, number):
-        if number == 2 and getattr(self, "_programme_deck", 1) != 2:
+        if number != 3:
             return False
         row = getattr(self, "_secondary_playing_rows", {}).get(number, -1)
-        if number == 2:
-            self._prune_priority_queue()
-        while number == 2 and getattr(self, "_priority_queue", []):
-            origin, path = self._priority_queue.pop(0)
-            logging.getLogger("programme").warning("Cola consumida por Sintonías: origen=%s, restantes=%s", origin, len(self._priority_queue))
-            if origin == 1:
-                resolved, _, error = self._resolve_playable_path(path)
-                if error or not resolved or not (os.path.isfile(resolved) or virtual_spec(resolved) is not None or resolved.lower().startswith(("http://", "https://", "ftp://"))):
-                    continue
-                self._play_deck(1, queued_path=path)
-                return True
-            if origin == 2 and self._play_sintonias(queued_path=path):
-                return True
-        if number != 2 and row < 0 and number not in getattr(self, "_secondary_replaced_playing", set()):
+        if row < 0 and number not in getattr(self, "_secondary_replaced_playing", set()):
             return False
         getattr(self, "_secondary_replaced_playing", set()).discard(number)
-        widget = self.deck_sintonias_list if number == 2 else self.deck_auxiliar_list
-        rows = [(row + offset + 1) % widget.count() for offset in range(widget.count())] if number == 2 else range(row+1, widget.count())
-        for next_row in rows:
-            path=widget.item(next_row).data(Qt.UserRole)
-            if os.path.isfile(path) or virtual_spec(path) is not None or is_random_track_entry(path) or (number == 2 and (os.path.isdir(path) or path.lower().startswith(('http://', 'https://', 'ftp://')))):
+        widget = self.deck_auxiliar_list
+        for next_row in range(row + 1, widget.count()):
+            path = widget.item(next_row).data(Qt.UserRole)
+            if os.path.isfile(path) or virtual_spec(path) is not None or is_random_track_entry(path):
                 widget.setCurrentRow(next_row)
-                if number==2:
-                    if not self._play_sintonias(auto_advance=True):
-                        continue
-                else:
-                    self._play_auxiliar_selection()
+                self._play_auxiliar_selection()
                 return True
-        self._secondary_playing_rows.pop(number,None)
+        self._secondary_playing_rows.pop(number, None)
         return False
 
     def _secondary_track_label(self, path):
@@ -12330,112 +12137,66 @@ class RadioAutomationMainWindow(QMainWindow):
                 interrupt=True
             )
 
-    def _play_sintonias(self, checked=False, queued_path=None, auto_advance=False, *, manual=False, handoff_pcm_at=None, path=None):
-        if queued_path is None and not manual and not auto_advance:
-            logging.getLogger("programme").warning("Activación de Sintonías rechazada: sin orden manual ni cola")
+    def _play_sintonias(self, path=None, *, repeat=False, follow_duck=False):
+        if not path or not os.path.isfile(path):
             return False
-        if auto_advance and getattr(self, "_programme_deck", 1) != 2:
-            return False
-        item = None if path is not None else self.deck_sintonias_list.currentItem()
-        if path is not None:
-            self.current_sintonias_file = path
-        elif queued_path is not None:
-            self.current_sintonias_file = queued_path
-        elif item is not None:
-            self.current_sintonias_file = item.data(Qt.UserRole)
-        raw = self.current_sintonias_file or ""
-        if queued_path is not None:
-            item = next((self.deck_sintonias_list.item(i) for i in range(self.deck_sintonias_list.count()) if self.deck_sintonias_list.item(i).data(Qt.UserRole) == raw), None)
-        resolved, is_random, error = self._consume_secondary_preload(item, raw)
-        if error or not resolved or not (os.path.isfile(resolved) or virtual_spec(resolved) is not None or resolved.lower().startswith(('http://', 'https://', 'ftp://'))):
-            accessibility.speak_player("No hay audio cargado en el reproductor de Sintonías", interrupt=True)
-            return False
-
-        if queued_path is None and self._remote_event_active():
-            self._cancel_manual_event_playback()
-        if self._programme_deck != 2:
-            logging.getLogger("programme").warning("Cambio Principal -> Sintonías: %s", "cola" if queued_path is not None else "orden manual")
-        self._programme_deck = 2
-        self._silence_timer.stop()
-        self._intro_timer.stop()
-        if (self.audio_engine.player_principal.is_playing and handoff_pcm_at is None
-                and not getattr(self, "_hourly_sintonias_overlap", False)):
-            # El Principal baja con el fundido de la pista mientras entra Sintonías.
-            self._stop_decks_with_fade([*self.audio_engine.principal_decks], use_track_fades=True)
-            self._stop_decks_with_fade([self.audio_engine.player_intro])
-            self._playing_start_dt = None
-            self._playing_duration_sec = 0.0
-            self._set_deck_status(1, "Detenido")
-        else:
-            self.audio_engine.player_intro.stop()
-
-        filename = format_track_display(resolved)
-        dur_sec = self._get_cached_duration(resolved, sync=True)
-        dur_str = format_duration(dur_sec)
-        play_time_str = native_clock.now().strftime("%H:%M:%S")
-
-        self._set_deck_status(2, filename, "En emisión", dur_sec, play_time_str, False)
-        self._announce_playback_change(
-            f"{filename}, duración {dur_str}, hora {play_time_str}, Pista, En emisión en Reproductor Sintonías",
-            interrupt=True
-        )
-
-        if not hasattr(self,"_secondary_playing_rows"):
-            self._secondary_playing_rows={}
-        if path is not None:
-            self._secondary_playing_rows[2] = -1
-        else:
-            self._secondary_playing_rows[2] = next((i for i in range(self.deck_sintonias_list.count()) if self.deck_sintonias_list.item(i).data(Qt.UserRole) == queued_path), -1) if queued_path is not None else self.deck_sintonias_list.currentRow()
-        def _start_sintonias_track():
-            sintonias_fades = self.audio_engine.playback_fade_options(resolved)
-            sintonias_fades['overlap'] = self._sintonias_return_overlap(resolved)
-            if sintonias_fades['overlap'] > 0:
-                sintonias_fades['handoff_cue'] = cue_for_path(getattr(self.audio_engine, 'verified_music_cues', {}), resolved)
-                sintonias_fades['handoff_cue_advance'] = PROGRAMME_MUSIC_CUE_ADVANCE
-                sintonias_fades['handoff_cue_preferred_advance'] = PROGRAMME_MUSIC_PREFERRED_ADVANCE
-            self.audio_engine.player_sintonias.play_track(
-                resolved,
-                -2,
-                audio_config.sintonias_volume,
-                engine=self.audio_engine,
-                use_dsp=audio_config.emision_use_dsp,
-                send_to_broadcast=True,
-                config=audio_config,
-                earliest_pcm_at=handoff_pcm_at,
-                **sintonias_fades,
-                **({'prepared_audio': self._playlist_audio_prep.take} if getattr(self, '_playlist_audio_prep', None) is not None else {}),
-            )
         _sint = self.audio_engine.player_sintonias
+        self._sintonias_switch_gen = getattr(self, "_sintonias_switch_gen", 0) + 1
+        generation = self._sintonias_switch_gen
+        self._cart_sintonias_slot = (path, repeat, follow_duck)
+        self.current_sintonias_file = path
+        filename = format_track_display(path)
+        dur_sec = self._get_cached_duration(path, sync=False)
+        clock = native_clock.now().strftime("%H:%M:%S")
+        self._set_deck_status(2, filename, "En emisión", dur_sec, clock, False)
+        self._announce_playback_change(f"{filename}, en emisión desde la cartuchera de Sintonías", interrupt=True)
         _fades = self.audio_engine.fade_settings
         _secs = float(_fades.get("out", 0)) if _fades.get("enabled") else 0.0
-        if _sint.is_playing and _secs > 0 and not auto_advance:
-            # Cambio de pista dentro de Sintonías (un solo deck): la actual baja
-            # con el fundido global de salida y entonces arranca la nueva, en
-            # vez de cortarse en seco (Rubén, dic 2026).
-            self._sintonias_switch_gen = getattr(self, "_sintonias_switch_gen", 0) + 1
-            _gen = self._sintonias_switch_gen
-            _tok = _sint._play_token
-            def _after_fade():
-                if _gen != self._sintonias_switch_gen:
+        if _sint.is_playing and _secs > 0:
+            self._cart_sintonias_switch_pending = True
+            def after_fade():
+                if generation != self._sintonias_switch_gen:
                     return
-                if _sint._play_token == _tok:
-                    _sint.stop()
-                    self.audio_engine.master_bus.clear_source(_sint.source_id)
-                _start_sintonias_track()
-            self._fade_out_decks_then(_secs, _after_fade, decks=[_sint], curve=_fades.get("curve", "linear"))
+                self._cart_sintonias_switch_pending = False
+                self._start_sintonia_cycle(path, follow_duck)
+            self._fade_out_decks_then(_secs, after_fade, decks=[_sint], curve=_fades.get("curve", "linear"))
         else:
-            _start_sintonias_track()
-        if handoff_pcm_at is None:
-            self._refresh_queue_pcm()
+            self._cart_sintonias_switch_pending = False
+            self._start_sintonia_cycle(path, follow_duck)
         return True
 
+    def _start_sintonia_cycle(self, path, follow_duck):
+        engine = self.audio_engine
+        engine.master_bus.sintonias_follow_duck = follow_duck
+        fades = engine.playback_fade_options(path)
+        fades['overlap'] = 0.0  # no transition into the music queue
+        engine.player_sintonias.play_track(
+            path, -2, audio_config.sintonias_volume, engine=engine,
+            use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True,
+            config=audio_config, drain_on_natural_end=True, **fades,
+        )
+
+    def _sintonia_finished(self, token):
+        deck = self.audio_engine.player_sintonias
+        if token is None or token != deck._play_token or deck.is_playing or getattr(self, "_cart_sintonias_switch_pending", False):
+            return
+        slot = getattr(self, "_cart_sintonias_slot", None)
+        if slot is not None and slot[1] and os.path.isfile(slot[0]):
+            self._start_sintonia_cycle(slot[0], slot[2])
+        else:
+            self._cart_sintonias_slot = None
+            self._set_deck_status(2, "Detenido")
+
     def _stop_sintonias(self):
-        getattr(self,"_secondary_playing_rows",{}).pop(2,None)
-        getattr(self, "_secondary_replaced_playing", set()).discard(2)
-        self.audio_engine.player_sintonias.stop()
+        self._sintonias_switch_gen = getattr(self, "_sintonias_switch_gen", 0) + 1
+        self._cart_sintonias_switch_pending = False
+        self._cart_sintonias_slot = None
+        deck = self.audio_engine.player_sintonias
+        deck.stop()
+        self.audio_engine.master_bus.clear_source(deck.source_id)
         self._set_deck_status(2, "Detenido")
         if not getattr(self, "_restoring_session", False):
-            accessibility.speak_player("Detenido - Reproductor Sintonías", interrupt=True)
+            accessibility.speak_player("Cartuchera de Sintonías detenida", interrupt=True)
 
     def _auxiliar_menu(self, pos):
         menu = QMenu(self)
@@ -12592,21 +12353,19 @@ class RadioAutomationMainWindow(QMainWindow):
         queue = getattr(self, "_priority_queue", [])
         if not queue:
             return
-        allowed = {
-            1: {self.list_tracks.get_item_path(self.list_tracks.item(i)) for i in range(self.list_tracks.count())},
-            2: {self.deck_sintonias_list.item(i).data(Qt.UserRole) for i in range(self.deck_sintonias_list.count())},
-        }
-        queue[:] = [entry for entry in queue if isinstance(entry, (list, tuple)) and len(entry) == 2 and entry[0] in allowed and entry[1] in allowed[entry[0]]]
+        allowed = {self.list_tracks.get_item_path(self.list_tracks.item(i)) for i in range(self.list_tracks.count())}
+        queue[:] = [entry for entry in queue if isinstance(entry, (list, tuple))
+                    and len(entry) == 2 and entry[0] == 1 and entry[1] in allowed]
 
     def _queue_for_focus(self):
         widget = QApplication.focusWidget()
         if widget is self.deck_auxiliar_list:
             accessibility.speak_player("El reproductor Auxiliar no tiene cola", interrupt=True)
             return None, ""
-        if widget in (self.list_tracks, self.deck_principal_list, self.deck_sintonias_list):
+        if widget in (self.list_tracks, self.deck_principal_list):
             if not hasattr(self, "_priority_queue"):
                 self._priority_queue = []
-            return self._priority_queue, "Principal y Sintonías"
+            return self._priority_queue, "Principal"
         return None, ""
 
     def _queue_marked(self):
@@ -12615,7 +12374,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         paths = self._marked_paths()
         if paths:
-            origin = 2 if QApplication.focusWidget() is self.deck_sintonias_list else 1
+            origin = 1
             previous = queue[0] if queue else None
             queue.extend([origin, path] for path in paths if path)
             if (queue[0] if queue else None) != previous:
@@ -12629,7 +12388,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         paths = set(self._marked_paths())
         old_count = len(queue)
-        origin = 2 if QApplication.focusWidget() is self.deck_sintonias_list else 1
+        origin = 1
         previous = queue[0] if queue else None
         queue[:] = [entry for entry in queue if entry[0] != origin or entry[1] not in paths]
         if (queue[0] if queue else None) != previous:
@@ -12752,10 +12511,6 @@ class RadioAutomationMainWindow(QMainWindow):
         if file_path:
             track, _random, _err = self._resolve_playable_path(file_path)
             if track and (os.path.exists(track) or virtual_spec(track) is not None):
-                if self.audio_engine.player_sintonias.is_playing:
-                    self.audio_engine.player_sintonias.stop()
-                    self._set_deck_status(2, "Detenido")
-
                 self._playing_row = -1
                 self._playing_start_dt = None
                 self._playing_duration_sec = 0.0
@@ -12860,10 +12615,6 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._interrupt_for_hourly_voice()
             else:
                 dur_sec = self._get_cached_duration(filepath, sync=True)
-            if self.audio_engine.player_sintonias.is_playing:
-                self.audio_engine.player_sintonias.stop()
-                self._set_deck_status(2, "Detenido")
-
             if not from_playlist:
                 self._playing_start_dt = None
                 self._playing_duration_sec = 0.0
@@ -13250,7 +13001,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if toks_due and now.second < 55 and toks.get("fade_stop", False):
             rules = native_scheduler.rules_match_at(toks.get("exclusions", []), now, (29, 59))
             if not self._event_lock and True and not any(rule.get("mode", "Desactivar toks horarios") in ("Desactivar toks horarios", "Reproducir en superposición") for rule in rules):
-                bus.toks_music_sources = frozenset(deck.source_id for deck in (*self.audio_engine.principal_decks, self.audio_engine.player_sintonias))
+                bus.toks_music_sources = frozenset(deck.source_id for deck in self.audio_engine.principal_decks)
                 bus.toks_intro_source = self.audio_engine.player_intro.source_id
                 bus.toks_fade_duration = max(0.0, min(55.0, float(toks.get("previous_fade_duration", 5.0))))
                 if not bus.toks_fade_deadline:
@@ -13322,7 +13073,6 @@ class RadioAutomationMainWindow(QMainWindow):
                     self._silence_timer.stop()
                     self._intro_timer.stop()
                     self.audio_engine.stop_principal()
-                    self.audio_engine.player_sintonias.stop()
                     self.audio_engine.player_intro.stop()
                     self._event_m3u_remaining = deque()
                     self._end_relay_for_exclusive_clock()
@@ -13343,7 +13093,7 @@ class RadioAutomationMainWindow(QMainWindow):
         new_minute = current_hm != self._last_clock_minute
         self._last_clock_minute = current_hm
 
-        if new_minute and not self.audio_engine.player_principal.is_playing and not self.audio_engine.player_sintonias.is_playing and not self._automatic_time_is_playing():
+        if new_minute and not self.audio_engine.player_principal.is_playing and not self._automatic_time_is_playing():
             self._refresh_playlist_schedule()
 
         time_ann_started = False
@@ -13595,7 +13345,7 @@ class RadioAutomationMainWindow(QMainWindow):
         misma curva configurada que el fundido de las pistas del motor."""
         e = self.audio_engine
         if decks is None:
-            decks = [d for d in [*e.principal_decks, e.player_sintonias, e.player_intro] if d.is_playing]
+            decks = [d for d in [*e.principal_decks, e.player_intro] if d.is_playing]
         volumes = [(d, d._play_token, d.volume_pct) for d in decks]
         if seconds <= 0 or not volumes:
             after()
@@ -13649,7 +13399,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._stop_overlay_decks_for_immediate()
         self._event_m3u_remaining = deque()
         self._event_m3u_principal_source = None
-        for deck in (*e.principal_decks, e.player_sintonias, e.player_intro, e.player_hora, e.player_toks):
+        for deck in (*e.principal_decks, e.player_intro, e.player_hora, e.player_toks):
             deck.stop()
             e.master_bus.clear_source(deck.source_id)
 
@@ -13738,7 +13488,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 if engine is not None:
                     # Incluye el deck de la locución horaria/toks si suena: son
                     # inevitables y el evento sale pegado a su fin (Rubén, dic 2026).
-                    ev["_wait_for_tracks"] = [(d.deck_num, d._play_token) for d in [*engine.principal_decks, engine.player_sintonias]
+                    ev["_wait_for_tracks"] = [(d.deck_num, d._play_token) for d in engine.principal_decks
                                               if d.is_playing]
             if not ev.get("_waiting_announced"):
                 ev["_waiting_announced"] = True
@@ -13852,7 +13602,6 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _programme_track_busy(self):
         return bool(any(deck.is_playing for deck in self.audio_engine.principal_decks)
-                    or self.audio_engine.player_sintonias.is_playing
                     or self._silence_timer.isActive())
 
     def _automatic_remote_busy(self):
@@ -13872,11 +13621,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 or getattr(self, "_immediate_fade_active", False)
                 or self._silence_timer.isActive()):
             return
-        if getattr(self, "_programme_deck", 1) == 2:
-            if not self.audio_engine.player_sintonias.is_playing:
-                self._advance_secondary_playlist(2)
-        else:
-            self._next_track_deck(1, auto_advance=True)
+        self._next_track_deck(1, auto_advance=True)
 
     def _event_wait_expired(self, ev, now=None):
         if ev.get('_publicidad') and ev.get('immediate') and ev.get('_publicidad_scheduled_at') is not None:
@@ -14193,7 +13938,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 if ev.get("_manual_dispatch"):
                     seconds = max(1.0, seconds)
                 decks = [(d, d._play_token, d.volume_pct) for d in
-                         [*e.principal_decks, e.player_sintonias, e.player_intro] if d.is_playing]
+                         [*e.principal_decks, e.player_intro] if d.is_playing]
                 # Only scheduled file events taking over ordinary music
                 # use the independent handoff. Other routes retain their rules.
                 configured = getattr(e, "immediate_music_handoff_seconds", None)
@@ -14215,10 +13960,6 @@ class RadioAutomationMainWindow(QMainWindow):
                     blend = seconds if independent_handoff else float(fades.get('overlap', 0))
                     if try_prepared is not None and try_prepared(ev, seconds, decks, blend=blend):
                         return
-                if independent_handoff:
-                    if seconds == 0 and e.player_sintonias.is_playing:
-                        e.player_sintonias.stop()
-                        e.master_bus.clear_source(e.player_sintonias.source_id)
                 if seconds > 0 and decks:
                     self._immediate_fade_active = True
                     self._intro_timer.stop()
@@ -14260,9 +14001,6 @@ class RadioAutomationMainWindow(QMainWindow):
                             ev.get("name"), round((time.monotonic() - start) * 1000), round(seconds * 1000))
                         try:
                             e.stop_principal()
-                            e.player_sintonias.stop()
-                            if independent_handoff:
-                                e.master_bus.clear_source(e.player_sintonias.source_id)
                             e.player_hora.stop()
                             e.player_toks.stop()
                             self._stop_overlay_decks_for_immediate()
@@ -14326,7 +14064,6 @@ class RadioAutomationMainWindow(QMainWindow):
                     self.audio_engine.master_bus.clear_source("relay")
                 if "_prepared_m3u_first" not in ev or ev.get("_prepared_m3u_visible"):
                     self.audio_engine.stop_principal()
-                    self.audio_engine.player_sintonias.stop()
                     self.audio_engine.player_hora.stop()
                     self.audio_engine.player_toks.stop()
                     self._stop_overlay_decks_for_immediate()
@@ -15061,10 +14798,6 @@ class RadioAutomationMainWindow(QMainWindow):
             else:
                 resolved_path, is_random, err_msg = self._resolve_playable_path(param, int(ev.get("rot_position", 0)), ev.get("rot_mode") == "Aleatoria")
             if not err_msg and resolved_path and (resolved_path.startswith("stream+") or os.path.exists(resolved_path) or virtual_spec(resolved_path) is not None):
-                if self.audio_engine.player_sintonias.is_playing:
-                    self.audio_engine.player_sintonias.stop()
-                    self._set_deck_status(2, "Detenido")
-
                 self._silence_timer.stop()
                 self._intro_timer.stop()
                 if ev.get("_prepared_m3u_first") and not ev.get("_prepared_music_handoff"):
@@ -15999,7 +15732,7 @@ class RadioAutomationMainWindow(QMainWindow):
             generation = getattr(self, "_relay_transition_generation", 0) + 1
             self._relay_transition_generation = generation
             decks = []
-            for deck in [*e.principal_decks, e.player_sintonias, e.player_intro]:
+            for deck in [*e.principal_decks, e.player_intro]:
                 if deck.is_playing:
                     fades = e.fades_for(deck.current_track or "")
                     seconds = min(3.5, max(0.0, float(fades.get("out", 0)))) if fades.get("enabled") else 0
@@ -16219,30 +15952,19 @@ class RadioAutomationMainWindow(QMainWindow):
         if active:
             if not was_active:
                 self._remote_resume_programme = bool(replaced_live_url or e.player_principal.is_playing
-                                                     or e.player_sintonias.is_playing or self._silence_timer.isActive())
-                self._remote_resume_deck = getattr(self, "_programme_deck", 1)
-                self._remote_resume_sintonias_row = getattr(self, "_secondary_playing_rows", {}).get(2, -1)
+                                                     or self._silence_timer.isActive())
             self._silence_timer.stop()
             self._intro_timer.stop()
             e.player_intro.stop()
-            getattr(self, "_secondary_playing_rows", {}).pop(2, None)
-            getattr(self, "_secondary_replaced_playing", set()).discard(2)
-            e.player_sintonias.stop()
             e.stop_principal()
-            self._set_deck_status(2, "Detenido")
             self._set_deck_status(1, router.receivers[index].name, "Recepción remota")
         elif was_active and not any(r.automatic_active for r in router.receivers):
             should_resume = getattr(self, "_remote_resume_programme", False)
             self._remote_resume_programme = False
             if resume and should_resume:
                 def resume_programme():
-                    if not any(r.automatic_active for r in router.receivers) and not e.player_principal.is_playing and not e.player_sintonias.is_playing and not self.relay_live:
-                        self._programme_deck = getattr(self, "_remote_resume_deck", 1)
-                        if self._programme_deck == 2:
-                            self._secondary_playing_rows[2] = getattr(self, "_remote_resume_sintonias_row", -1)
-                            self._advance_secondary_playlist(2)
-                        else:
-                            self._next_track_deck(1, auto_advance=True)
+                    if not any(r.automatic_active for r in router.receivers) and not e.player_principal.is_playing and not self.relay_live:
+                        self._next_track_deck(1, auto_advance=True)
                 QTimer.singleShot(0, resume_programme)
 
     def _toggle_remote_reception(self, index, desired=None, mark_manual=True):
@@ -16982,7 +16704,10 @@ class RadioAutomationMainWindow(QMainWindow):
                     self._sintonia_pages.append({"name": "Página " + str(i + 1), "slots": [{"name": "", "path": ""} for _ in range(10)]})
                 self._sintonia_pages[i]["name"] = str(page.get("name", self._sintonia_pages[i]["name"]))
                 for j, slot in enumerate(page.get("slots", [])[:10]):
-                    self._sintonia_pages[i]["slots"][j] = {"name": str(slot.get("name", "")), "path": str(slot.get("path", ""))}
+                    self._sintonia_pages[i]["slots"][j] = {
+                        "name": str(slot.get("name", "")), "path": str(slot.get("path", "")),
+                        "repeat": slot.get("repeat") is True, "follow_duck": slot.get("follow_duck") is True,
+                    }
             self._sintonia_page = max(0, min(len(self._sintonia_pages) - 1, int(saved.get("active", 0))))
         except (OSError, ValueError, TypeError, AttributeError):
             pass
@@ -17000,7 +16725,8 @@ class RadioAutomationMainWindow(QMainWindow):
         if not path or os.path.isdir(path) or not os.path.isfile(path):
             accessibility.speak_player("Sintonía sin asignar o archivo no disponible", interrupt=True)
             return
-        self._play_sintonias(manual=True, path=path)
+        self._play_sintonias(path, repeat=slot.get("repeat") is True,
+                             follow_duck=slot.get("follow_duck") is True)
 
     def _manage_sintonias(self):
         pages = json.loads(json.dumps(self._sintonia_pages))
@@ -17019,6 +16745,23 @@ class RadioAutomationMainWindow(QMainWindow):
         slots = QListWidget()
         slots.setAccessibleName("Sintonías de la página")
         form.addRow(slots)
+        repeat = QCheckBox("Repetir sintonía seleccionada")
+        follow_duck = QCheckBox("Aplicar el atenuador de música a la sintonía seleccionada")
+        for check in (repeat, follow_duck):
+            form.addRow(check)
+        def update_settings(row):
+            selected = pages[page.currentIndex()]["slots"][row] if row >= 0 and page.currentIndex() >= 0 else {}
+            for key, check in (("repeat", repeat), ("follow_duck", follow_duck)):
+                with QSignalBlocker(check):
+                    check.setChecked(selected.get(key) is True)
+                    check.setEnabled(row >= 0)
+        def save_setting(key, value):
+            row = slots.currentRow()
+            if row >= 0:
+                pages[page.currentIndex()]["slots"][row][key] = bool(value)
+        slots.currentRowChanged.connect(update_settings)
+        repeat.toggled.connect(lambda value: save_setting("repeat", value))
+        follow_duck.toggled.connect(lambda value: save_setting("follow_duck", value))
         def refresh():
             i = page.currentIndex()
             name.setText(pages[i]["name"])
@@ -17056,7 +16799,7 @@ class RadioAutomationMainWindow(QMainWindow):
             buttons.rejected.connect(sub.reject)
             f.addRow(buttons)
             if sub.exec() == QDialog.Accepted:
-                pages[i]["slots"][j] = {"name": label.text().strip(), "path": path.text().strip()}
+                slot.update(name=label.text().strip(), path=path.text().strip())
                 refresh()
                 slots.setCurrentRow(j)
         def remove():
@@ -17293,14 +17036,6 @@ class RadioAutomationMainWindow(QMainWindow):
             if not hasattr(self, "_secondary_playing_rows"):
                 self._secondary_playing_rows = {}
             if target is self.deck_sintonias_list:
-                queue = getattr(self, "_priority_queue", [])
-                queue[:] = [entry for entry in queue if entry[0] != 2]
-                if not self.audio_engine.player_sintonias.is_playing:
-                    self._stop_sintonias()
-                self._secondary_playing_rows[2] = -1
-                if self.audio_engine.player_sintonias.is_playing:
-                    self._secondary_replaced_playing = getattr(self, "_secondary_replaced_playing", set()) | {2}
-                self.current_sintonias_file = None
                 self._sintonias_m3u = bool(path)
             else:
                 if not self.audio_engine.player_auxiliar.is_playing:
@@ -17366,7 +17101,7 @@ class RadioAutomationMainWindow(QMainWindow):
     def _remember_playlist_export_target(self, _previous, focus):
         if focus is None:
             return
-        for deck in (self.deck_principal_list,self.deck_sintonias_list,self.deck_auxiliar_list):
+        for deck in (self.deck_principal_list, self.deck_auxiliar_list):
             if focus is deck or deck.isAncestorOf(focus):
                 self._playlist_export_target=deck
                 return
@@ -17469,7 +17204,9 @@ class RadioAutomationMainWindow(QMainWindow):
 1.
 Reproducción
 Tab permite recorrer los controles.
-Selecciona una pista en Principal, Sintonías o Auxiliar.
+Selecciona una pista en Principal o Auxiliar. Usa Ctrl+1 a Ctrl+0 para la cartuchera de Sintonías.
+Ctrl+J abre el gestor de Sintonías: Repetir y Atenuador se guardan por casilla.
+Para parar una sintonía sin tocar Principal, usa Detener sintonías en ese gestor.
 P reproduce y S detiene el reproductor enfocado.
 N avanza en Principal.
 Suprimir elimina la pista seleccionada de la lista, no del disco.
@@ -17479,7 +17216,7 @@ Mayús+J anuncia la duración de las pistas marcadas con Espacio.
 F5 abre el generador de silencio.
 Ctrl+Suprimir vacía la lista enfocada.
 Espacio marca pistas.
-Q y Mayús+Q gestionan la cola de prioridad de Principal y Sintonías.
+Q y Mayús+Q gestionan únicamente la cola de prioridad de Principal.
 
 2.
 Listas
@@ -17589,7 +17326,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
 
     def _focused_playlist(self):
         focus = QApplication.focusWidget()
-        for widget in (self.deck_sintonias_list, self.deck_auxiliar_list, self.deck_principal_list):
+        for widget in (self.deck_auxiliar_list, self.deck_principal_list):
             if focus is widget or (focus is not None and widget.isAncestorOf(focus)):
                 return widget
         return self.deck_principal_list
@@ -18414,7 +18151,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 or getattr(getattr(self, "_publicidad_runtime", None), "state", None) is not None
                 or getattr(self, "_immediate_fade_active", False)
                 or any(ev.get("immediate") for ev in self._pending_scheduled_events)
-                or e.player_sintonias.is_playing or any(other.is_playing for other in e.principal_decks if other is not deck)
+                or any(other.is_playing for other in e.principal_decks if other is not deck)
                 or any(other.is_playing for other in self._overlay_decks) or not deck.is_playing):
             return
         from programme_exclusions import exclusion_reason, publicidad_minute_excluded

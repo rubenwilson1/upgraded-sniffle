@@ -33,8 +33,8 @@ class SintoniasCartSource(unittest.TestCase):
     def test_the_active_page_plays_the_assigned_sintonia(self):
         self.assertIn('def _play_sintonia(self, index):', SRC)
         self.assertIn('def _play_sintonia_slot(self, slot):', SRC)
-        self.assertIn('self._play_sintonias(manual=True, path=path)', SRC)
-        self.assertIn('def _play_sintonias(self, checked=False, queued_path=None, auto_advance=False, *, manual=False, handoff_pcm_at=None, path=None):', SRC)
+        self.assertIn('self._play_sintonias(path, repeat=slot.get("repeat") is True,', SRC)
+        self.assertIn('def _play_sintonias(self, path=None, *, repeat=False, follow_duck=False):', SRC)
 
 
 @unittest.skipUnless(sys.platform == 'win32' and os.environ.get('GITHUB_ACTIONS') == 'true',

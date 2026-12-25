@@ -50,11 +50,13 @@ class ProgrammeTests(unittest.TestCase):
         method("_next_track_deck")(obj, 1, auto_advance=True)
         obj.list_tracks.setCurrentRow.assert_called_once_with(1)
         obj._play_sintonias.assert_not_called()
-    def test_explicit_queue_switch(self):
-        obj = self.principal(2, [(2, "jingle.mp3")])
+    def test_legacy_sintonia_queue_entry_never_takes_over(self):
+        obj = self.principal(2, [(2, "jingle.mp3"), (1, "music.mp3")])
         method("_next_track_deck")(obj, 1, auto_advance=True)
-        obj._play_sintonias.assert_called_once_with(queued_path="jingle.mp3")
-        obj._play_deck.assert_not_called()
+        obj._play_sintonias.assert_not_called()
+        obj._play_deck.assert_called_once_with(1, auto_advance=True)
+        self.assertEqual(obj._priority_queue, [])
+
     def test_stale_principal_advance(self):
         obj = self.principal(2)
         obj._programme_deck = 2
@@ -78,7 +80,7 @@ class ProgrammeTests(unittest.TestCase):
         obj = self.principal(2, [(2, "removed.mp3"), (1, "music.mp3"),
                                  (2, "jingle.mp3"), (1, "jingle.mp3")])
         obj._prune_priority_queue()
-        self.assertEqual(obj._priority_queue, [(1, "music.mp3"), (2, "jingle.mp3")])
+        self.assertEqual(obj._priority_queue, [(1, "music.mp3")])
 
     def test_sintonias_unauthorized(self):
         obj = SimpleNamespace(_programme_deck=1)
@@ -91,24 +93,21 @@ class ProgrammeTests(unittest.TestCase):
         obj = SimpleNamespace(_programme_deck=1)
         self.assertFalse(method("_advance_secondary_playlist")(obj, 2))
 
-    def test_sintonias_wrap(self):
-        widget = Mock()
-        widget.count.return_value = 3
-        widget.item.return_value.data.return_value = "jingle.mp3"
-        obj = SimpleNamespace(_programme_deck=2, _secondary_playing_rows={2: 2},
-                              _priority_queue=[], deck_sintonias_list=widget,
-                              deck_auxiliar_list=Mock(), _play_sintonias=Mock(return_value=True))
-        obj._prune_priority_queue = lambda: method("_prune_priority_queue")(obj)
-        fn = method("_advance_secondary_playlist")
-        fn.__globals__.update(os=SimpleNamespace(path=SimpleNamespace(isfile=lambda p: True)),
-                              Qt=SimpleNamespace(UserRole=32))
-        self.assertTrue(fn(obj, 2))
-        widget.setCurrentRow.assert_called_once_with(0)
-        obj._play_sintonias.assert_called_once_with(auto_advance=True)
+    def test_cart_finishevent_does_not_interfere_with_main_queue_or_radio_events(self):
+        queue = [(1, "music.wav")]
+        pending = [object()]
+        handler = Mock()
+        obj = SimpleNamespace(_priority_queue=queue, _pending_scheduled_events=pending,
+                              _sintonia_finished=handler, _next_track_deck=Mock())
+        method("_on_deck_track_finished")(obj, 2, 9)
+        handler.assert_called_once_with(9)
+        obj._next_track_deck.assert_not_called()
+        self.assertEqual(queue, [(1, "music.wav")])
+        self.assertEqual(len(pending), 1)
 
     def test_retired_principal_completion(self):
         deck = SimpleNamespace(deck_num=1, _play_token=7, is_playing=False)
-        event = {"_wait_for_tracks": [(1, 7), (2, 9)]}
+        event = {"_wait_for_tracks": [(1, 7), (5, 9)]}
         obj = SimpleNamespace(_programme_deck=2, _hidden_event_playback=None,
             _pending_scheduled_events=[event], _blocked_events=[], _dtmf_events=[],
             _event_lock=False, _immediate_fade_active=False, _dtmf_active=False,
@@ -118,15 +117,15 @@ class ProgrammeTests(unittest.TestCase):
             _hidden_event_active=lambda: False,
             _automatic_time_playback=None, audio_engine=SimpleNamespace(
                 scheduler_paused=False,
-                principal_decks=[deck], player_principal=deck,
-                player_sintonias=SimpleNamespace(deck_num=2, is_playing=True, _play_token=9),
+                principal_decks=[deck, SimpleNamespace(deck_num=5, is_playing=True, _play_token=9)], player_principal=deck,
+                player_sintonias=SimpleNamespace(deck_num=2, is_playing=True, _play_token=11),
                 player_auxiliar=SimpleNamespace(deck_num=3),
                 master_bus=SimpleNamespace(remote_audio=SimpleNamespace(receivers=[]))),
             _advance_secondary_playlist=Mock(), _next_track_deck=Mock())
         obj._protected_hourly_in_progress = lambda: method("_protected_hourly_in_progress")(obj)
         obj._pending_event_dispatch_blocker = lambda: method("_pending_event_dispatch_blocker")(obj)
         method("_on_deck_track_finished")(obj, 1, 7)
-        self.assertEqual(event["_wait_for_tracks"], [(2, 9)])
+        self.assertEqual(event["_wait_for_tracks"], [(5, 9)])
         obj._advance_secondary_playlist.assert_not_called()
         obj._next_track_deck.assert_not_called()
 
@@ -153,24 +152,11 @@ class ProgrammeTests(unittest.TestCase):
         obj._next_track_deck.assert_not_called()
         obj._advance_secondary_playlist.assert_not_called()
 
-    def test_hourly_overlap_keeps_sintonias(self):
-        deck = SimpleNamespace(deck_num=1, _play_token=7, is_playing=True)
-        obj = SimpleNamespace(_programme_deck=2, _time_fade_token=(deck, 7),
-            _event_lock=False, relay_live=False, _pending_scheduled_events=[],
-            _priority_queue=[], list_tracks=Mock(), deck_sintonias_list=Mock(),
-            audio_engine=SimpleNamespace(principal_decks=[deck], player_principal=deck,
-                player_sintonias=SimpleNamespace(deck_num=2),
-                player_auxiliar=SimpleNamespace(deck_num=3), time_fades={"overlap": 1}),
-            _hidden_event_active=lambda: False, _next_track_deck=Mock(),
-            _advance_secondary_playlist=Mock(return_value=True))
-        obj.list_tracks.count.return_value = 3
-        obj.deck_sintonias_list.count.return_value = 3
-        obj._prune_priority_queue = lambda: method("_prune_priority_queue")(obj)
-        method("_transition_ready")(obj, 1, 7)
-        obj._advance_secondary_playlist.assert_called_once_with(2)
+    def test_sintonia_transition_does_not_enter_hourly_or_principal_routing(self):
+        obj = SimpleNamespace(_next_track_deck=Mock(), _advance_secondary_playlist=Mock())
+        method("_transition_ready")(obj, 2, 7)
         obj._next_track_deck.assert_not_called()
-        self.assertFalse(obj._hourly_sintonias_overlap)
-        self.assertIsNone(obj._time_fade_token)
+        obj._advance_secondary_playlist.assert_not_called()
 
     def test_deferred_hourly_preserves_scheduled_time(self):
         import datetime
@@ -256,7 +242,7 @@ class ProgrammeTests(unittest.TestCase):
                     principal_decks=[active, standby],
                     player_sintonias=SimpleNamespace(is_playing=sintonias)),
                     _silence_timer=SimpleNamespace(isActive=lambda: silence))
-                self.assertEqual(fn(obj), principal or alternate or sintonias or silence)
+                self.assertEqual(fn(obj), principal or alternate or silence)
 
     def test_unlocked_blocked_events_are_discarded(self):
         from collections import deque

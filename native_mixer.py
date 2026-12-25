@@ -55,7 +55,7 @@ def mix_add(dst, src, gain):
     return False
 
 _REPLACED_PROGRAMME_SOURCES = frozenset((
-    "deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías", "relay",
+    "deck_1_Principal", "deck_5_Principal B", "relay",
 ))
 
 
@@ -78,7 +78,7 @@ def programme_routes(blocks, routes, exclusive_hourly, preview, remote, event_so
         fn._srb_signature_ready = True
     roles = {
         "relay": 1 | 4, "preview": 2, "deck_1_Principal": 4,
-        "deck_5_Principal B": 4, "deck_2_Sintonías": 4,
+        "deck_5_Principal B": 4,
     }
     sources = (byte * len(blocks))(*(
         (2 if sid.startswith("monitor_fx:") else roles.get(sid, 0)) | (8 if sid == event_source else 0)

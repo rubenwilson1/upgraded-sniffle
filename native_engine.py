@@ -30,7 +30,7 @@ _SIG = {
     "srb_eng_pull": (_I, [ctypes.c_void_p, _I, _F, _SZ]),
 }
 
-_LOCAL_PROGRAMME = ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías")
+_LOCAL_PROGRAMME = ("deck_1_Principal", "deck_5_Principal B")
 F_LOCAL, F_DUCK, F_TOKS_M, F_TOKS_I, F_RELAY, F_PREVIEW, F_REPLACED, F_HW = (1 << i for i in range(8))
 _KIND = {"master": 1, "recording": 2, "encoder": 3}
 

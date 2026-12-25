@@ -3299,7 +3299,7 @@ static QString help_manual_text() {
 1.
 Reproducción
 Tab permite recorrer los controles.
-Selecciona una pista en Principal, Sintonías o Auxiliar.
+Selecciona una pista en Principal o Auxiliar. Usa Ctrl+1 a Ctrl+0 para la cartuchera de Sintonías.
 P reproduce y S detiene el reproductor enfocado.
 N avanza en Principal.
 Suprimir elimina la pista seleccionada de la lista, no del disco.
@@ -3309,7 +3309,7 @@ Mayús+J anuncia la duración de las pistas marcadas con Espacio.
 F5 abre el generador de silencio.
 Ctrl+Suprimir vacía la lista enfocada.
 Espacio marca pistas.
-Q y Mayús+Q gestionan la cola de prioridad de Principal y Sintonías.
+Q y Mayús+Q gestionan únicamente la cola de prioridad de Principal.
 
 2.
 Listas
@@ -6358,7 +6358,7 @@ public:
         connect(hour_sc, &QShortcut::activated, this, [this] {
             if (!typing_focus()) play_hour_background();
         });
-        // Q / Mayús+Q: cola de prioridad de Principal y Sintonías, como
+        // Q / Mayús+Q: cola de prioridad de Principal, como
         // la app actual.
         auto* queue_sc = new QShortcut(QKeySequence(QStringLiteral("Q")), this);
         connect(queue_sc, &QShortcut::activated, this, [this] {
@@ -7429,7 +7429,7 @@ public:
     // Nombre del reproductor tal como lo anuncia la app actual.
     QString deck_name(int deck) const {
         switch (deck) {
-        case 1: return tr("Reproductor Sintonías");
+        case 1: return tr("Cartuchera de Sintonías");
         case 2: return tr("Reproductor Auxiliar");
         default: return tr("Reproductor Principal");
         }
@@ -7438,7 +7438,7 @@ public:
     // Aviso de elemento inválido según el deck, como la app actual.
     void announce_invalid(int deck) {
         if (deck == 1) {
-            announce(tr("No hay audio cargado en el reproductor de Sintonías"));
+            announce(tr("No se pudo reproducir la sintonía de la cartuchera"));
         } else if (deck == 2) {
             announce(tr("El elemento seleccionado no es un archivo de audio"));
         } else {
@@ -7451,7 +7451,6 @@ public:
     int focused_deck() const {
         QWidget* fw = QApplication::focusWidget();
         if (fw == slots_[2].list) return 2;
-        if (fw == slots_[1].list) return 1;
         return 0;
     }
 
@@ -7502,7 +7501,6 @@ public:
             stop_relay(false);
             relay_live_.store(false);
         }
-        stop_deck(1, false);
         stop_deck(2, false);
         stop_deck(0, true);
     }
@@ -7966,24 +7964,6 @@ public:
         }
         srb_deck_set_fade(slot.player, fades->in_s, fades->out_s,
                           fades->curve);
-        // Cambio de programa Principal <-> Sintonías, como la app actual:
-        // al empezar a sonar uno se detiene el otro (sin anuncio de
-        // detención). El Auxiliar es independiente.
-        if (deck == 0) {
-            programme_deck_ = 0;
-            DeckSlot& other = slots_[1];
-            if (other.player && srb_deck_state(other.player) == 1) {
-                srb_deck_stop(other.player);
-            }
-            other.playing_row = -1;
-        } else if (deck == 1) {
-            programme_deck_ = 1;
-            DeckSlot& other = slots_[0];
-            if (other.player && srb_deck_state(other.player) == 1) {
-                srb_deck_stop(other.player);
-            }
-            other.playing_row = -1;
-        }
         const QJsonObject audio = config_object()
             .value(QStringLiteral("audio")).toObject();
         // Todos los reproductores salen por Master 1 (dispositivo y volumen
@@ -8000,7 +7980,7 @@ public:
         if (play_all_outputs(slot.player, audio, volume, err, sizeof(err)) != 0) {
             return;
         }
-        if (announce_it) {
+        if (announce_it && (deck != 1 || sintonias_announce_)) {
             const double secs = double(pcm.size() / 2) / 44100.0;
             // Sintonías anuncia siempre "Pista", incluso en aleatorias,
             // como la app actual.
@@ -8015,9 +7995,8 @@ public:
                          .arg(kind)
                          .arg(deck_name(deck)));
         }
-        // Título para los metadatos de los encoders: pistas del programa
-        // (Principal y Sintonías), como update_music_metadata de la app.
-        if (deck <= 1 && !name.isEmpty()) {
+        // An independent cart does not replace Principal's metadata.
+        if (deck == 0 && !name.isEmpty()) {
             set_emission_title(QFileInfo(name).completeBaseName());
         }
         if (deck_poll_) deck_poll_->start(500);
@@ -8035,7 +8014,8 @@ public:
         for (int deck = 0; deck < 3; ++deck) {
             DeckSlot& slot = slots_[deck];
             if (slot.after_fade && slot.player &&
-                srb_deck_state(slot.player) == 0) {
+                (srb_deck_state(slot.player) == 0 ||
+                 (deck == 1 && srb_deck_state(slot.player) != 1))) {
                 auto after = std::move(slot.after_fade);
                 slot.after_fade = nullptr;
                 after();
@@ -8274,7 +8254,6 @@ public:
         DeckSlot& slot = slots_[0];
         if (!slot.player || srb_deck_state(slot.player) != 1) return;
         if (slot.playing_row < 0 || slot.playing_path.isEmpty()) return;
-        if (programme_deck_ != 0) return;
         if (event_playing_ || !event_m3u_remaining_.isEmpty()) return;
         if (event_lock_active_ || toks_prefade_armed_) return;
         if (!pending_events_.isEmpty()) return;
@@ -8298,15 +8277,12 @@ public:
         if (remaining > o.overlap_s + 3.0) return;  // margen para decodificar
         if (remaining <= 0.2) return;               // demasiado tarde
         if (event_or_hourly_due_soon(int(o.overlap_s) + 2)) return;
-        // Cola de prioridad: si lo próximo es de Sintonías suena en su
-        // deck sin solape; si es de Principal, el solape va a esa pista,
-        // como _maybe_crossfade de la app actual.
+        // When the queue has a Principal track, overlap into that track.
         prune_priority_queue();
         int row = -1;
         QString raw;
         QString queued_path;
         if (!priority_queue_.isEmpty()) {
-            if (priority_queue_.first().first == 1) return;
             raw = priority_queue_.first().second;
             if (raw.startsWith(QStringLiteral("[")) &&
                 !raw.startsWith(QStringLiteral("[ALEATORIA]"))) {
@@ -8484,6 +8460,15 @@ public:
 
     // Al terminar una pista, como _on_deck_finished de la app actual.
     void on_track_finished(int deck, int row) {
+        if (deck == 1) {
+            const auto& cart = sintonias_active_slot_;
+            const auto path = cart.value(QStringLiteral("path")).toString();
+            if (cart.value(QStringLiteral("repeat")).toBool() && QFileInfo(path).isFile())
+                start_sintonia_file(cart, false);
+            else
+                sintonias_active_slot_ = {};
+            return;
+        }
         if (deck == 2) return;  // el Auxiliar no encadena
         // Un evento con lista .m3u encadena la siguiente entrada en
         // Principal, conservando el cursor de reanudación de la lista.
@@ -8534,78 +8519,11 @@ public:
                 }
             }
         }
-        if (deck == 1) {
-            // Sintonías solo encadena si es el deck de programa y Principal
-            // no está sonando.
-            if (programme_deck_ == 1 &&
-                !(slots_[0].player &&
-                  srb_deck_state(slots_[0].player) == 1)) {
-                if (!play_from_priority_queue(1)) advance_sintonias(row);
-            }
-            return;
-        }
-        if (programme_deck_ == 1) {
-            // Con Sintonías como deck de programa, avanza ella.
-            if (!(slots_[1].player &&
-                  srb_deck_state(slots_[1].player) == 1)) {
-                const int base =
-                    slots_[1].list ? slots_[1].list->currentRow() : -1;
-                if (!play_from_priority_queue(1)) advance_sintonias(base);
-            }
-            return;
-        }
         // Avance automático a la siguiente pista, como la app actual;
         // antes se consume la cola de prioridad, si la hay.
         if (!play_from_priority_queue(0)) advance_from(0, row);
     }
 
-    // Entrada reproducible en Sintonías: archivo, carpeta, URL, silencio,
-    // tono o carpeta aleatoria.
-    bool playable_sintonias(const QString& raw) const {
-        if (raw.startsWith(QStringLiteral("[SILENCIO: ")) ||
-            raw.startsWith(QStringLiteral("[SRB-TONE:")) ||
-            raw.startsWith(QStringLiteral("[ALEATORIA]"))) {
-            return true;
-        }
-        if (raw.contains(QStringLiteral("://"))) return true;
-        const QFileInfo info(raw);
-        return info.isFile() || info.isDir();
-    }
-
-    // Siguiente entrada reproducible de Sintonías, en círculo desde row.
-    void advance_sintonias(int row) {
-        DeckSlot& slot = slots_[1];
-        const int count = slot.list ? slot.list->count() : 0;
-        for (int offset = 0; offset < count; ++offset) {
-            const int next = (row + offset + 1) % count;
-            if (playable_sintonias(
-                    slot.list->item(next)->data(Qt::UserRole).toString())) {
-                play_row(1, next);
-                return;
-            }
-        }
-    }
-
-    void advance_from(int deck, int row, int hops = 0) {
-        DeckSlot& slot = slots_[deck];
-        const int count = slot.list ? slot.list->count() : 0;
-        if (count > 0) play_row(deck, (row + 1) % count, hops);
-    }
-
-    // N: siguiente pista de la lista Principal, como la app actual.
-    void next_track() {
-        DeckSlot& slot = slots_[0];
-        const int count = slot.list ? slot.list->count() : 0;
-        if (!count) {
-            announce(tr("La Lista Principal está vacía"));
-            return;
-        }
-        const int base = slot.playing_row >= 0
-            ? slot.playing_row : slot.list->currentRow();
-        play_row(0, ((base < 0 ? 0 : base) + 1) % count);
-    }
-
-    // Fila de una ruta en una lista, o -1.
     int find_path_row(QListWidget* list, const QString& path) const {
         if (!list) return -1;
         for (int i = 0; i < list->count(); ++i) {
@@ -8621,24 +8539,15 @@ public:
     void prune_priority_queue() {
         if (priority_queue_.isEmpty()) return;
         QSet<QString> principal_paths;
-        QSet<QString> sintonias_paths;
         if (principal_list_) {
             for (int i = 0; i < principal_list_->count(); ++i) {
                 principal_paths.insert(
                     principal_list_->item(i)->data(Qt::UserRole).toString());
             }
         }
-        if (slots_[1].list) {
-            for (int i = 0; i < slots_[1].list->count(); ++i) {
-                sintonias_paths.insert(
-                    slots_[1].list->item(i)->data(Qt::UserRole).toString());
-            }
-        }
         for (int i = priority_queue_.size() - 1; i >= 0; --i) {
             const QPair<int, QString>& e = priority_queue_.at(i);
-            const bool ok =
-                (e.first == 0 && principal_paths.contains(e.second)) ||
-                (e.first == 1 && sintonias_paths.contains(e.second));
+            const bool ok = e.first == 0 && principal_paths.contains(e.second);
             if (!ok) priority_queue_.removeAt(i);
         }
     }
@@ -8662,11 +8571,11 @@ public:
     // Encola las rutas dadas con su origen y anuncia el total, como
     // _queue_marked de la app actual.
     void queue_paths(const QStringList& paths, int origin) {
-        if (paths.isEmpty()) return;
+        if (origin != 0 || paths.isEmpty()) return;
         for (const QString& p : paths) {
             if (!p.isEmpty()) priority_queue_.append({origin, p});
         }
-        announce(tr("%1 pistas añadidas a la cola de Principal y Sintonías. "
+        announce(tr("%1 pistas añadidas a la cola de Principal. "
                     "Total %2")
                      .arg(paths.size())
                      .arg(priority_queue_.size()));
@@ -8682,7 +8591,7 @@ public:
                 priority_queue_.removeAt(i);
             }
         }
-        announce(tr("%1 pistas retiradas de la cola de Principal y Sintonías")
+        announce(tr("%1 pistas retiradas de la cola de Principal")
                      .arg(before - priority_queue_.size()));
     }
 
@@ -8694,9 +8603,7 @@ public:
             announce(tr("El reproductor Auxiliar no tiene cola"));
             return;
         }
-        if (fw == slots_[1].list) {
-            queue_paths(marked_or_current_paths(slots_[1].list), 1);
-        } else if (fw == principal_list_) {
+        if (fw == principal_list_) {
             queue_paths(marked_or_current_paths(principal_list_), 0);
         }
     }
@@ -8707,42 +8614,21 @@ public:
             announce(tr("El reproductor Auxiliar no tiene cola"));
             return;
         }
-        if (fw == slots_[1].list) {
-            unqueue_paths(marked_or_current_paths(slots_[1].list), 1);
-        } else if (fw == principal_list_) {
+        if (fw == principal_list_) {
             unqueue_paths(marked_or_current_paths(principal_list_), 0);
         }
     }
 
-    // Saca de la cola la siguiente entrada para el deck que encadena
-    // (0 = Principal, 1 = Sintonías) y la pone a sonar, como
-    // _next_track_deck/_advance_secondary_playlist de la app actual.
+    // Only Principal can consume the programme music queue.
     bool play_from_priority_queue(int consumer) {
+        if (consumer != 0) return false;
         prune_priority_queue();
         while (!priority_queue_.isEmpty()) {
-            const QPair<int, QString> e = priority_queue_.takeFirst();
-            if (consumer == 0) {
-                if (e.first == 1) {
-                    const int r = find_path_row(slots_[1].list, e.second);
-                    if (r < 0) continue;
-                    play_row(1, r);
-                    return true;
-                }
-                const int r = find_path_row(principal_list_, e.second);
-                if (r < 0) continue;
-                principal_list_->setCurrentRow(r);
-                play_row(0, r);
-                return true;
-            }
-            if (e.first == 0) {
-                const int r = find_path_row(principal_list_, e.second);
-                if (r < 0) continue;
-                play_row(0, r);
-                return true;
-            }
-            const int r = find_path_row(slots_[1].list, e.second);
-            if (r < 0) continue;
-            play_row(1, r);
+            const auto entry = priority_queue_.takeFirst();
+            const int row = find_path_row(principal_list_, entry.second);
+            if (row < 0) continue;
+            principal_list_->setCurrentRow(row);
+            play_row(0, row);
             return true;
         }
         return false;
@@ -8753,9 +8639,14 @@ public:
         play_sintonia_slot(pisador_slot_at(sintonia_pages_.at(sintonia_page_), index));
     }
 
-    void start_sintonia_file(const QString& path, const QString& label) {
-        stop_deck(1, false);
-        slots_[1].playing_row = -2;  // cart: plays once, no playlist selection
+    void start_sintonia_file(QJsonObject cart, bool replace = true) {
+        const QString path = cart.value(QStringLiteral("path")).toString();
+        QString label = cart.value(QStringLiteral("name")).toString();
+        if (label.isEmpty()) label = QFileInfo(path).fileName();
+        if (replace) stop_deck(1, false);
+        sintonias_active_slot_ = cart;
+        sintonias_announce_ = replace;
+        slots_[1].playing_row = -2;  // cart: no playlist selection
         decode_and_play(1, path, label, false);
     }
 
@@ -8767,18 +8658,16 @@ public:
         }
         auto& deck = slots_[1];
         if (!deck.player) return;
-        QString label = cart_slot.value(QStringLiteral("name")).toString();
-        if (label.isEmpty()) label = QFileInfo(path).fileName();
         const QJsonObject f = fades_settings();
         const double seconds = f.value(QStringLiteral("enabled")).toBool(false)
             ? f.value(QStringLiteral("out")).toDouble(3.0) : 0.0;
         if (srb_deck_state(deck.player) == 1 && seconds > 0.0 &&
             srb_deck_fade_stop(deck.player, seconds,
                 fade_curve_index(f.value(QStringLiteral("curve")).toString())) == 1) {
-            deck.after_fade = [this, path, label] { start_sintonia_file(path, label); };
+            deck.after_fade = [this, cart_slot] { start_sintonia_file(cart_slot); };
             if (deck_poll_) deck_poll_->start(500);
         } else {
-            start_sintonia_file(path, label);
+            start_sintonia_file(cart_slot);
         }
     }
 
@@ -9632,6 +9521,7 @@ public:
     }
 
     void stop_deck(int deck, bool announce_it) {
+        if (deck == 1) sintonias_active_slot_ = {};
         if (deck == 0 && announce_it) ++podcast_immediate_generation_;
         if (deck == 0) cancel_xfade();
         slots_[deck].playing_path.clear();
@@ -9653,7 +9543,7 @@ public:
         }
         // Detener el programa a mano también corta los superpuestos, como
         // _stop_deck de la app actual.
-        if (announce_it) stop_overlay_decks();
+        if (announce_it && deck != 1) stop_overlay_decks();
         DeckSlot& slot = slots_[deck];
         slot.podcast_input.reset();
         if (deck == 0) podcast_pending_announcement_.clear();
@@ -9877,9 +9767,13 @@ public:
             const QString path = tmp.filePath(sintonias
                 ? QStringLiteral("sintonias_cartuchera.json") : QStringLiteral("pisadores.json"));
             QVector<QJsonObject> pages(12);
-            const QJsonObject slot{{QStringLiteral("name"), QStringLiteral("Cuña de prueba")},
+            QJsonObject slot{{QStringLiteral("name"), QStringLiteral("Cuña de prueba")},
                 {QStringLiteral("path"), QStringLiteral("cuna.mp3")},
                 {QStringLiteral("music"), 25}, {QStringLiteral("volume"), 80}};
+            if (sintonias) {
+                slot[QStringLiteral("repeat")] = true;
+                slot[QStringLiteral("follow_duck")] = true;
+            }
             pisador_set_slot(pages[11], 9, slot);
             QString err;
             if (!save_pisadores_file(path, pages, 11, &err))
@@ -10058,6 +9952,7 @@ public:
                                    QStringLiteral("/tmp/cola_s1.mp3"));
         slots_[1].list->addItem(s1);
         QString fail;
+        bool p2_removed = false;
         // Marca con datos + casilla, como Espacio en la lista.
         p1->setData(Qt::UserRole + 1, true);
         p1->setCheckState(Qt::Checked);
@@ -10069,41 +9964,30 @@ public:
             priority_queue_.at(1).second != QStringLiteral("/tmp/cola_p2.mp3")) {
             fail = QStringLiteral("fallo: encolado de marcadas");
         }
-        // Sin marcas en Sintonías se encola la actual, como la app actual.
         if (fail.isEmpty()) {
             slots_[1].list->setCurrentRow(sintonias_before);
             queue_paths(marked_or_current_paths(slots_[1].list), 1);
-            if (priority_queue_.size() != 3 ||
-                priority_queue_.at(2).first != 1 ||
-                priority_queue_.at(2).second !=
-                    QStringLiteral("/tmp/cola_s1.mp3")) {
-                fail = QStringLiteral("fallo: encolado de la actual");
+            if (priority_queue_.size() != 2 || play_from_priority_queue(1) ||
+                priority_queue_.size() != 2 || !slots_[1].list->parentWidget()->isHidden() || slots_[1].list->focusPolicy() != Qt::NoFocus) {
+                fail = QStringLiteral("fallo: Sintonías no debe acceder a la cola");
             }
         }
-        // Poda: la pista que sale de su lista sale de la cola.
         if (fail.isEmpty()) {
             delete principal_list_->takeItem(principal_list_->row(p2));
+            p2_removed = true;
+            priority_queue_.append({1, QStringLiteral("/tmp/cola_s1.mp3")});
             prune_priority_queue();
-            if (priority_queue_.size() != 2 ||
-                priority_queue_.at(1).second !=
-                    QStringLiteral("/tmp/cola_s1.mp3")) {
-                fail = QStringLiteral("fallo: poda");
+            if (priority_queue_.size() != 1 || priority_queue_.first().second != QStringLiteral("/tmp/cola_p1.mp3")) {
+                fail = QStringLiteral("fallo: poda de borradas y antiguas entradas de Sintonías");
             }
         }
-        // Mayús+Q: quita solo las rutas dadas de su origen.
         if (fail.isEmpty()) {
             unqueue_paths(QStringList{QStringLiteral("/tmp/cola_p1.mp3")}, 0);
-            if (priority_queue_.size() != 1 ||
-                priority_queue_.at(0).first != 1) {
-                fail = QStringLiteral("fallo: desencolado");
-            }
-            unqueue_paths(QStringList{QStringLiteral("/tmp/cola_s1.mp3")}, 1);
-            if (!priority_queue_.isEmpty()) {
-                fail = QStringLiteral("fallo: cola no vacía al terminar");
-            }
+            if (!priority_queue_.isEmpty()) fail = QStringLiteral("fallo: desencolado");
         }
         priority_queue_.clear();
         delete principal_list_->takeItem(principal_list_->row(p1));
+        if (!p2_removed) delete principal_list_->takeItem(principal_list_->row(p2));
         delete slots_[1].list->takeItem(slots_[1].list->row(s1));
         if (principal_list_->count() != principal_before ||
             slots_[1].list->count() != sintonias_before) {
@@ -10505,6 +10389,13 @@ public:
         }
         for (int deck = 0; deck < 3; ++deck) {
             if (!slots_[deck].player) continue;
+            if (deck == 1) {
+                const bool followed = sintonias_active_slot_.value(QStringLiteral("follow_duck")).toBool();
+                const double gain = followed ? duck_target_for(deck, manual_ducking_, pct, false,
+                                                               100, voice, voice_pct) : 1.0;
+                srb_deck_set_duck(slots_[deck].player, gain, down, up);
+                continue;
+            }
             double target =
                 duck_target_for(deck, manual_ducking_, pct, pis,
                                 pisador_music_, voice, voice_pct);
@@ -11954,7 +11845,16 @@ private:
             auto* group = new QGroupBox(name);
             group->setAccessibleName(name);
             auto* layout = new QVBoxLayout(group);
-            layout->addWidget(create_deck_list(name));
+            auto* list = create_deck_list(name);
+            layout->addWidget(list);
+            if (name == tr("Sintonías")) {
+                // Keep loading/saving the legacy playlist without a visible
+                // player; the cart keeps using this deck and its fades.
+                group->setParent(central);
+                list->setFocusPolicy(Qt::NoFocus);
+                group->hide();
+                continue;
+            }
             if (name == tr("Principal")) {
                 auto* deck_buttons = new QHBoxLayout;
                 auto* add_button = new QPushButton(tr("Añadir archivos..."));
@@ -16512,6 +16412,38 @@ public:
         auto* slot_rows_list = new QListWidget(&dialog);
         slot_rows_list->setAccessibleName((sintonias ? tr("Sintonías de la página") : tr("Pisadores de la página")));
         form->addRow(slot_rows_list);
+        auto* repeat = new QCheckBox(tr("Repetir sintonía seleccionada"), &dialog);
+        auto* follow = new QCheckBox(tr("Aplicar el atenuador de música a la sintonía seleccionada"), &dialog);
+        if (sintonias) {
+            form->addRow(repeat);
+            form->addRow(follow);
+            connect(slot_rows_list, &QListWidget::currentRowChanged, &dialog, [&](int row) {
+                const auto slot = row >= 0 && page_combo->currentIndex() >= 0
+                    ? pisador_slot_at(pages.at(page_combo->currentIndex()), row) : QJsonObject{};
+                const QSignalBlocker repeat_block(repeat), follow_block(follow);
+                repeat->setChecked(slot.value(QStringLiteral("repeat")).toBool());
+                follow->setChecked(slot.value(QStringLiteral("follow_duck")).toBool());
+                repeat->setEnabled(row >= 0);
+                follow->setEnabled(row >= 0);
+            });
+            auto toggle_option = [&](QCheckBox* check, const QString& key) {
+                connect(check, &QCheckBox::toggled, &dialog, [&, key](bool enabled) {
+                    const int row = slot_rows_list->currentRow();
+                    const int page_index = page_combo->currentIndex();
+                    if (row < 0 || page_index < 0) return;
+                    auto page = pages.at(page_index);
+                    auto slot = pisador_slot_at(page, row);
+                    slot[key] = enabled;
+                    pisador_set_slot(page, row, slot);
+                    pages[page_index] = page;
+                });
+            };
+            toggle_option(repeat, QStringLiteral("repeat"));
+            toggle_option(follow, QStringLiteral("follow_duck"));
+        } else {
+            repeat->hide();
+            follow->hide();
+        }
 
         auto refresh_slot_rows = [&] {
             const int i = page_combo->currentIndex();
@@ -16642,7 +16574,7 @@ public:
                              &QDialog::reject);
             subform->addRow(sub_buttons);
             if (sub.exec() != QDialog::Accepted) return;
-            QJsonObject updated;
+            QJsonObject updated = slot;
             updated[QStringLiteral("name")] = label->text().trimmed();
             updated[QStringLiteral("path")] = path->text().trimmed();
             updated[QStringLiteral("music")] = music->value();
@@ -16768,14 +16700,7 @@ public:
     }
 
     bool programme_busy() const {
-        // Ocupado si suena Principal o Sintonías, como _programme_track_busy
-        // de la app actual.
-        for (int deck = 0; deck < 2; ++deck) {
-            if (slots_[deck].player && srb_deck_state(slots_[deck].player) == 1) {
-                return true;
-            }
-        }
-        return false;
+        return slots_[0].player && srb_deck_state(slots_[0].player) == 1;
     }
 
     // Clave de desduplicado: JSON compacto sin campos internos (guión bajo),
@@ -17052,7 +16977,6 @@ public:
             relay_backup_active_ = false;
             if (recovering) {
                 // Para la lista de respaldo que sonó durante la caída.
-                stop_deck(1, false);
                 stop_deck(0, false);
                 announce(tr("Retransmisión recuperada"));
             }
@@ -17906,7 +17830,6 @@ public:
     void start_podcast_deck(const QJsonObject& ev, const QString& path, const QString& name) {
         const QJsonObject audio = config_object().value(QStringLiteral("audio")).toObject();
         const double gain = qBound(0, audio.value(QStringLiteral("principal_volume")).toInt(100), 100) / 100.0;
-        programme_deck_ = 0;
         apply_ducks(false);
         slots_[0].podcast_input = start_podcast_input(slots_[0].player, ev, path,
             gain, playback_fade_opts(path));
@@ -18024,17 +17947,9 @@ public:
                     f.value(QStringLiteral("curve")).toString());
             }
         }
-        int carrier = -1;
-        if (fade_s > 0.0) {
-            for (int d = 0; d < 2; ++d) {
-                if (slots_[d].player &&
-                    srb_deck_state(slots_[d].player) == 1 &&
-                    srb_deck_fade_stop(slots_[d].player, fade_s,
-                                       fade_curve) == 1) {
-                    if (carrier < 0) carrier = d;
-                }
-            }
-        }
+        const int carrier = (fade_s > 0.0 && slots_[0].player &&
+                             srb_deck_state(slots_[0].player) == 1 &&
+                             srb_deck_fade_stop(slots_[0].player, fade_s, fade_curve) == 1) ? 0 : -1;
         cancel_xfade();
         auto start_event = [this, ev, path, name, is_random, resume_row,
                             is_time_ann, podcast = !download.isEmpty()]() {
@@ -18043,7 +17958,6 @@ public:
             if (ev.value(QStringLiteral("immediate")).toBool()) {
                 stop_overlay_decks();
             }
-            stop_deck(1, false);
             stop_deck(0, false);
             slots_[0].playing_row = resume_row;
             if (podcast) {
@@ -18564,7 +18478,6 @@ public:
         }
         // Normales: cortan el programa y suenan en Principal; la lista no se
         // reanuda sola después, como stop_principal de la app actual.
-        stop_deck(1, false);
         stop_deck(0, false);
         slots_[0].playing_row = -1;
         event_m3u_remaining_.clear();
@@ -18626,7 +18539,6 @@ public:
         if (slots_[0].player && srb_deck_state(slots_[0].player) == 1) {
             resume_row = slots_[0].playing_row;
         }
-        stop_deck(1, false);
         stop_deck(0, false);
         slots_[0].playing_row = resume_row;
         const FadeOpts tf = time_fade_opts();
@@ -19770,12 +19682,9 @@ public:
     // Preescucha (Shift+P): un deck propio en su dispositivo independiente.
     void* preview_player_ = nullptr;
     QProcess* preview_decode_ = nullptr;
-    // Deck que lleva el programa: 0 = Principal, 1 = Sintonías. El
-    // Auxiliar es siempre independiente, como en la app actual.
-    int programme_deck_ = 0;
-    // Cola de prioridad compartida de Principal y Sintonías (Q la llena,
-    // Mayús+Q la vacía), como _priority_queue de la app actual. Origen:
-    // 0 = Principal, 1 = Sintonías.
+    QJsonObject sintonias_active_slot_;
+    bool sintonias_announce_ = false;
+    // Music queue belongs to Principal (origin 0) only.
     QList<QPair<int, QString>> priority_queue_;
     // Ruta de la cola cuyo solape se está preparando (vacía si el solape
     // viene de la lista); al aplicarse el solape la entrada sale de la cola.

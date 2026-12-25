@@ -83,7 +83,7 @@ class Sink:
 w.audio_engine.system_settings["development_updates"]=False;s=Sink(); encoder_manager.encoders=[s];encoder_manager.send_audio=lambda wet,**kw: s.send_audio(wet)
 def play():
  if mode=='Principal': w.list_tracks.setCurrentRow(0); w._play_deck(1)
- else:w.deck_sintonias_list.setCurrentRow(0);w._play_sintonias(manual=True)
+ else:w._play_sintonias(str(d/'0.wav'))
 QTimer.singleShot(300,play)
 QTimer.singleShot(13500,a.quit); a.exec();print('rate',bus.sample_rate,'blocks',len(chunks),flush=True)
 x=np.concatenate(chunks); sr=bus.sample_rate; frame=sr//20; x=x[:len(x)//frame*frame]

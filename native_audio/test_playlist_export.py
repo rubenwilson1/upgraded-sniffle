@@ -49,6 +49,8 @@ class PlaylistExport(unittest.TestCase):
                                  ('deck_auxiliar_list','Auxiliar','Cuña especial.mp3')):
             deck=QListWidget();deck.deck_title=label;setattr(shell,name,deck);layout.addWidget(deck)
             deck.addItem(label);deck.item(0).setData(Qt.UserRole,entry);deck.setCurrentRow(0)
+        shell.deck_sintonias_list.hide()
+        shell.deck_sintonias_list.setFocusPolicy(Qt.NoFocus)
         shell._playlist_export_target=shell.deck_principal_list
         shell._get_playlist_items=lambda:['Noche de radio.mp3','[SILENCIO:4]','https://lab.test/media?token=private-example']
         shell._playlist_file='original.m3u';shell._playlist_saved=('old',)
@@ -72,9 +74,11 @@ class PlaylistExport(unittest.TestCase):
         app.processEvents()
         self.assertIs(app.activeWindow(),shell)
         self.assertEqual(QAccessible.queryAccessibleInterface(button).text(QAccessible.Text.Name),'Exportar lista')
+        self.assertTrue(button.isVisible())
+        self.assertEqual(button.focusPolicy(), Qt.NoFocus)
         with TemporaryDirectory() as folder:
             work=Path(folder)
-            cases=(('txt',shell.deck_sintonias_list,'Sintonías'),('pdf',shell.deck_auxiliar_list,'Auxiliar'),
+            cases=(('txt',shell.deck_auxiliar_list,'Auxiliar'),('pdf',shell.deck_auxiliar_list,'Auxiliar'),
                    ('docx',shell.deck_principal_list,'Principal'))
             for ext,deck,title in cases:
                 wanted=dict(FORMATS)[ext]
@@ -84,12 +88,14 @@ class PlaylistExport(unittest.TestCase):
                     self.assertIs(app.focusWidget(),deck)
                     if ext=='txt':
                         QTest.keyClick(deck,Qt.Key_E,Qt.ControlModifier|Qt.ShiftModifier)
+                    elif ext=='pdf':
+                        QTest.mouseClick(button,Qt.LeftButton)
                     else:
-                        button.setFocus(Qt.TabFocusReason);QTest.keyClick(button,Qt.Key_Space)
+                        sub.actions()[0].trigger()
                     pick.assert_called_once()
                     self.assertIn(title,pick.call_args.args[1])
                     self.assertEqual(pick.call_args.args[3],PLAYLIST_EXPORT_FILTER)
-            self.assertEqual((work/'txt.txt').read_text(encoding='utf-8-sig'),'1. Apertura\n')
+            self.assertEqual((work/'txt.txt').read_text(encoding='utf-8-sig'),'1. Cuña especial\n')
             self.assertTrue((work/'pdf.pdf').read_bytes().startswith(b'%PDF-'))
             with ZipFile(work/'docx.docx') as msword:
                 xml=ET.fromstring(msword.read('word/document.xml'))
@@ -102,12 +108,12 @@ class PlaylistExport(unittest.TestCase):
                  patch.object(QMessageBox,'question',return_value=QMessageBox.No) as confirmation:
                 self.assertFalse(shell._playlist_export());confirmation.assert_called_once()
             self.assertEqual((work/'docx.docx').read_bytes(),old)
-            self.assertEqual(speech[-3:],['Lista Sintonías exportada a TXT: 1 pista','Lista Auxiliar exportada a PDF: 1 pista','Lista Principal exportada a Word: 3 pistas'])
+            self.assertEqual(speech[-3:],['Lista Auxiliar exportada a TXT: 1 pista','Lista Auxiliar exportada a PDF: 1 pista','Lista Principal exportada a Word: 3 pistas'])
             self.assertEqual(shell._playlist_file,'original.m3u')
             self.assertEqual(shell._playlist_saved,('old',))
             self.assertTrue(all(deck.count()==1 and deck.currentRow()==0 for _,deck,_ in cases))
             self.assertFalse(list(work.glob('.srb-playlist-*')))
-            print('PASS exportar lista TXT/PDF/Word: teclado, último reproductor, archivos y estado intacto',flush=True)
+            print('PASS exportar lista TXT/PDF/Word: teclado, botón, menú, último reproductor, archivos y estado intacto',flush=True)
 
     def test_multipage_pdf_and_full_docx_include_every_entry(self):
         app=QApplication.instance() or QApplication([])
