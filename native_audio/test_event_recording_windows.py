@@ -146,3 +146,33 @@ class EventRecording(unittest.TestCase):
                 failures.append(attempt)
         print(f'COLD-TRIALS failures={failures} total=8',flush=True)
         self.assertEqual(failures, [], 'A cold bulletin lost the exact PCM boundary')
+
+
+@unittest.skipUnless(sys.platform == 'win32' and os.environ.get('GITHUB_REF_NAME') == 'validar-lab-cartucheras-sintonias',
+                     'Explicit cartuchera Windows diagnostics branch only')
+class CartucheraDiagnostics(unittest.TestCase):
+    def test_01_python_cartucheras(self):
+        from native_audio.test_sintonias_cart import SintoniasCartQtWindows
+        SintoniasCartQtWindows('test_both_cart_managers_and_shortcuts').test_both_cart_managers_and_shortcuts()
+
+    def test_02_cpp_cartucheras(self):
+        import json
+        import tempfile
+        root = Path(__file__).resolve().parents[1]
+        build = root / 'native-audio-build'
+        subprocess.run(['cmake', '--build', str(build), '--config', 'Release', '--target', 'srb_shell'],
+                       cwd=root, check=True, timeout=360)
+        qt = next(Path('C:/Qt').glob('*/msvc2022_64'))
+        env = dict(os.environ, QT_QPA_PLATFORM='offscreen', QT_PLUGIN_PATH=str(qt / 'plugins'))
+        env['PATH'] = os.pathsep.join((str(qt / 'bin'), str(root), env['PATH']))
+        with tempfile.TemporaryDirectory(prefix='srb-cart-cpp-') as tmp:
+            dest = Path(tmp)
+            config = dest / 'selftest_config.json'
+            config.write_text(json.dumps({'playlist': ['test.wav']}), encoding='utf-8')
+            result = subprocess.run([str(build / 'Release' / 'srb_shell.exe'), '--selftest', str(config)],
+                                    cwd=tmp, env=env, timeout=120)
+            log = dest / 'srb_shell_selftest_result.txt'
+            proof = log.read_text(encoding='utf-8') if log.exists() else '(no result file)'
+            print(proof, flush=True)
+            self.assertEqual(result.returncode, 0, proof)
+            self.assertIn('pisadores_edicion=ok', proof)
