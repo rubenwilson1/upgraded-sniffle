@@ -25,15 +25,17 @@ class TonePublicidadDialog(unittest.TestCase):
     def editor(self):
         tree = ast.parse(SOURCE.read_text(encoding='utf-8'))
         method = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == '_tone_detector_dialog')
+        count = next(n for n in tree.body if isinstance(n, ast.Assign) and
+                     any(isinstance(t, ast.Name) and t.id == 'INPUT_COUNT' for t in n.targets))
         names = {name: getattr(widgets, name) for name in dir(widgets) if name.startswith('Q')}
-        exec(compile(ast.Module(body=[method], type_ignores=[]), str(SOURCE), 'exec'), names)
+        exec(compile(ast.Module(body=[count, method], type_ignores=[]), str(SOURCE), 'exec'), names)
         return names['_tone_detector_dialog']
 
     def test_action_is_selectable_and_persists_for_line_and_remote_detectors(self):
         parent = widgets.QDialog()
         parent.line_tone_settings = {}
         editor = self.editor()
-        for target in (1, 'remote:0'):
+        for target in (1, 10, 'remote:0'):
             for editing in (False, True):
                 def drive(dialog):
                     dialog.show()
@@ -44,6 +46,7 @@ class TonePublicidadDialog(unittest.TestCase):
                         accessible = QAccessible.queryAccessibleInterface(action)
                         self.assertIn('Acción al detectar', accessible.text(QAccessible.Text.Description))
                         if not editing:
+                            self.assertEqual(dialog.findChild(widgets.QSpinBox).maximum(), 10)
                             code = next(f for f in dialog.findChildren(widgets.QLineEdit) if f.accessibleName() == 'Secuencia:')
                             code.setText('17')
                             action.setFocus()
