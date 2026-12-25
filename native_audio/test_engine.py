@@ -43,8 +43,10 @@ def flags_for(sid, duck_sources, toks_music, toks_intro):
 class Ref:
     """Composicion del ciclo en NumPy puro, espejo independiente del bucle."""
 
-    def __init__(self, sids, duck_sources, toks_music, toks_intro):
+    def __init__(self, sids, duck_sources, toks_music, toks_intro, *, independent_cart=False):
         self.sids = sids
+        self.local = ("deck_1_Principal", "deck_5_Principal B") if independent_cart else LOCAL_PROG
+        self.replaced = ("relay",) + self.local
         self.duck_sources = duck_sources
         self.toks_music = toks_music
         self.toks_intro = toks_intro
@@ -56,24 +58,23 @@ class Ref:
         self.prev_pad = pisador
         ramp_ok = prev_pad is not None
         for sid in self.sids:
-            pad = pisador if sid in LOCAL_PROG else 1.0
-            prev = previous if sid in LOCAL_PROG or sid == "relay" else 1.0
+            pad = pisador if sid in self.local else 1.0
+            prev = previous if sid in self.local or sid == "relay" else 1.0
             tok = toks if sid in self.toks_music or sid == self.toks_intro or sid == "relay" else 1.0
             d = duck if sid in self.duck_sources else 1.0
-            if sid in LOCAL_PROG and ramp_ok and prev_pad != pisador:
+            if sid in self.local and ramp_ok and prev_pad != pisador:
                 ramp = np.linspace(prev_pad, pisador, FRAMES)
                 out[sid] = ramp * np.asarray(prev * tok * d).reshape(FRAMES) if np.ndim(d) else ramp * prev * tok * d
             else:
                 out[sid] = pad * prev * tok * d
         return out
 
-    @staticmethod
-    def select(order, allowed, tok_active, preview, remote_here, event_sid):
+    def select(self, order, allowed, tok_active, preview, remote_here, event_sid):
         return [sid for sid in order
                 if allowed(sid)
                 and (not tok_active or sid != "relay")
                 and (preview or sid != "preview")
-                and (not remote_here or sid not in REPLACED or sid == event_sid)]
+                and (not remote_here or sid not in self.replaced or sid == event_sid)]
 
     def base(self, view, routes, gains, tok_active, preview, remote_here, event_sid):
         mix = np.zeros((FRAMES, 2))

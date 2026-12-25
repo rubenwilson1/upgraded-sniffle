@@ -3,7 +3,7 @@ import numpy as np
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 from native_engine import NativeEngine
-from native_audio.test_engine import Ref, clip, LOCAL_PROG, REPLACED
+from native_audio.test_engine import Ref, clip
 
 FRAMES, RATE = 512, 48000
 
@@ -13,7 +13,7 @@ def python_reference(wet, dry, encoder_routes, duck_sources, toks_music, toks_in
                      remote_out, monitor_out, record_active, record_hook, master_hook, encoders,
                      outputs=(), variants=None, mic_open=False):
     sids = list(dict.fromkeys(list(wet) + list(dry) + [s for store in (variants or {}).values() for s in store]))
-    ref = Ref(sids, duck_sources, toks_music, toks_intro)
+    ref = Ref(sids, duck_sources, toks_music, toks_intro, independent_cart=True)
     gains = ref.gains(pisador, previous, toks, duck)
     out = {}
     variants = variants or {}
@@ -157,6 +157,22 @@ class HookParity(unittest.TestCase):
             self.assertEqual(set(got), set(exp), f"claves {case}: {set(got)} vs {set(exp)}")
             for k in exp:
                 np.testing.assert_allclose(got[k], exp[k], atol=1e-5, err_msg=f"{case}/{k}")
+
+    def test_remote_take_leaves_independent_cart_on_encoder_with_opt_in_duck(self):
+        principal = "deck_1_Principal"
+        cart = "deck_2_Sintonías"
+        blocks = {principal: np.full((FRAMES, 2), .30, dtype=np.float32),
+                  cart: np.full((FRAMES, 2), .20, dtype=np.float32)}
+        remote = np.full((FRAMES, 2), .10, dtype=np.float32)
+        for following, expected in [(False, .30), (True, .18)]:
+            out = self.eng.cycle(blocks, blocks, None,
+                duck_sources={principal, cart} if following else {principal},
+                toks_music_sources=set(), toks_intro_source=None, tok_active=False,
+                event_active=False, event_source=None, pisador_duck=.2, previous_gain=.5,
+                toks_gain=1., duck_gain=.4, remote_outputs={"encoder:1": remote},
+                monitor_remote_outputs={}, record_active=False, record_hook=None,
+                master_hook=None, encoders=[("encoder:1", True, 0, None)])
+            np.testing.assert_allclose(out["encoder:1"], expected, atol=1e-6)
 
     def test_plain_recording_uses_dry_layer(self):
         wet = {"hora": np.full((FRAMES, 2), 0.5, dtype=np.float32)}

@@ -22,13 +22,14 @@ def dispatch_fn(clock, schedule):
 
 class ImmediateMusicHandoff(unittest.TestCase):
     def run_case(self, lane, seconds=5, *, handoff_delay=.13, tail=6720,
-                 manual=False, protected=False, overlay=False, blocked=False, configured=.12):
+                 manual=False, protected=False, overlay=False, blocked=False, configured=.12, cart_also=False):
         clock = [0.]
         timers, events, stops, fade_calls, clear = collections.deque(), [], [], [], []
         def schedule(ms, cb):
             timers.append((clock[0]+ms/1000, cb))
         def make_deck(name):
-            d = S(source_id=name, is_playing=name==lane, volume_pct=100, _play_token=11)
+            d = S(source_id=name, is_playing=(name == lane or cart_also and name == "sint"),
+                  volume_pct=100, _play_token=11)
             def stop():
                 if d.is_playing:
                     stops.append((clock[0], name, d.volume_pct))
@@ -63,7 +64,7 @@ class ImmediateMusicHandoff(unittest.TestCase):
         return obj, events, stops, fade_calls, clear
 
     def test_music_drains_before_scheduled_event_on_either_deck(self):
-        for lane in ('main','sint'):
+        for lane in ('main','back'):
             with self.subTest(lane=lane):
                 obj, events, stops, fades, clear = self.run_case(lane)
                 self.assertEqual(fades, [(lane, 11, .12)])
@@ -74,7 +75,7 @@ class ImmediateMusicHandoff(unittest.TestCase):
                 self.assertEqual(events[0][0], stops[0][0])
                 self.assertTrue(events[0][1]['_immediate_faded'])
                 self.assertFalse(obj._immediate_fade_active)
-                if lane == 'sint': self.assertIn('sint', clear)
+                self.assertNotIn('sint', clear)
 
     def test_inheritance_and_explicit_settings_are_distinct(self):
         _, events, _, fades, _ = self.run_case('main', .5, configured=None)
@@ -86,7 +87,19 @@ class ImmediateMusicHandoff(unittest.TestCase):
         self.assertLess(events[0][0], .54)
         self.assertEqual(self.run_case('main', 5, configured=0)[1][0][0], 0)
         self.assertEqual(self.run_case('main', 5, configured=0)[3], [])
-        self.assertIn('sint', self.run_case('sint', 5, configured=0)[4])
+        self.assertNotIn('sint', self.run_case('sint', 5, configured=0)[4])
+
+    def test_independent_cart_is_not_stopped_and_does_not_delay_events(self):
+        obj, events, stops, fades, clear = self.run_case('sint')
+        self.assertEqual(events[0][0], 0)
+        self.assertEqual((stops, fades, clear), ([], [], []))
+        self.assertTrue(obj.audio_engine.player_sintonias.is_playing)
+        obj, events, stops, fades, clear = self.run_case('main', cart_also=True)
+        self.assertEqual(fades, [('main', 11, .12)])
+        self.assertTrue(.28 <= events[0][0] < .30)
+        self.assertEqual([name for _, name, _ in stops], ['main'])
+        self.assertNotIn('sint', clear)
+        self.assertTrue(obj.audio_engine.player_sintonias.is_playing)
 
     def test_does_not_change_manual_protected_blocked_or_overlay(self):
         for opts in ({'manual':True}, {'protected':True}):

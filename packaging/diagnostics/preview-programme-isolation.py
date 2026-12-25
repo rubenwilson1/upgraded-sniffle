@@ -208,9 +208,10 @@ def run(temp, check_processor=False):
                 test(w.deck_principal_list, 1, 677, 'Principal')
                 w._refresh_playlist_schedule()
                 assert w.deck_principal_list.currentRow() == 1
-                for widget in (w.deck_sintonias_list, w.deck_auxiliar_list):
-                    widget.set_tracks([(str(first), 'First'), (str(selected), 'Selected')])
-                    test(widget, 1, 677, widget.deck_title)
+                assert w.deck_sintonias_list.isHidden() and w.deck_sintonias_list.focusPolicy() == Qt.NoFocus
+                widget = w.deck_auxiliar_list
+                widget.set_tracks([(str(first), 'First'), (str(selected), 'Selected')])
+                test(widget, 1, 677, 'Auxiliar')
                 w.list_tracks.clear()
                 # Cache a real media path; preview must consume neither rotation state nor programme.
                 Path(rotation).touch()

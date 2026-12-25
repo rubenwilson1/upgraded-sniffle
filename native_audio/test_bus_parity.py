@@ -8,6 +8,8 @@ from bus_core import mix_output_reference, DUCKED, LOCAL_PROGRAMME
 
 F = dict(relay=1, preview=2, replaced=4, event=8, allowed=16, duck=32, prev=64, toks=128, pad=256)
 REPLACED = ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías", "relay")
+CART = "deck_2_Sintonías"
+PLAYLIST_SOURCES = ("deck_1_Principal", "deck_5_Principal B")
 
 class Src(ctypes.Structure):
     _fields_ = [("samples", ctypes.POINTER(ctypes.c_float)), ("flags", ctypes.c_uint)]
@@ -19,7 +21,7 @@ class Params(ctypes.Structure):
                 ("volume", ctypes.c_float), ("clip_programme", ctypes.c_int)]
 
 def native_output(blocks, routes, hourly, preview, remote, event_source, pad, duck, previous, toks,
-                  toks_sources, toks_intro, volume):
+                  toks_sources, toks_intro, volume, *, independent_cart=False, follow_duck=False):
     fn = native_mixer._lib.srb_bus_mix_output
     fn.argtypes = [ctypes.POINTER(ctypes.c_float), ctypes.c_size_t, ctypes.POINTER(Src), ctypes.c_size_t, ctypes.POINTER(Params)]
     fn.restype = None
@@ -37,6 +39,10 @@ def native_output(blocks, routes, hourly, preview, remote, event_source, pad, du
         flags |= F["pad"] | F["prev"] if sid in LOCAL_PROGRAMME else (F["prev"] if sid == "relay" else 0)
         flags |= F["toks"] if sid in toks_sources or sid == toks_intro or sid == "relay" else 0
         entry.samples = block.ctypes.data_as(ctypes.POINTER(ctypes.c_float)); entry.flags = flags
+        if independent_cart and sid == CART:
+            entry.flags &= ~(F["replaced"] | F["pad"] | F["prev"] | F["duck"])
+            if follow_duck:
+                entry.flags |= F["duck"]
     p = Params(int(hourly), int(preview), int(remote), pad, previous, toks, 1.0, None, volume, 0)
     if np.isscalar(duck):
         p.duck_scalar = duck
@@ -87,17 +93,20 @@ class BusParity(unittest.TestCase):
             duck = float(rng.uniform(.2, 1)) if case % 2 else rng.uniform(.2, 1, (frames, 1)).astype(np.float32)
             pad, prev, toks, vol = (float(rng.uniform(.3, 1)) for _ in range(4))
             hourly, preview, remote = bool(rng.random() < .3), bool(rng.random() < .5), bool(rng.random() < .4)
-            event = "deck_2_Sintonías" if rng.random() < .3 else None
+            event = "deck_1_Principal" if rng.random() < .3 else None
+            follow_duck = bool(case % 3)
             mix = np.zeros((frames, 2), dtype=np.float32)
             for sid in native_mixer.programme_routes(blocks, routes, hourly, preview, remote, event):
-                local = sid in LOCAL_PROGRAMME
+                local = sid in PLAYLIST_SOURCES
+                ducked = follow_duck if sid == CART else sid in DUCKED
                 gain = native_mixer.programme_gain(
-                    pad if local else 1.0, duck if sid in DUCKED else 1.0,
+                    pad if local else 1.0, duck if ducked else 1.0,
                     prev if local or sid == "relay" else 1.0,
                     toks if sid in toks_sources or sid == "relay" else 1.0)
                 mix += blocks[sid] * gain
             expected = np.clip(mix * np.float32(vol), -1, 1)
-            actual = native_output(blocks, routes, hourly, preview, remote, event, pad, duck, prev, toks, toks_sources, None, vol)
+            actual = native_output(blocks, routes, hourly, preview, remote, event, pad, duck, prev, toks, toks_sources, None, vol,
+                                   independent_cart=True, follow_duck=follow_duck)
             self.assertLess(float(np.max(np.abs(expected - actual))), 2e-5, f"caso {case}")
 
 
