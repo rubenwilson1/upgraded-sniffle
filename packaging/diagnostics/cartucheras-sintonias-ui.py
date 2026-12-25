@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QDialogButtonBox, QLineEdit, QListWidget, QListWidgetItem, QPushButton
+from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QDialogButtonBox, QGroupBox, QLineEdit, QListWidget, QListWidgetItem, QPushButton
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 with tempfile.TemporaryDirectory(prefix='srb-cart-ui-') as tmp:
@@ -72,6 +72,29 @@ with tempfile.TemporaryDirectory(prefix='srb-cart-ui-') as tmp:
             raise failures.pop(0)
 
     def add_two_and_load(dialog, pages):
+        is_sintonia = dialog.windowTitle() == 'Gestor de sintonías'
+        groups = {box.title(): box for box in dialog.findChildren(QGroupBox)}
+        page_group = groups['Páginas']
+        slot_group = groups['Sintonías' if is_sintonia else 'Pisadores']
+        slot_name = 'sintonía' if is_sintonia else 'pisador'
+        page_actions = [action(page_group, name) for name in ('Cargar página', 'Añadir página', 'Quitar página')]
+        slot_actions = [action(slot_group, name) for name in (f'Editar {slot_name}...', f'Probar {slot_name} (en emisión)',
+                                                              'Detener sintonías' if is_sintonia else 'Detener pisador',
+                                                              'Quitar asignación')]
+        buttons = dialog.findChild(QDialogButtonBox)
+        ordered = [pages, page_group.findChild(QLineEdit), *page_actions, slot_group.findChild(QListWidget),
+                   *slot_group.findChildren(QCheckBox), *slot_actions,
+                   buttons.button(QDialogButtonBox.Save), buttons.button(QDialogButtonBox.Cancel)]
+        pages.setFocus()
+        for first, second in zip(ordered, ordered[1:]):
+            assert app.focusWidget() is first, (app.focusWidget(), first)
+            QTest.keyClick(first, Qt.Key_Tab)
+            assert app.focusWidget() is second, (app.focusWidget(), second)
+        for first, second in zip(reversed(ordered), reversed(ordered[:-1])):
+            assert app.focusWidget() is first, (app.focusWidget(), first)
+            QTest.keyClick(first, Qt.Key_Tab, Qt.ShiftModifier)
+            assert app.focusWidget() is second, (app.focusWidget(), second)
+        print(f'PASS orden y recorrido del {dialog.windowTitle()}', flush=True)
         for _ in range(2):
             action(dialog, 'Añadir página').click()
         assert pages.count() == 12

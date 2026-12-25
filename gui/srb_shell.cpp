@@ -16588,7 +16588,13 @@ public:
         QDialog dialog(this);
         dialog.setWindowTitle((sintonias ? tr("Gestor de sintonías") : tr("Gestor de pisadores")));
         dialog.setAccessibleName(dialog.windowTitle());
-        auto* form = new QFormLayout(&dialog);
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* pages_group = new QGroupBox(tr("Páginas"), &dialog);
+        auto* page_form = new QFormLayout(pages_group);
+        layout->addWidget(pages_group);
+        auto* slots_group = new QGroupBox(sintonias ? tr("Sintonías") : tr("Pisadores"), &dialog);
+        auto* slot_form = new QFormLayout(slots_group);
+        layout->addWidget(slots_group, 1);
 
         auto* page_combo = new QComboBox(&dialog);
         page_combo->setAccessibleName((sintonias ? tr("Página de sintonías") : tr("Página de pisadores")));
@@ -16602,20 +16608,20 @@ public:
             page_combo->setCurrentIndex(selected);
         };
         fill_pages(active);
-        form->addRow(tr("Página:"), page_combo);
+        page_form->addRow(tr("Página:"), page_combo);
 
         auto* page_name = new QLineEdit(&dialog);
         page_name->setAccessibleName(tr("Nombre de la página"));
-        form->addRow(tr("Nombre de la página:"), page_name);
+        page_form->addRow(tr("Nombre de la página:"), page_name);
 
         auto* slot_rows_list = new QListWidget(&dialog);
         slot_rows_list->setAccessibleName((sintonias ? tr("Sintonías de la página") : tr("Pisadores de la página")));
-        form->addRow(slot_rows_list);
+        slot_form->addRow(slot_rows_list);
         auto* repeat = new QCheckBox(tr("Repetir sintonía seleccionada"), &dialog);
         auto* follow = new QCheckBox(tr("Aplicar el atenuador de música a la sintonía seleccionada"), &dialog);
         if (sintonias) {
-            form->addRow(repeat);
-            form->addRow(follow);
+            slot_form->addRow(repeat);
+            slot_form->addRow(follow);
             connect(slot_rows_list, &QListWidget::currentRowChanged, &dialog, [&](int row) {
                 const auto slot = row >= 0 && page_combo->currentIndex() >= 0
                     ? pisador_slot_at(pages.at(page_combo->currentIndex()), row) : QJsonObject{};
@@ -16681,23 +16687,27 @@ public:
         QObject::connect(page_combo, &QComboBox::currentIndexChanged, &dialog,
                          [&](int) { refresh_slot_rows(); });
 
-        auto add_page_button = [&](const QString& label, auto action) {
+        QList<QWidget*> page_tab{page_combo, page_name};
+        QList<QWidget*> slot_tab{slot_rows_list};
+        if (sintonias) { slot_tab.append(repeat); slot_tab.append(follow); }
+        auto add_cart_button = [&](QFormLayout* section, QList<QWidget*>& tab_order, const QString& label, auto action) {
             auto* button = new QPushButton(label, &dialog);
             button->setAutoDefault(false);
             if (label == tr("Cargar página"))
                 button->setAccessibleDescription(tr("Guarda los cambios y activa la página seleccionada"));
             connect(button, &QPushButton::clicked, &dialog, action);
-            form->addRow(button);
+            section->addRow(button);
+            tab_order.append(button);
         };
-        add_page_button(tr("Cargar página"), [&] { load_selected = true; dialog.accept(); });
-        add_page_button(tr("Añadir página"), [&] {
+        add_cart_button(page_form, page_tab, tr("Cargar página"), [&] { load_selected = true; dialog.accept(); });
+        add_cart_button(page_form, page_tab, tr("Añadir página"), [&] {
             QJsonObject page;
             page[QStringLiteral("name")] = tr("Página %1").arg(pages.size() + 1);
             pages.append(page);
             fill_pages(int(pages.size()) - 1);
             refresh_slot_rows();
         });
-        add_page_button(tr("Quitar página"), [&] {
+        add_cart_button(page_form, page_tab, tr("Quitar página"), [&] {
             if (pages.size() <= 1) return;
             const int i = page_combo->currentIndex();
             if (i < 0 || i >= pages.size()) return;
@@ -16788,7 +16798,8 @@ public:
         edit_button->setAccessibleName((sintonias ? tr("Editar sintonía") : tr("Editar pisador")));
         QObject::connect(edit_button, &QPushButton::clicked, &dialog,
                          [&] { edit_slot(); });
-        form->addRow(edit_button);
+        slot_form->addRow(edit_button);
+        slot_tab.append(edit_button);
         QObject::connect(slot_rows_list, &QListWidget::itemActivated, &dialog,
                          [&](QListWidgetItem*) { edit_slot(); });
         // Petición de Rubén (6 dic, nota de voz 07:22): visible para
@@ -16813,8 +16824,9 @@ public:
             if (sintonias) play_sintonia_slot(value);
             else play_pisador_slot(value);
         });
-        form->addRow(test_button);
-        if (sintonias) add_page_button(tr("Detener sintonías"), [this] { stop_deck(1, true); });
+        slot_form->addRow(test_button);
+        if (sintonias) slot_tab.append(test_button);
+        if (sintonias) add_cart_button(slot_form, slot_tab, tr("Detener sintonías"), [this] { stop_deck(1, true); });
         auto* clear_button = new QPushButton(tr("Quitar asignación"), &dialog);
         clear_button->setAccessibleName((sintonias ? tr("Quitar asignación de la sintonía") : tr("Quitar asignación del pisador")));
         QObject::connect(clear_button, &QPushButton::clicked, &dialog, [&] {
@@ -16832,9 +16844,12 @@ public:
             refresh_slot_rows();
             slot_rows_list->setCurrentRow(j);
         });
-        form->addRow(clear_button);
+        slot_form->addRow(clear_button);
+        slot_tab.append(clear_button);
 
         refresh_slot_rows();
+        slot_rows_list->setMinimumHeight(slot_rows_list->sizeHintForRow(0) * slot_rows_list->count()
+                                        + 2 * slot_rows_list->frameWidth() + 2);
         auto* buttons = new QDialogButtonBox(
             QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
         buttons->button(QDialogButtonBox::Save)->setText(tr("Guardar"));
@@ -16843,7 +16858,12 @@ public:
                          &QDialog::accept);
         QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog,
                          &QDialog::reject);
-        form->addRow(buttons);
+        layout->addWidget(buttons);
+        page_tab.append(slot_tab);
+        page_tab.append(buttons->button(QDialogButtonBox::Save));
+        page_tab.append(buttons->button(QDialogButtonBox::Cancel));
+        for (int i = 1; i < page_tab.size(); ++i) QWidget::setTabOrder(page_tab[i - 1], page_tab[i]);
+        page_combo->setFocus();
         dialog.resize(520, 560);
         if (dialog.exec() != QDialog::Accepted) return;
 

@@ -16801,21 +16801,29 @@ class RadioAutomationMainWindow(QMainWindow):
         requested_load = False
         dlg = QDialog(self)
         dlg.setWindowTitle("Gestor de sintonías")
-        form = QFormLayout(dlg)
+        layout = QVBoxLayout(dlg)
+        pages_group = QGroupBox("Páginas")
+        page_form = QFormLayout(pages_group)
+        layout.addWidget(pages_group)
+        slots_group = QGroupBox("Sintonías")
+        slot_form = QFormLayout(slots_group)
+        layout.addWidget(slots_group, 1)
         page = QComboBox()
         for i, p in enumerate(pages):
             page.addItem(f"{i + 1} - " + p["name"])
         page.setCurrentIndex(self._sintonia_page)
-        form.addRow("Página:", page)
+        page.setAccessibleName("Página")
+        page_form.addRow("Página:", page)
         name = QLineEdit()
-        form.addRow("Nombre de la página:", name)
+        name.setAccessibleName("Nombre de la página")
+        page_form.addRow("Nombre de la página:", name)
         slots = QListWidget()
         slots.setAccessibleName("Sintonías de la página")
-        form.addRow(slots)
+        slot_form.addRow(slots)
         repeat = QCheckBox("Repetir sintonía seleccionada")
         follow_duck = QCheckBox("Aplicar el atenuador de música a la sintonía seleccionada")
         for check in (repeat, follow_duck):
-            form.addRow(check)
+            slot_form.addRow(check)
         def update_settings(row):
             selected = pages[page.currentIndex()]["slots"][row] if row >= 0 and page.currentIndex() >= 0 else {}
             for key, check in (("repeat", repeat), ("follow_duck", follow_duck)):
@@ -16895,22 +16903,33 @@ class RadioAutomationMainWindow(QMainWindow):
             page.removeItem(i)
             page.setCurrentIndex(min(i, len(pages) - 1))
             refresh()
-        for label, cb in (("Cargar página", load_page), ("Añadir página", add_page), ("Quitar página", remove_page),
-                          ("Editar sintonía...", edit), ("Probar sintonía (en emisión)", test_slot),
-                          ("Detener sintonías", self._stop_sintonias), ("Quitar asignación", remove)):
-            button = QPushButton(label)
-            button.clicked.connect(cb)
-            if label == "Cargar página":
-                button.setAccessibleDescription("Guarda los cambios y activa la página seleccionada")
-            form.addRow(button)
+        page_tab, slot_tab = [page, name], [slots, repeat, follow_duck]
+        for section, tab_order, actions in (
+            (page_form, page_tab, (("Cargar página", load_page), ("Añadir página", add_page),
+                                   ("Quitar página", remove_page))),
+            (slot_form, slot_tab, (("Editar sintonía...", edit), ("Probar sintonía (en emisión)", test_slot),
+                                   ("Detener sintonías", self._stop_sintonias), ("Quitar asignación", remove))),
+        ):
+            for caption, callback in actions:
+                button = QPushButton(caption)
+                button.clicked.connect(callback)
+                if caption == "Cargar página":
+                    button.setAccessibleDescription("Guarda los cambios y activa la página seleccionada")
+                section.addRow(button)
+                tab_order.append(button)
         slots.itemActivated.connect(lambda _: edit())
         refresh()
+        slots.setMinimumHeight(slots.sizeHintForRow(0) * slots.count() + 2 * slots.frameWidth() + 2)
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Save).setText("Guardar")
         buttons.button(QDialogButtonBox.Cancel).setText("Cancelar")
         buttons.accepted.connect(dlg.accept)
         buttons.rejected.connect(dlg.reject)
-        form.addRow(buttons)
+        layout.addWidget(buttons)
+        tab_order = page_tab + slot_tab + [buttons.button(QDialogButtonBox.Save), buttons.button(QDialogButtonBox.Cancel)]
+        for first, second in zip(tab_order, tab_order[1:]):
+            QWidget.setTabOrder(first, second)
+        page.setFocus()
         if dlg.exec() == QDialog.Accepted:
             old_pages, old_index = self._sintonia_pages, self._sintonia_page
             self._sintonia_pages = pages
@@ -16932,17 +16951,25 @@ class RadioAutomationMainWindow(QMainWindow):
         requested_load = False
         dlg = QDialog(self)
         dlg.setWindowTitle("Gestor de pisadores")
-        form = QFormLayout(dlg)
+        layout = QVBoxLayout(dlg)
+        pages_group = QGroupBox("Páginas")
+        page_form = QFormLayout(pages_group)
+        layout.addWidget(pages_group)
+        slots_group = QGroupBox("Pisadores")
+        slot_form = QFormLayout(slots_group)
+        layout.addWidget(slots_group, 1)
         page = QComboBox()
         for i, p in enumerate(pages):
             page.addItem(f"{i + 1} - " + p["name"])
         page.setCurrentIndex(self._pisador_page)
-        form.addRow("Página:", page)
+        page.setAccessibleName("Página")
+        page_form.addRow("Página:", page)
         name = QLineEdit()
-        form.addRow("Nombre de la página:", name)
+        name.setAccessibleName("Nombre de la página")
+        page_form.addRow("Nombre de la página:", name)
         slots = QListWidget()
         slots.setAccessibleName("Pisadores de la página")
-        form.addRow(slots)
+        slot_form.addRow(slots)
         def refresh():
             i = page.currentIndex()
             name.setText(pages[i]["name"])
@@ -17026,21 +17053,33 @@ class RadioAutomationMainWindow(QMainWindow):
             page.removeItem(i)
             page.setCurrentIndex(min(i, len(pages) - 1))
             refresh()
-        for label, cb in (("Cargar página", load_page), ("Añadir página", add_page), ("Quitar página", remove_page),
-                          ("Editar pisador...", edit), ("Probar pisador (en emisión)", test_slot), ("Detener pisador", self._stop_pisador), ("Quitar asignación", remove)):
-            button = QPushButton(label)
-            button.clicked.connect(cb)
-            if label == "Cargar página":
-                button.setAccessibleDescription("Guarda los cambios y activa la página seleccionada")
-            form.addRow(button)
+        page_tab, slot_tab = [page, name], [slots]
+        for section, tab_order, actions in (
+            (page_form, page_tab, (("Cargar página", load_page), ("Añadir página", add_page),
+                                   ("Quitar página", remove_page))),
+            (slot_form, slot_tab, (("Editar pisador...", edit), ("Probar pisador (en emisión)", test_slot),
+                                   ("Detener pisador", self._stop_pisador), ("Quitar asignación", remove))),
+        ):
+            for caption, callback in actions:
+                button = QPushButton(caption)
+                button.clicked.connect(callback)
+                if caption == "Cargar página":
+                    button.setAccessibleDescription("Guarda los cambios y activa la página seleccionada")
+                section.addRow(button)
+                tab_order.append(button)
         slots.itemActivated.connect(lambda _: edit())
         refresh()
+        slots.setMinimumHeight(slots.sizeHintForRow(0) * slots.count() + 2 * slots.frameWidth() + 2)
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Save).setText("Guardar")
         buttons.button(QDialogButtonBox.Cancel).setText("Cancelar")
         buttons.accepted.connect(dlg.accept)
         buttons.rejected.connect(dlg.reject)
-        form.addRow(buttons)
+        layout.addWidget(buttons)
+        tab_order = page_tab + slot_tab + [buttons.button(QDialogButtonBox.Save), buttons.button(QDialogButtonBox.Cancel)]
+        for first, second in zip(tab_order, tab_order[1:]):
+            QWidget.setTabOrder(first, second)
+        page.setFocus()
         if dlg.exec() == QDialog.Accepted:
             old_pages, old_index = self._pisador_pages, self._pisador_page
             self._pisador_pages = pages
