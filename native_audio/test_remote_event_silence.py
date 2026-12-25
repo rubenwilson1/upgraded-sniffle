@@ -118,6 +118,7 @@ class RemoteEventSilenceTests(unittest.TestCase):
         exec(compile(ast.Module(body=[fn], type_ignores=[]), "<transition>", "exec"), scope)
         class App:
             _transition_remote_event = scope["_transition_remote_event"]
+            _retire_url_relay_for_receiver = lambda self: False
             audio_engine = NS(master_bus=NS(remote_audio=self.router))
             _set_automatic_remote = staticmethod(self.router.set_receiver_automatic)
         app = App()

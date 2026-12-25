@@ -14489,7 +14489,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 return
         action = ev.get("action", "")
         if not overlay and ("Reproducir Archivo" in action or "Locución Horaria" in action
-                            or action in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF", "Iniciar retransmisión")):
+                            or action in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF")):
             self._cancel_remote_event_playback()
         if (not overlay and self.relay_live and self.relay.thread and self.relay.thread.is_alive()
                 and ("Reproducir Archivo" in action or "Locución Horaria" in action
@@ -14900,6 +14900,8 @@ class RadioAutomationMainWindow(QMainWindow):
                     self._arm_remote_event_tones(-1, ev, relay_event=True)
                     if not keep_relay and not self.relay.start_stream(param, -2):
                         raise ValueError("No se pudo iniciar la retransmisión")
+                    if keep_relay:
+                        self._release_receivers_for_url_relay()
                     self._relay_url = param
                     self._relay_metadata_event = dict(ev)
                     self._send_event_metadata(ev)
@@ -15889,11 +15891,22 @@ class RadioAutomationMainWindow(QMainWindow):
         if self.relay_title_label.text() != label:
             self.relay_title_label.setText(label)
 
+    def _release_receivers_for_url_relay(self):
+        # Commit when the URL takes programme, not while it connects or
+        # waits for a tone. Independent monitor selections stay put.
+        bus = self.audio_engine.master_bus
+        if (any(r.automatic_active for r in bus.remote_audio.receivers)
+                or getattr(bus, "remote_previous_transition", None) is not None
+                or any(0 <= key[0] < 10 for key in getattr(self, "_remote_event_tones", {}))):
+            self._cancel_remote_event_playback()
+            logging.getLogger("programme").warning("Relevo a URL: recepción anterior fuera de programa")
+
     def _relay_changed(self, state):
         logging.getLogger("programme").warning("Retransmision: estado=%s anterior=%s desconexion=%s pendientes=%s", state, self.relay_live, self._dtmf_active, len(self._pending_scheduled_events))
         if state == "live" and not self.relay.stop_event.is_set():
             self.relay_live = True
             if self._dtmf_active:
+                self._release_receivers_for_url_relay()
                 self.relay.ready.set()
                 return
             self._silence_timer.stop()
@@ -15933,6 +15946,7 @@ class RadioAutomationMainWindow(QMainWindow):
                         deck.stop()
                         e.master_bus.clear_source(deck.source_id)
                         deck.volume_pct = volume
+                self._release_receivers_for_url_relay()
                 self._set_deck_status(1, getattr(self, "_relay_metadata_event", {}).get("name", "Retransmisión"), "En emisión")
                 accessibility.speak_player("Retransmisión recuperada", interrupt=True)
                 self.relay.ready.set()
@@ -15947,7 +15961,9 @@ class RadioAutomationMainWindow(QMainWindow):
                 return
             was_live = self.relay_live
             self.relay_live = False
-            if state in ("backup", "silence") and not self.relay.stop_event.is_set() and self.list_tracks.count() and (was_live or (not self.audio_engine.player_principal.is_playing and not self._silence_timer.isActive())):
+            if (state in ("backup", "silence") and not self.relay.stop_event.is_set()
+                    and not self._automatic_remote_busy() and self.list_tracks.count()
+                    and (was_live or (not self.audio_engine.player_principal.is_playing and not self._silence_timer.isActive()))):
                 accessibility.speak_player("Silencio en retransmisión, Lista Principal de respaldo" if state == "silence" else "Retransmisión no disponible, Lista Principal de respaldo", interrupt=True)
                 if getattr(self, "_priority_queue", []) and not self._event_lock and not self._pending_scheduled_events:
                     self._next_track_deck(1, auto_advance=True)
@@ -16037,6 +16053,25 @@ class RadioAutomationMainWindow(QMainWindow):
                 # (pedido de Rubén, dic 2026).
                 self._toggle_remote_reception(index, desired=False, mark_manual=False)
 
+    def _retire_url_relay_for_receiver(self):
+        thread = self.relay.thread
+        if not self.relay_live and not (thread and thread.is_alive() and not self.relay.stop_event.is_set()):
+            return False
+        was_live = self.relay_live
+        # Leaving the URL behind the receiver lets it leak back on air when
+        # the receiver lacks PCM. Retire it and clear its buffered audio.
+        self.relay_live = False
+        self._resume_after_relay_stop = False
+        self._dtmf_active = False
+        self._dtmf_events.clear()
+        if self._event_lock and self._event_lock[0] == "relay":
+            self._event_lock = None
+        self._clear_event_tones(-1)
+        self.relay.stop_stream()
+        self.audio_engine.master_bus.clear_source("relay")
+        logging.getLogger("programme").warning("Relevo a recepción: retransmisión URL anterior detenida")
+        return was_live
+
     def _transition_remote_event(self, index, active, ev):
         bus = self.audio_engine.master_bus
         if not hasattr(bus, "remote_event_envelopes"):
@@ -16045,6 +16080,7 @@ class RadioAutomationMainWindow(QMainWindow):
         duration = max(0.0, min(60.0, float(ev.get("remote_fade_in" if active else "remote_fade_out", receiver.fade_in if active else receiver.fade_out))))
         if active:
             if receiver.automatic_active:
+                self._retire_url_relay_for_receiver()
                 bus.remote_audio.set_receiver_automatic(index, True, event=ev)
                 envelope = bus.remote_event_envelopes.get(index)
                 if envelope is not None and not envelope[2]:
@@ -16083,20 +16119,22 @@ class RadioAutomationMainWindow(QMainWindow):
         e = self.audio_engine
         router = e.master_bus.remote_audio
         was_active = any(r.automatic_active for r in router.receivers)
-        router.set_receiver_automatic(index, active, event=event)
         if active and not router.receivers[index].enabled:
             # Activación por evento: conecta sin marcar la activación manual.
             self._toggle_remote_reception(index, desired=False, mark_manual=False)
         if active and not router.receivers[index].enabled:
             router.set_receiver_automatic(index, False)
             return
+        replaced_live_url = active and self._retire_url_relay_for_receiver()
+        router.set_receiver_automatic(index, active, event=event)
         try:
             self._refresh_remote_monitor_buttons()
         except Exception:
             logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
         if active:
             if not was_active:
-                self._remote_resume_programme = bool(e.player_principal.is_playing or e.player_sintonias.is_playing or self._silence_timer.isActive())
+                self._remote_resume_programme = bool(replaced_live_url or e.player_principal.is_playing
+                                                     or e.player_sintonias.is_playing or self._silence_timer.isActive())
                 self._remote_resume_deck = getattr(self, "_programme_deck", 1)
                 self._remote_resume_sintonias_row = getattr(self, "_secondary_playing_rows", {}).get(2, -1)
             self._silence_timer.stop()
