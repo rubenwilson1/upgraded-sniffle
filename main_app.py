@@ -561,7 +561,7 @@ if sys.platform == "win32" and getattr(sys, "frozen", False) and "--profile" not
     persistent = os.path.join(os.path.dirname(PROFILES_ROOT), "principal")
     os.makedirs(persistent, exist_ok=True)
     # Copy existing data once, never overwrite a newer persistent configuration.
-    for name in ("radio_config.json", "remote_users.json", "remote_identity", "pisadores.json", "server_config.json"):
+    for name in ("radio_config.json", "remote_users.json", "remote_identity", "pisadores.json", "sintonias_cartuchera.json", "server_config.json"):
         source, dest = os.path.join(_INSTALL_DIR, name), os.path.join(persistent, name)
         if os.path.exists(source) and not os.path.exists(dest):
             if os.path.isdir(source):
@@ -581,7 +581,7 @@ if "--profile" in sys.argv:
 
 _backup_data = os.environ.get("SRB_PROFILE_DIR") or os.environ.get("SRB_MAIN_DATA_DIR") or _INSTALL_DIR
 _backup_encoder_dir = os.environ.get("SRB_PROFILE_DIR") or os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "ServiciosRadioBroadcaster", "encoders")
-_backup_paths = {name: os.path.join(_backup_data, name) for name in ("radio_config.json", "pisadores.json", "server_config.json")}
+_backup_paths = {name: os.path.join(_backup_data, name) for name in ("radio_config.json", "pisadores.json", "sintonias_cartuchera.json", "server_config.json")}
 _backup_required = set(_backup_paths) | {"encoders_config.json"}
 for name in ("remote_users.json", "remote_identity/remote-cert.pem", "remote_identity/remote-key.pem", "remote_identity/remote-token.txt"):
     _backup_paths[name] = os.path.join(_backup_data, name)
@@ -9190,6 +9190,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._dtmf_events = deque()
         self._dtmf_active = False
         self._load_pisadores()
+        self._load_sintonias_cart()
         self._create_menu_bar()
         self._setup_show_server()
         self._tone_input = []
@@ -9329,12 +9330,14 @@ class RadioAutomationMainWindow(QMainWindow):
         page_row = QHBoxLayout()
         self._mouse_cart_page = QLabel()
         page_row.addWidget(self._mouse_cart_page)
+        self._mouse_cart_page_buttons = []
         for n, key in enumerate("1234567890"):
             button = QPushButton(key)
             button.setFocusPolicy(Qt.NoFocus)
-            button.setToolTip("Seleccionar página " + key)
+            button.setToolTip("Cargar página " + key)
             button.clicked.connect(lambda checked=False, index=n: self._select_pisador_page(index))
             page_row.addWidget(button)
+            self._mouse_cart_page_buttons.append(button)
         stop = QPushButton("Detener pisador")
         stop.setFocusPolicy(Qt.NoFocus)
         stop.clicked.connect(self._stop_pisador)
@@ -9812,7 +9815,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _setup_global_actions(self):
         for index, key in enumerate("1234567890"):
-            for prefix, callback in (("Ctrl+", self._select_pisador_page), ("", self._play_pisador)):
+            for prefix, callback in (("Ctrl+", self._play_sintonia), ("", self._play_pisador)):
                 shortcut = QShortcut(QKeySequence(prefix + key), self)
                 shortcut.setContext(Qt.WindowShortcut)
                 shortcut.setAutoRepeat(False)
@@ -9850,7 +9853,7 @@ class RadioAutomationMainWindow(QMainWindow):
                               ("Ctrl+C", lambda: self._playlist_clipboard("copy")),
                               ("Ctrl+X", lambda: self._playlist_clipboard("cut")),
                               ("Ctrl+V", lambda: self._playlist_clipboard("paste")),
-                              ("Ctrl+J", self._announce_playlist_duration),
+                              ("Shift+J", self._announce_playlist_duration),
                               ("Ctrl+Delete", self._clear_focused_playlist),
                               ("Delete", self._delete_focused_track)):
             sc = QShortcut(QKeySequence(key), self)
@@ -12327,14 +12330,16 @@ class RadioAutomationMainWindow(QMainWindow):
                 interrupt=True
             )
 
-    def _play_sintonias(self, checked=False, queued_path=None, auto_advance=False, *, manual=False, handoff_pcm_at=None):
+    def _play_sintonias(self, checked=False, queued_path=None, auto_advance=False, *, manual=False, handoff_pcm_at=None, path=None):
         if queued_path is None and not manual and not auto_advance:
             logging.getLogger("programme").warning("Activación de Sintonías rechazada: sin orden manual ni cola")
             return False
         if auto_advance and getattr(self, "_programme_deck", 1) != 2:
             return False
-        item = self.deck_sintonias_list.currentItem()
-        if queued_path is not None:
+        item = None if path is not None else self.deck_sintonias_list.currentItem()
+        if path is not None:
+            self.current_sintonias_file = path
+        elif queued_path is not None:
             self.current_sintonias_file = queued_path
         elif item is not None:
             self.current_sintonias_file = item.data(Qt.UserRole)
@@ -12377,7 +12382,10 @@ class RadioAutomationMainWindow(QMainWindow):
 
         if not hasattr(self,"_secondary_playing_rows"):
             self._secondary_playing_rows={}
-        self._secondary_playing_rows[2] = next((i for i in range(self.deck_sintonias_list.count()) if self.deck_sintonias_list.item(i).data(Qt.UserRole) == queued_path), -1) if queued_path is not None else self.deck_sintonias_list.currentRow()
+        if path is not None:
+            self._secondary_playing_rows[2] = -1
+        else:
+            self._secondary_playing_rows[2] = next((i for i in range(self.deck_sintonias_list.count()) if self.deck_sintonias_list.item(i).data(Qt.UserRole) == queued_path), -1) if queued_path is not None else self.deck_sintonias_list.currentRow()
         def _start_sintonias_track():
             sintonias_fades = self.audio_engine.playback_fade_options(resolved)
             sintonias_fades['overlap'] = self._sintonias_return_overlap(resolved)
@@ -16795,6 +16803,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self.act_record_menu = QAction("Iniciar grabación (R)", self, triggered=self._manual_toggle_recording)
         menu_tools.addAction(self.act_record_menu)
         menu_tools.addAction(QAction("Gestor de pisadores...", self, shortcut=QKeySequence("Ctrl+K"), shortcutContext=Qt.WindowShortcut, triggered=self._manage_pisadores))
+        menu_tools.addAction(QAction("Gestor de sintonías...", self, shortcut=QKeySequence("Ctrl+J"), shortcutContext=Qt.WindowShortcut, triggered=self._manage_sintonias))
         menu_tools.addAction(QAction("Detener pisador", self, shortcut=QKeySequence("Escape"), shortcutContext=Qt.WindowShortcut, triggered=self._stop_pisador))
 
         act_dtmf = QAction("Generador de tonos DTMF y MF...", self, triggered=self._open_dtmf_generator)
@@ -16854,7 +16863,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _load_pisadores(self):
         self._pisador_path = os.path.join(DATA_DIR, "pisadores.json")
-        self._pisador_pages = [{"name": "Página " + key, "slots": [{"name": "", "path": "", "music": 30, "volume": 100} for _ in range(10)]} for key in "1234567890"]
+        self._pisador_pages = [{"name": "Página " + str(i + 1), "slots": [{"name": "", "path": "", "music": 30, "volume": 100} for _ in range(10)]} for i in range(10)]
         self._pisador_page = 0
         self._pisador_deck = AudioPlayerDeck("Pisador", deck_num=92)
         from cart_audio_prep import CartAudioPrep
@@ -16864,11 +16873,13 @@ class RadioAutomationMainWindow(QMainWindow):
         try:
             with open(self._pisador_path, encoding="utf-8") as f:
                 saved = json.load(f)
-            for i, page in enumerate(saved.get("pages", [])[:10]):
+            for i, page in enumerate(saved.get("pages", [])):
+                if i >= len(self._pisador_pages):
+                    self._pisador_pages.append({"name": "Página " + str(i + 1), "slots": [{"name": "", "path": "", "music": 30, "volume": 100} for _ in range(10)]})
                 self._pisador_pages[i]["name"] = str(page.get("name", self._pisador_pages[i]["name"]))
                 for j, slot in enumerate(page.get("slots", [])[:10]):
                     self._pisador_pages[i]["slots"][j] = {"name": str(slot.get("name", "")), "path": str(slot.get("path", "")), "music": max(0, min(100, int(slot.get("music", 30)))), "volume": max(0, min(100, int(slot.get("volume", 100))))}
-            self._pisador_page = max(0, min(9, int(saved.get("active", 0))))
+            self._pisador_page = max(0, min(len(self._pisador_pages) - 1, int(saved.get("active", 0))))
         except (OSError, ValueError, TypeError, AttributeError):
             pass
         self._prepare_pisador_page()
@@ -16887,6 +16898,8 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         page = self._pisador_pages[self._pisador_page]
         self._mouse_cart_page.setText(page["name"])
+        for index, button in enumerate(getattr(self, "_mouse_cart_page_buttons", [])):
+            button.setEnabled(index < len(self._pisador_pages))
         for index, button in enumerate(self._mouse_cart_slots):
             slot = page["slots"][index]
             label = slot["name"] or os.path.basename(os.path.normpath(slot["path"])) if slot["path"] else slot["name"] or "Sin asignar"
@@ -16904,6 +16917,8 @@ class RadioAutomationMainWindow(QMainWindow):
         return super().eventFilter(obj, event)
 
     def _select_pisador_page(self, index):
+        if not 0 <= index < len(self._pisador_pages):
+            return
         self._pisador_page = index
         self._refresh_mouse_cart()
         self._prepare_pisador_page()
@@ -16949,6 +16964,145 @@ class RadioAutomationMainWindow(QMainWindow):
             on_started=lambda: self.pisador_message.emit(generation, label),
             on_error=lambda error: self.pisador_message.emit(generation, "Error reproduciendo pisador " + label + ": " + error))
 
+    def _load_sintonias_cart(self):
+        self._sintonia_path = os.path.join(DATA_DIR, "sintonias_cartuchera.json")
+        self._sintonia_pages = [{"name": "Página " + str(i + 1), "slots": [{"name": "", "path": ""} for _ in range(10)]} for i in range(10)]
+        self._sintonia_page = 0
+        try:
+            with open(self._sintonia_path, encoding="utf-8") as f:
+                saved = json.load(f)
+            for i, page in enumerate(saved.get("pages", [])):
+                if i >= len(self._sintonia_pages):
+                    self._sintonia_pages.append({"name": "Página " + str(i + 1), "slots": [{"name": "", "path": ""} for _ in range(10)]})
+                self._sintonia_pages[i]["name"] = str(page.get("name", self._sintonia_pages[i]["name"]))
+                for j, slot in enumerate(page.get("slots", [])[:10]):
+                    self._sintonia_pages[i]["slots"][j] = {"name": str(slot.get("name", "")), "path": str(slot.get("path", ""))}
+            self._sintonia_page = max(0, min(len(self._sintonia_pages) - 1, int(saved.get("active", 0))))
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+
+    def _save_sintonias_cart(self):
+        with open(self._sintonia_path + ".tmp", "w", encoding="utf-8") as f:
+            f.write(native_json.dumps({"pages": self._sintonia_pages, "active": self._sintonia_page}, indent=2))
+        os.replace(self._sintonia_path + ".tmp", self._sintonia_path)
+
+    def _play_sintonia(self, index):
+        self._play_sintonia_slot(self._sintonia_pages[self._sintonia_page]["slots"][index])
+
+    def _play_sintonia_slot(self, slot):
+        path = os.path.expanduser(os.path.expandvars(slot.get("path", "")))
+        if not path or os.path.isdir(path) or not os.path.isfile(path):
+            accessibility.speak_player("Sintonía sin asignar o archivo no disponible", interrupt=True)
+            return
+        self._play_sintonias(manual=True, path=path)
+
+    def _manage_sintonias(self):
+        pages = json.loads(json.dumps(self._sintonia_pages))
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Gestor de sintonías")
+        form = QFormLayout(dlg)
+        page = QComboBox()
+        for i, p in enumerate(pages):
+            page.addItem(f"{i + 1} - " + p["name"])
+        page.setCurrentIndex(self._sintonia_page)
+        form.addRow("Página:", page)
+        name = QLineEdit()
+        form.addRow("Nombre de la página:", name)
+        slots = QListWidget()
+        slots.setAccessibleName("Sintonías de la página")
+        form.addRow(slots)
+        def refresh():
+            i = page.currentIndex()
+            name.setText(pages[i]["name"])
+            slots.clear()
+            for j, slot in enumerate(pages[i]["slots"]):
+                slots.addItem("1234567890"[j] + " - " + (slot["name"] or os.path.basename(slot["path"]) or "Sin asignar"))
+            slots.setCurrentRow(0)
+        def rename():
+            i = page.currentIndex()
+            pages[i]["name"] = name.text().strip() or ("Página " + str(i + 1))
+            page.setItemText(i, f"{i + 1} - " + pages[i]["name"])
+        name.textEdited.connect(lambda _: rename())
+        page.currentIndexChanged.connect(refresh)
+        def edit():
+            i, j = page.currentIndex(), slots.currentRow()
+            if j < 0:
+                return
+            slot = pages[i]["slots"][j]
+            sub = QDialog(dlg)
+            sub.setWindowTitle("Configurar sintonía " + "1234567890"[j])
+            f = QFormLayout(sub)
+            label = QLineEdit(slot["name"])
+            path = QLineEdit(slot["path"])
+            browse = QPushButton("Buscar archivo de audio...")
+            def choose():
+                file, _ = QFileDialog.getOpenFileName(sub, "Archivo de la sintonía", "", "Audio (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.alac *.aiff *.aif *.wma *.opus)")
+                if file:
+                    path.setText(file)
+            browse.clicked.connect(choose)
+            f.addRow("Nombre:", label)
+            f.addRow("Archivo:", path)
+            f.addRow(browse)
+            buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            buttons.accepted.connect(sub.accept)
+            buttons.rejected.connect(sub.reject)
+            f.addRow(buttons)
+            if sub.exec() == QDialog.Accepted:
+                pages[i]["slots"][j] = {"name": label.text().strip(), "path": path.text().strip()}
+                refresh()
+                slots.setCurrentRow(j)
+        def remove():
+            i, j = page.currentIndex(), slots.currentRow()
+            if j >= 0:
+                pages[i]["slots"][j] = {"name": "", "path": ""}
+                refresh()
+                slots.setCurrentRow(j)
+        def test_slot():
+            i, j = page.currentIndex(), slots.currentRow()
+            if j >= 0:
+                self._play_sintonia_slot(pages[i]["slots"][j])
+        def load_page():
+            index = page.currentIndex()
+            self._sintonia_page = index
+            try:
+                self._save_sintonias_cart()
+            except OSError:
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
+                accessibility.speak_player("No se pudo guardar la página activa", interrupt=True)
+            accessibility.speak_player(self._sintonia_pages[index]["name"], interrupt=True)
+        def add_page():
+            pages.append({"name": "Página " + str(len(pages) + 1), "slots": [{"name": "", "path": ""} for _ in range(10)]})
+            page.addItem(f"{len(pages)} - " + pages[-1]["name"])
+            page.setCurrentIndex(len(pages) - 1)
+        def remove_page():
+            if len(pages) <= 1:
+                return
+            i = page.currentIndex()
+            pages.pop(i)
+            page.removeItem(i)
+            page.setCurrentIndex(min(i, len(pages) - 1))
+            refresh()
+        for label, cb in (("Cargar página", load_page), ("Añadir página", add_page), ("Quitar página", remove_page),
+                          ("Editar sintonía...", edit), ("Probar sintonía (en emisión)", test_slot),
+                          ("Detener sintonías", self._stop_sintonias), ("Quitar asignación", remove)):
+            button = QPushButton(label)
+            button.clicked.connect(cb)
+            form.addRow(button)
+        slots.itemActivated.connect(lambda _: edit())
+        refresh()
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        form.addRow(buttons)
+        if dlg.exec() == QDialog.Accepted:
+            self._sintonia_pages = pages
+            self._sintonia_page = page.currentIndex()
+            try:
+                self._save_sintonias_cart()
+            except OSError as exc:
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
+                QMessageBox.warning(self, "Sintonías", str(exc))
+
     def _manage_pisadores(self):
         pages = json.loads(json.dumps(self._pisador_pages))
         dlg = QDialog(self)
@@ -16956,7 +17110,7 @@ class RadioAutomationMainWindow(QMainWindow):
         form = QFormLayout(dlg)
         page = QComboBox()
         for i, p in enumerate(pages):
-            page.addItem("1234567890"[i] + " - " + p["name"])
+            page.addItem(f"{i + 1} - " + p["name"])
         page.setCurrentIndex(self._pisador_page)
         form.addRow("Página:", page)
         name = QLineEdit()
@@ -16973,8 +17127,8 @@ class RadioAutomationMainWindow(QMainWindow):
             slots.setCurrentRow(0)
         def rename():
             i = page.currentIndex()
-            pages[i]["name"] = name.text().strip() or ("Página " + "1234567890"[i])
-            page.setItemText(i, "1234567890"[i] + " - " + pages[i]["name"])
+            pages[i]["name"] = name.text().strip() or ("Página " + str(i + 1))
+            page.setItemText(i, f"{i + 1} - " + pages[i]["name"])
         name.textEdited.connect(lambda _: rename())
         page.currentIndexChanged.connect(refresh)
         def edit():
@@ -17031,7 +17185,31 @@ class RadioAutomationMainWindow(QMainWindow):
             i, j = page.currentIndex(), slots.currentRow()
             if j >= 0:
                 self._play_pisador_slot(pages[i]["slots"][j])
-        for label, cb in (("Editar pisador...", edit), ("Probar pisador (en emisión)", test_slot), ("Detener pisador", self._stop_pisador), ("Quitar asignación", remove)):
+        def load_page():
+            index = page.currentIndex()
+            self._pisador_page = index
+            self._refresh_mouse_cart()
+            self._prepare_pisador_page()
+            try:
+                self._save_pisadores()
+            except OSError:
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
+                accessibility.speak_player("No se pudo guardar la página activa", interrupt=True)
+            accessibility.speak_player(self._pisador_pages[index]["name"], interrupt=True)
+        def add_page():
+            pages.append({"name": "Página " + str(len(pages) + 1), "slots": [{"name": "", "path": "", "music": 30, "volume": 100} for _ in range(10)]})
+            page.addItem(f"{len(pages)} - " + pages[-1]["name"])
+            page.setCurrentIndex(len(pages) - 1)
+        def remove_page():
+            if len(pages) <= 1:
+                return
+            i = page.currentIndex()
+            pages.pop(i)
+            page.removeItem(i)
+            page.setCurrentIndex(min(i, len(pages) - 1))
+            refresh()
+        for label, cb in (("Cargar página", load_page), ("Añadir página", add_page), ("Quitar página", remove_page),
+                          ("Editar pisador...", edit), ("Probar pisador (en emisión)", test_slot), ("Detener pisador", self._stop_pisador), ("Quitar asignación", remove)):
             button = QPushButton(label)
             button.clicked.connect(cb)
             form.addRow(button)
@@ -17279,7 +17457,7 @@ N avanza en Principal.
 Suprimir elimina la pista seleccionada de la lista, no del disco.
 O añade archivos al reproductor enfocado.
 Ctrl+L añade una pista aleatoria de una carpeta.
-Ctrl+J anuncia la duración de las pistas marcadas con Espacio.
+Mayús+J anuncia la duración de las pistas marcadas con Espacio.
 F5 abre el generador de silencio.
 Ctrl+Suprimir vacía la lista enfocada.
 Espacio marca pistas.
@@ -17337,7 +17515,8 @@ Mayús+P: preescucha.
 Ctrl+Mayús+P: ejecutar evento pendiente.
 Mayús+T: anunciar pista actual.
 Números 1 a 0: reproducir pisadores.
-Ctrl+1 a Ctrl+0: cambiar página de pisadores.
+Ctrl+1 a Ctrl+0: ejecutar la sintonía de la página activa de la cartuchera de sintonías.
+Ctrl+J abre el gestor de sintonías; Ctrl+K, el de pisadores. Cada página se carga con su botón Cargar página.
 Configuración > Sistema: búsqueda automática de actualizaciones cada 24 horas.
 La búsqueda manual sigue disponible.
 
