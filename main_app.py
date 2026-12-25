@@ -9417,7 +9417,15 @@ class RadioAutomationMainWindow(QMainWindow):
         self.btn_record.setAccessibleName("Grabar")
         self.btn_record.setAccessibleDescription("Inicia o detiene la grabación local. Atajo: R")
         self.btn_record.clicked.connect(self._manual_toggle_recording)
-        main_layout.addWidget(self.btn_record)
+        record_row = QHBoxLayout()
+        record_row.addWidget(self.btn_record, 1)
+        self._record_duration_label = QLabel("Tiempo grabado: 00:00:00")
+        self._record_duration_label.setFocusPolicy(Qt.NoFocus)
+        self._record_duration_label.setMinimumWidth(
+            self._record_duration_label.fontMetrics().horizontalAdvance("Tiempo grabado: 88:88:88") + 4)
+        self._record_duration_label.hide()
+        record_row.addWidget(self._record_duration_label)
+        main_layout.addLayout(record_row)
 
         self._playlist_export_target = self.deck_principal_list
         QApplication.instance().focusChanged.connect(self._remember_playlist_export_target)
@@ -10218,7 +10226,17 @@ class RadioAutomationMainWindow(QMainWindow):
         button = getattr(self, "btn_record", None)
         if button is None:
             return
-        recording = bool(self.audio_engine.recorder.is_recording)
+        total = self.audio_engine.recorder.recorded_seconds()
+        recording = total is not None
+        duration_label = self._record_duration_label
+        if recording:
+            hours, rest = divmod(total, 3600)
+            minutes, seconds = divmod(rest, 60)
+            duration_text = f"Tiempo grabado: {hours:02d}:{minutes:02d}:{seconds:02d}"
+            if duration_label.text() != duration_text:
+                duration_label.setText(duration_text)
+        if recording == duration_label.isHidden():
+            duration_label.setVisible(recording)
         text = "Detener grabación" if recording else "Grabar"
         if button.text() != text:
             button.setText(text)
