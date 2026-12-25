@@ -8,7 +8,7 @@ from unittest.mock import patch
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAccessible
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QListWidget, QMessageBox, QPushButton
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
 from enlatados_ui import ProgramaEnlatadoDialog, ProgramasEnlatadosPanel
@@ -51,17 +51,14 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-editor-') as d:
         dlg.folder.setText(d)
     dlg.accept()
     order_saved = dlg.result_record['folder_order'][:]
-    picker = ProgramaEnlatadoDialog(original=dlg.result_record)
+    picker = ProgramaEnlatadoDialog(original=dict(dlg.result_record,
+        next_folder_file=dict(folder=d,file="lunes 2.mp3",token="compat")))
     picker.show(); picker.tabs.setCurrentIndex(2); app.processEvents()
     picker.folder_list.setFocus(Qt.TabFocusReason)
     QTest.keyClick(picker.folder_list,Qt.Key_Down)
     assert picker.folder_list.currentRow()==1
-    picker.pick_next.setFocus(Qt.TabFocusReason)
-    QTest.keyClick(picker.pick_next,Qt.Key_Space)
-    assert 'lunes 2.mp3' in picker.next_status.text()
-    assert 'No corta' in QAccessible.queryAccessibleInterface(picker.pick_next).text(QAccessible.Text.Description)
-    if os.environ.get('SRB_ENLATADOS_NEXT_SCREENSHOT'):
-        assert picker.grab().save(os.environ['SRB_ENLATADOS_NEXT_SCREENSHOT'])
+    assert 'lunes 2.mp3' in picker.next_status.text() and picker.next_status.isVisible()
+    assert not any('próximo pase' in b.text().casefold() for b in picker.findChildren(QPushButton))
     picker.accept()
     assert 'next_folder_file' not in dlg.result_record
     assert dlg.enabled_box.isChecked() and 'enabled' not in dlg.result_record
@@ -83,12 +80,9 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-editor-') as d:
     selection = picker.result_record['next_folder_file']
     assert selection['file'] == 'lunes 2.mp3' and picker.result_record['folder_order'] == order_saved
     consumed = ProgramaEnlatadoDialog(original=picker.result_record, consumed={'h':selection['token']})
-    assert 'según el orden' in consumed.next_status.text()
-    cancelled = ProgramaEnlatadoDialog(original=picker.result_record)
-    cancelled.clear_next.click()
-    cancelled.reject()
+    assert consumed.next_status.isHidden()
     assert picker.result_record['next_folder_file'] == selection
-    print('PASS Enlatados próximo pase: botón accesible, cancelar y orden intacto',flush=True)
+    print('PASS Enlatados próximo pase: sin botones retirados; selección anterior preservada',flush=True)
 
     automatic = ProgramaEnlatadoDialog(original=dlg.result_record)
     automatic.show()
@@ -208,25 +202,30 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-editor-') as d:
 
     dated = ProgramaEnlatadoDialog(original=dlg.result_record)
     dated.show(); app.processEvents()
-    def drive_dated(child,filename='martes 1.mp3'):
+    def drive_dated(child,filenames=('martes 1.mp3','miércoles 2.mp3')):
         child.show(); app.processEvents()
         from PySide6.QtWidgets import QLineEdit, QDialogButtonBox
-        controls = {field.accessibleName():field for field in child.findChildren(QLineEdit)}
-        day = controls['Día de emisión']; month = controls['Mes de emisión']; year = controls['Año (opcional) de emisión']
-        day.setFocus(Qt.TabFocusReason)
-        QTest.keyClicks(day,'14'); QTest.keyClick(day,Qt.Key_Tab)
-        assert app.focusWidget() is month
-        QTest.keyClicks(month,'12'); QTest.keyClick(month,Qt.Key_Tab)
-        assert app.focusWidget() is year
-        QTest.keyClick(year,Qt.Key_Tab)
-        hour = app.focusWidget(); assert hour.accessibleName().startswith('Horas')
-        QTest.keyClicks(hour,'19')
-        picker = next(box for box in child.findChildren(QComboBox) if box.accessibleName()=='Archivo de este pase por fecha')
-        index=picker.findData(filename)
-        assert index>=0
-        picker.setCurrentIndex(index)
-        if os.environ.get('SRB_ENLATADOS_DATED_SCREENSHOT'):
-            assert child.grab().save(os.environ['SRB_ENLATADOS_DATED_SCREENSHOT'])
+        if child.windowTitle()=='Seleccionar archivo para cada hora':
+            listing = child.findChild(QListWidget)
+            listing.setCurrentRow(0)
+            picker = next(box for box in child.findChildren(QComboBox) if box.accessibleName()=='Archivo para la hora seleccionada')
+            for idx,filename in enumerate(filenames):
+                listing.setCurrentRow(idx)
+                picker.setCurrentIndex(picker.findData(filename))
+            assert all(filename in listing.item(i).text() for i,filename in enumerate(filenames))
+            if len(filenames)==2 and os.environ.get('SRB_ENLATADOS_DATED_SCREENSHOT'):
+                assert child.grab().save(os.environ['SRB_ENLATADOS_DATED_SCREENSHOT'])
+        else:
+            controls = {field.accessibleName():field for field in child.findChildren(QLineEdit)}
+            day = controls['Día de emisión']; month = controls['Mes de emisión']; year = controls['Año (opcional) de emisión']
+            day.setFocus(Qt.TabFocusReason)
+            QTest.keyClicks(day,'14'); QTest.keyClick(day,Qt.Key_Tab)
+            assert app.focusWidget() is month
+            QTest.keyClicks(month,'12'); QTest.keyClick(month,Qt.Key_Tab)
+            assert app.focusWidget() is year
+            QTest.keyClick(year,Qt.Key_Tab)
+            hour = app.focusWidget(); assert hour.accessibleName().startswith('Horas')
+            QTest.keyClicks(hour,'19,20' if len(filenames)==2 else '19')
         QTest.keyClick(child.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok),Qt.Key_Space)
         assert child.result()==QDialog.Accepted
         return child.result()
@@ -234,8 +233,9 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-editor-') as d:
         dated._edit_date_schedule()
     assert 'cada año' in dated.schedules.item(0).text()
     dated.accept()
-    saved = dated.result_record['dated_schedule_groups'][0]
-    assert saved['date']=='12-14' and saved['hours']=='19' and saved['folder_file']=='martes 1.mp3'
+    rows = dated.result_record['dated_schedule_groups']
+    assert [(r['date'],r['hours'],r['folder_file']) for r in rows]==[
+        ('12-14','19','martes 1.mp3'),('12-14','20','miércoles 2.mp3')]
     assert dated.result_record['schedule_groups']==dlg.result_record['schedule_groups']
     assert 'cada año' in ProgramaEnlatadoDialog(original=dated.result_record).schedules.item(0).text()
     print('PASS Enlatados por fecha: dia, mes, teclado, anio opcional y archivo concreto',flush=True)
@@ -261,15 +261,10 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-recursivo-') as d:
     name=str(episode.relative_to(root))
     if os.environ.get('SRB_ENLATADOS_NESTED_SCREENSHOT'):
         assert checked.grab().save(os.environ['SRB_ENLATADOS_NESTED_SCREENSHOT'])
-    with patch.object(QDialog,'exec',lambda child:drive_dated(child,name)):
+    with patch.object(QDialog,'exec',lambda child:drive_dated(child,(name,))):
         checked._edit_date_schedule()
-    choice=next(listing.item(i) for i in range(listing.count()) if listing.item(i).data(Qt.UserRole)==name)
-    listing.setCurrentItem(choice)
-    assert checked.pick_next.isEnabled();QTest.keyClick(checked.pick_next,Qt.Key_Space)
     checked.accept()
     assert checked.result_record['folder_order']==['raiz.wav']
-    token=next_folder_selection(checked.result_record)
-    assert token and Path(selected_folder_audio(checked.result_record,token['file'])[1])==episode
     binding=checked.result_record['dated_schedule_groups'][0]
     assert binding['folder_file']==name
     assert Path(media(checked.result_record,binding)[0][1])==episode

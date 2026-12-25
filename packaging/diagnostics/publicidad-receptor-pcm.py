@@ -37,6 +37,8 @@ with_pips = a.case.startswith('pips-')
 second_receiver = a.case.startswith('otro-receptor-')
 receiver_recovery = a.case == 'otro-receptor-y-pase'
 pips_overlay = a.case == 'pips-superpuestos'
+pips_normal = with_pips and not pips_overlay
+playlist_return = a.case == 'pips-referencia'
 connection_tone = a.case == 'receptor-por-tono-25'
 prior_planner_audio = a.case == 'planificador-previo'
 second_pass = a.case == 'pips-y-dos-pases'
@@ -145,8 +147,12 @@ with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors
         e.fade_settings.update(enabled=True,overlap=.35,**{'in':.2,'out':.35})
         e.folder_fades=[dict(folder=str(root),recursive=False,enabled=True,type='Publicidad',curve='linear',
                              overlap=.08,**{'in':.06,'out':.09})]
-    if a.case == 'pips-referencia':
+    if playlist_return:
         cfg['times'] = []
+        music = root/'lista.wav'
+        x = .23*np.sin(2*np.pi*683*np.arange(6*fs)/fs)
+        sf.write(music,np.column_stack((x,x)),fs)
+        w._playlist_replace([str(music)],None,w.deck_principal_list,announce=False)
     if receiver_recovery:
         cfg['times'].append(dict(cfg['times'][0], name='Pase tras el relevo', time='19:25:03'))
     if second_pass:
@@ -289,10 +295,25 @@ with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors
                 deck=getattr(w,'_publicidad_playing_deck',None)
                 print('Estado final',runtime.state,'en curso',runtime.current,'token real',getattr(deck,'_play_token',None))
         pump(.55)
-        assert receiver.automatic_active and receiver.enabled and links==([0,1] if second_receiver else [0]),(receiver,links)
+        assert receiver.automatic_active is (not pips_normal) and receiver.enabled and links==([0,1] if second_receiver else [0]),(receiver,links)
+        with lock:
+            before_retake = sum(len(block) for block in heard)
+        if playlist_return:
+            # Only this new scheduled event, not elapsed time, restores audio.
+            later = clock[0].replace(microsecond=0) + dt.timedelta(seconds=1)
+            e.scheduled_events=[dict(name='Nueva recepción',action='Activar recepción remota',param='1',kind='Normal',
+                                     immediate=True,schedules=[dict(days=[later.weekday()],time=later.time().isoformat())])]
+            clock[0]=later; w._on_clock_tick(); pump(.5)
+            assert receiver.automatic_active and receiver.enabled and links==[0]
+            with lock:
+                retaken = np.concatenate(heard)[before_retake:]
+            assert len(retaken) >= .25 * fs
+            window = retaken[-round(.2*fs):]
+            t_retaken = np.arange(len(window))/fs
+            assert 2*abs(np.mean(window*np.exp(2j*np.pi*317*t_retaken))) > .10, 'no volvió PCM con la nueva activación'
         if connection_tone:
             assert (0,'disconnect',0) in w._remote_event_tones
-        with lock: pcm=np.concatenate(heard)
+        with lock: pcm=np.concatenate(heard)[:before_retake]
         n=round(fs*.01); t=np.arange(n)/fs
         basis=np.array([f(2*np.pi*hz*t) for hz in (317,683,1000) for f in (np.sin,np.cos)]).T
         fit=pcm[:len(pcm)//n*n].reshape(-1,n)@np.linalg.pinv(basis).T
@@ -385,7 +406,16 @@ with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors
                 assert not any(runtime_states), 'el pase que caduca nunca debe ocupar el runtime'
             if pips_collision or second_receiver:
                 assert first_after_pips=='No hay publicidad pendiente',first_after_pips
-            if a.case in ('retardado','sin-cunas','tarde','pips-mismo-segundo','pips-referencia') or (a.case=='otro-receptor-25' and not a.witness_activation_first):
+            if pips_normal:
+                assert len(remote) >= 25 and remote[-1] <= bursts[0][0] + 2
+                if playlist_return:
+                    assert len(ads) >= 150 and 0 <= ads[0] - bursts[-1][-1] <= 12
+                    print('PASS reloj normal: seis pitidos, lista, sin retorno hasta nuevo evento; un enlace',flush=True)
+                elif second_pass:
+                    assert len(ads)>=43 and ads[0]>bursts[-1][-1] and inside<=2
+                elif a.case=='pips-mismo-segundo':
+                    assert not len(ads)
+            elif a.case in ('retardado','sin-cunas','tarde') or (a.case=='otro-receptor-25' and not a.witness_activation_first):
                 assert not len(ads) and len(remote)>110
             else:
                 assert len(ads)>=43 and len(remote)>85 and inside<=2 and remote[0]<ads[0]-10 and remote[-1]>ads[-1]+10

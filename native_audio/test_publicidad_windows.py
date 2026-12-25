@@ -26,7 +26,7 @@ class PublicidadWindows(unittest.TestCase):
         script = root / 'packaging' / 'diagnostics' / 'publicidad-receptor-pcm.py'
         scenarios = [
             ('receptor-por-tono-25',), ('pips-mismo-segundo',), ('pips-y-dos-pases',),
-            ('pips-superpuestos',), ('otro-receptor-y-pase',), ('tarde',), ('bloque-secuencia-25',),
+            ('pips-superpuestos',), ('pips-referencia',), ('otro-receptor-y-pase',), ('tarde',), ('bloque-secuencia-25',),
             ('planificador-previo', '--delete-before-25', '--follow-55'),
             ('monitor-manual-25', '--capture-master'),
             ('monitor-manual-25', '--programme-monitor-muted', '--raw-encoder'),

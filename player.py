@@ -30,6 +30,7 @@ def _enter_audio_mmcss():
         return None
 
 import numpy as np
+from silence_margin import silence_margin_ms, silence_margin_frames, silence_threshold_for
 from fade_handoff import preferred_audible_anchor
 from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, process_deck_audio, virtual_tone, time_pips, decode_pcm16le, NativeBlockingOutput, NativeTrackReader, NativeHipTrack, DeckTimeline, stop_ffmpeg
 from audio_buffer import normalize_local_playback_buffer_ms
@@ -811,6 +812,14 @@ class DeckSignalBridge(QObject):
     transition_ready = Signal(int, int)
 
 
+
+def audible_edge(data, threshold, *, tail=False):
+    """Refine only the detected boundary window when the padding is zero."""
+    indices = np.flatnonzero(np.any(np.abs(data[:, :2]) >= threshold, axis=1))
+    if not len(indices):
+        return len(data) if tail else 0
+    return int(indices[-1] + 1 if tail else indices[0])
+
 class AudioPlayerDeck:
     """Motor de reproducción independiente por canal (Principal, Sintonías, Auxiliar)."""
 
@@ -916,6 +925,10 @@ class AudioPlayerDeck:
         if preview_processor is not None and (engine is not None or send_to_broadcast or device_id is None or device_id < 0):
             raise ValueError("El Procesor de prueba solo admite una salida de preescucha independiente")
         stop_requested = threading.Event()
+        margin_ms = silence_margin_ms(getattr(engine, "fade_settings", {})) if trim_silence else 0
+        if trim_silence:
+            folder_rule = getattr(engine, "folder_rule", None)
+            silence_db = silence_threshold_for(folder_rule(file_path) if callable(folder_rule) else None, silence_db)
         configured_fade_out = float(fade_out)
         configured_advance = float(overlap if handoff_cue_advance is None else handoff_cue_advance)
         with self._stream_lock:
@@ -1058,9 +1071,17 @@ class AudioPlayerDeck:
                                 if my_token != self._play_token or stop_requested.is_set():
                                     return
                                 if last is not None:
-                                    margin = int(samplerate * .03)
+                                    margin = silence_margin_frames(samplerate, margin_ms)
+                                    region_end = min(last_frame, last + window)
+                                    if margin_ms == 0:
+                                        candidate.seek(first)
+                                        leading = candidate.read(min(window, last_frame - first), dtype="float32", always_2d=True)
+                                        candidate.seek(last)
+                                        trailing = candidate.read(region_end - last, dtype="float32", always_2d=True)
+                                        first = first + audible_edge(leading, threshold)
+                                        region_end = last + audible_edge(trailing, threshold, tail=True)
                                     first_frame = max(0, first - margin)
-                                    last_frame = min(last_frame, last + window + margin)
+                                    last_frame = min(last_frame, region_end + margin)
                             scanner = None
                         trim_origin_seconds = first_frame / samplerate
                         candidate.seek(first_frame)
@@ -1104,7 +1125,7 @@ class AudioPlayerDeck:
                     if not len(data):
                         raise RuntimeError('Archivo sin audio')
                     if trim_silence and len(data):
-                        # Analizar ventanas de 10 ms, conservando 30 ms de margen.
+                        # Analizar ventanas de 10 ms y conservar el margen configurado.
                         window = max(1, int(samplerate * .01))
                         threshold = 10.0 ** (float(silence_db) / 20.0)
                         def audible(start):
@@ -1120,10 +1141,14 @@ class AudioPlayerDeck:
                                 if my_token != self._play_token or stop_requested.is_set():
                                     return
                                 last -= window
-                            margin = int(samplerate * .03)
+                            margin = silence_margin_frames(samplerate, margin_ms)
+                            region_end = min(len(data), last + window)
+                            if margin_ms == 0:
+                                first = first + audible_edge(data[first:first + window], threshold)
+                                region_end = last + audible_edge(data[last:region_end], threshold, tail=True)
                             trim_start = max(0, first - margin)
                             trim_origin_seconds = trim_start / samplerate
-                            data = data[trim_start:min(len(data), last + window + margin)]
+                            data = data[trim_start:min(len(data), region_end + margin)]
     
                     if samplerate != native_sr:
                         data = resample_stereo(data, samplerate, native_sr)

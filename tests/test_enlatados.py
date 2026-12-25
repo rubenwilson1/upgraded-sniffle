@@ -4,6 +4,22 @@ from enlatados import apply_live_order, inventory, live_inventory, make_times
 
 
 class ProgramasEnlatados(unittest.TestCase):
+    def test_programme_date_exclusion_neither_moves_weekly_order_nor_stops_another_show(self):
+        from datetime import datetime
+        from enlatados import due, elapsed_passes, positions, settings
+        monday = datetime(2026,12,14,12)
+        next_monday = monday.replace(day=21)
+        show = dict(id='one',name='Uno',files=['one.wav'],excluded_dates=['12-14'],
+                    schedule_groups=[dict(weekdays=[1],hours='12,13',minutes='0',seconds='0')],
+                    dated_schedule_groups=[dict(date='2026-12-14',hours='12',minutes='0',seconds='0')])
+        second = dict(show,id='two', name='Dos', excluded_dates=[])
+        saved = settings(dict(programmes=[show,second]))
+        self.assertEqual([row[1]['id'] for row in due(saved,[monday],monday)],['two'])
+        self.assertEqual([(row[1]['id'],row[2]) for row in due(saved,[next_monday],next_monday)], [('one',0),('two',0)])
+        self.assertEqual(positions(show),positions(second))
+        self.assertEqual(elapsed_passes(saved,show,next_monday),[])
+        self.assertEqual([at for at,_ in elapsed_passes(saved,second,next_monday)],[monday])
+
     def test_hand_ordered_h_show_keeps_thursday_after_wednesday(self):
         names = [f'{day} {number}.mp3' for day in ('lunes','martes','miércoles','jueves','viernes') for number in (1,2)]
         current = sorted(names)

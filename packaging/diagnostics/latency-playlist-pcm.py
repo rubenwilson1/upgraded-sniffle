@@ -20,6 +20,7 @@ p.add_argument('route', choices=('principal', 'sintonias', 'sintonias-principal'
 p.add_argument('--in', dest='fade_in', type=float, default=0.)
 p.add_argument('--curve', choices=('linear','fast','log','power','smooth'), default='linear')
 p.add_argument('--silence-db', type=int)
+p.add_argument('--test-trim-edges', action='store_true', help='verify zero margin and folder threshold in encoder PCM')
 p.add_argument('--fade-on-stop', action='store_true')
 p.add_argument('--out', type=float, required=True)
 p.add_argument('--overlap', type=float, required=True)
@@ -96,6 +97,13 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
         edge0=.18*rng.standard_normal(length)
         x1=.29*np.sin(2*np.pi*317*t); x1[:length]+=edge0; x1[-length:]+=edge1
         x2=.29*np.sin(2*np.pi*1031*t); x2[:length]+=edge2
+        if a.test_trim_edges:
+            assert a.route == 'principal' and a.folder_type and a.silence_db == -20 and not a.fade_in
+            # Deliberate non-window-aligned edges. Main signal peaks above
+            # both thresholds; quiet opening only clears the folder threshold.
+            x1[-round(.237 * fs):] = 0
+            x2[:round(.213 * fs)] = 0
+            x2[round(.213 * fs):round(.413 * fs)] *= .14
         for file,x in ((first,x1),(second,x2),(spare,-x2)):
             sf.write(file,np.column_stack((x,x)),fs)
         if a.music_cue is not None:
@@ -115,6 +123,9 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
                                trim_silence=a.silence_db is not None, silence_db=a.silence_db or -50, fade_on_stop=a.fade_on_stop)
         if a.folder_type:
             e.folder_fades=[dict(folder=str(folder),name='Regla de ensayo',type=a.folder_type,recursive=True,enabled=True,**{'in':0.,'out':a.out,'overlap':a.overlap})]
+        if a.test_trim_edges:
+            e.fade_settings['silence_margin_ms'] = 0
+            e.folder_fades[0]['silence_db'] = -45
         w._playlist_replace([str(first),str(second),str(spare)] if a.route=='principal' else [str(first),str(spare)],None,w.deck_principal_list,announce=False)
         if a.route=='sintonias-principal':
             w.deck_sintonias_list.set_tracks([(str(first),'Synthetic start')]); w.deck_sintonias_list.setCurrentRow(0)
@@ -220,6 +231,18 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
             runs=np.flatnonzero(np.diff(np.r_[False,level>.04,False])).reshape(-1,2)
             return next((int(lo),int(hi)) for lo,hi in runs if hi-lo>=8)
         old_on,old_off=track_run(0); new_on,new_off=track_run(1)
+        if a.test_trim_edges:
+            # Use the actual captured stream, not estimated duration. Inspect
+            # the quiet section separately so a lost soft intro cannot pass.
+            strong = np.flatnonzero(levels[:,1] > .12)[0]
+            floor = np.flatnonzero((levels[:,1] > .015) & (levels[:,1] < .065))
+            quiet = floor[(floor >= old_off - 15) & (floor < strong)]
+            assert len(quiet) >= 16, (quiet, old_off, new_on, trace)
+            gap_ms = (int(quiet[0]) - old_off) * 10
+            assert -max(40, round(a.overlap * 1000) + 20) <= gap_ms <= 40, (gap_ms, old_off, quiet, trace)
+            print('PASS recorte en PCM de Lista Principal: pausas de origen de 237/213 ms; distancia entre tonos',
+                  gap_ms, 'ms, introducción suave preservada', len(quiet)*10, 'ms', flush=True)
+            sys.exit(0)
         if a.ready and not a.change_queue and a.overlap>0:
             assert not any(z[0]=='open' and '_run' in z[3] for z in trace),trace
         def locate(marker,lo,hi):

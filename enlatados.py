@@ -191,6 +191,79 @@ def dated_match(rule_day, civil_day):
     return rule_day == civil_day if isinstance(rule_day,date) else rule_day == (civil_day.month,civil_day.day)
 
 
+
+def same_folder(first, second):
+    """Trailing separators and . spellings do not change the selected root."""
+    return (isinstance(first, str) and isinstance(second, str) and bool(first and second)
+            and os.path.normcase(os.path.abspath(first)) == os.path.normcase(os.path.abspath(second)))
+
+
+def programme_excluded(show, when):
+    for raw in show.get('excluded_dates', ()):
+        try:
+            day = validity_date(raw)
+        except (ValueError, TypeError):
+            continue
+        if day is not None and dated_match(day, when.date()):
+            return True
+    return False
+
+
+def _occurrence_position(show, at, explicit, slots):
+    clock = at.time().replace(microsecond=0)
+    matched = [(isinstance(day,date), row) for day,times,row in explicit
+               if dated_match(day, at.date()) and clock in times]
+    if matched:
+        most_specific = max(fixed for fixed,_ in matched)
+        selected = [row for fixed,row in matched if fixed == most_specific]
+        return selected[0] if len(selected) == 1 else {'conflict': True}
+    return slots.get((at.weekday(), clock))
+
+
+def selected_pass(config, show, at):
+    from programme_exclusions import excluded
+    if not enabled(show) or programme_excluded(show, at) or excluded(at, config['exclusions']):
+        return None
+    return _occurrence_position(show, at, tuple(dated_positions(show)),
+                                {key:i for i,key in enumerate(positions(show))})
+
+
+def elapsed_passes(config, show, now):
+    """Dated passes only: a changing weekly slot is not a historic file binding."""
+    from programme_exclusions import excluded
+    if not enabled(show):
+        return []
+    explicit = tuple(dated_positions(show))
+    stamps = set()
+    for day, clocks, _ in explicit:
+        for clock in clocks:
+            if isinstance(day, date):
+                at = datetime.combine(day, clock, tzinfo=now.tzinfo)
+                if at < now:
+                    stamps.add(at)
+                continue
+            # An annually repeated February 29 has gaps of up to eight years.
+            for year in range(now.year, max(0, now.year-9), -1):
+                try:
+                    at = datetime.combine(date(year,*day), clock, tzinfo=now.tzinfo)
+                except ValueError:
+                    continue
+                if at < now:
+                    stamps.add(at)
+                    break
+    return [(at, _occurrence_position(show, at, explicit, {})) for at in sorted(stamps, reverse=True)
+            if not programme_excluded(show, at) and not excluded(at,config['exclusions'])]
+
+
+def exact_audio_pass(show, position, *, folder_monitor=None):
+    """A replay may never replace a past pass with a new random/RSS choice."""
+    source = programme_source(show)
+    if (position is None or source == 'podcasts'
+            or (source == 'folder' and show.get('folder_mode') != 'ordered'
+                and not (isinstance(position,dict) and position.get('folder_file')))):
+        return None, 'este pase no tiene un archivo concreto asignado'
+    return media(show, position, folder_monitor=folder_monitor)
+
 def due(config, stamps, now):
     from programme_exclusions import excluded
     if not config.get('programmes') or excluded(now,config['exclusions']):
@@ -202,20 +275,11 @@ def due(config, stamps, now):
         slots = {key:i for i,key in enumerate(positions(show))}
         explicit = tuple(dated_positions(show))
         for at in set(stamps):
-            if excluded(at,config['exclusions']):
+            if excluded(at,config['exclusions']) or programme_excluded(show,at) or programme_excluded(show,now):
                 continue
-            clock = at.time().replace(microsecond=0)
-            matched = [(isinstance(day,date),row) for day,times,row in explicit
-                       if dated_match(day,at.date()) and clock in times]
-            if matched:
-                most_specific = max(fixed for fixed,_ in matched)
-                named = [row for fixed,row in matched if fixed == most_specific]
-                # Never play two blocks or guess between conflicting saved rows.
-                occurrences.append((at,show,named[0] if len(named)==1 else {'conflict': True}))
-            else:
-                slot = slots.get((at.weekday(),clock))
-                if slot is not None:
-                    occurrences.append((at,show,slot))
+            position = _occurrence_position(show, at, explicit, slots)
+            if position is not None:
+                occurrences.append((at,show,position))
     return sorted(occurrences, key=lambda row:row[0])
 
 
@@ -238,7 +302,7 @@ def upcoming_downloads(config, now, end):
             clocks.update(at for when,values,_ in explicit if dated_match(when,day) for at in values)
             for at in sorted(clocks):
                 stamp = datetime.combine(day,at,tzinfo=now.tzinfo)
-                if now < stamp <= end and not excluded(stamp,config['exclusions']):
+                if now < stamp <= end and not excluded(stamp,config['exclusions']) and not programme_excluded(show, stamp):
                     names.add(item[1])
                     yield dict(name=show['name'],action=RSS,param=item[1],podcast_download=True)
                     break
@@ -283,7 +347,7 @@ def selected_folder_audio(show, name):
 def same_programme_for_pending(first, second):
     """Choosing a one-time next file must not cancel a pending/sounding pass."""
     def authored(row):
-        return {key: value for key, value in row.items() if key not in ('next_folder_file','enabled')}
+        return {key: value for key, value in row.items() if key not in ('next_folder_file','enabled','excluded_dates')}
     return authored(first) == authored(second)
 
 
@@ -296,20 +360,19 @@ def media(show, slot, *, choose=None, folder_monitor=None):
     if scheduled_date is not None:
         if scheduled_date.get('conflict'):
             return None,'hay más de un archivo asignado a la misma fecha y hora'
-        if ((scheduled_date.get('folder_file') and (source != 'folder' or show.get('folder_mode') != 'ordered'))
+        if ((scheduled_date.get('folder_file') and source != 'folder')
                 or (scheduled_date.get('fixed_file') and source != 'files')):
             return None,'la fuente guardada para la fecha ya no está configurada'
     if source == 'folder':
+        if scheduled_date is not None and (scheduled_date.get('folder_file') or show.get('folder_mode') == 'ordered'):
+            selected = scheduled_date.get('folder_file')
+            if folder_monitor and selected:
+                selected = folder_monitor.resolve(show['folder'],selected) or selected
+            match = (same_folder(scheduled_date.get('folder'), show['folder']) and selected_folder_audio(show,selected))
+            return (match,None) if match else (None,'no está disponible el archivo asignado a la fecha')
         if show.get('folder_mode') == 'ordered':
             order = (folder_monitor.ordered(show['folder'],show.get('folder_order',[])) if folder_monitor
                      else unique_files(show.get('folder_order',[])))
-            if scheduled_date is not None:
-                selected = scheduled_date.get('folder_file')
-                if folder_monitor and selected:
-                    selected = folder_monitor.resolve(show['folder'],selected) or selected
-                match = (scheduled_date.get('folder') == show['folder'] and
-                         selected_folder_audio(show,selected))
-                return (match,None) if match else (None,'no está disponible el archivo asignado a la fecha')
             if not 0 <= slot < len(order):
                 return None, 'no hay archivo colocado para este horario'
             match = selected_folder_audio(show,order[slot])

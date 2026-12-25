@@ -70,6 +70,7 @@ from native_mixer import mix_add as native_mix_add, resample_stereo as native_re
 from remote_audio import (RemoteAudioRouter, REMOTE_BUFFER_DEFAULT_MS, normalize_remote_buffer_ms,
                           effective_remote_silence)
 from ddns_service import DdnsService
+from silence_margin import add_silence_margin_control, add_folder_silence_threshold
 from autointro_duck import AutoIntroDuck, autointro_music_level
 from audio_diagnostics import AudioDiagnostics, native_drain
 from update_cleanup import UPDATE_PREFIX, cleanup_download, windows_update_script
@@ -7346,6 +7347,10 @@ class AudioSettingsDialog(QDialog):
                 threshold.setSuffix(" dBFS")
                 fields["silence_db"] = threshold
                 form.addRow("Umbral de silencio", threshold)
+                margin = add_silence_margin_control(form, fields, settings)
+                for widget in (margin, threshold):
+                    widget.setEnabled(trim.isChecked())
+                    trim.toggled.connect(widget.setEnabled)
                 self.folder_fade_rules = [dict(rule) for rule in self.engine.folder_fades]
                 button = QPushButton("Fundidos personalizados por carpetas...")
                 button.clicked.connect(self._folder_fades_dialog)
@@ -8007,6 +8012,8 @@ class AudioSettingsDialog(QDialog):
             exclude_silence = QCheckBox("Excluir detector de silencio")
             exclude_silence.setChecked(old.get("exclude_silence", False))
             form.addRow(exclude_silence)
+            inherit_threshold, folder_threshold = add_folder_silence_threshold(
+                form, old, self.fade_fields["silence_db"].value(), exclude_silence)
             fields = {}
             default_out = self.fade_fields["out"].value()
             old_out = folder_fade_seconds(old, default_out)
@@ -8047,6 +8054,10 @@ class AudioSettingsDialog(QDialog):
             rule = dict(old, name=name.text().strip(), folder=os.path.abspath(folder.text().strip()),
                         recursive=recursive.isChecked(), enabled=enabled.isChecked(),
                         type=kind.currentText(), exclude_silence=exclude_silence.isChecked())
+            if inherit_threshold.isChecked():
+                rule.pop("silence_db", None)
+            else:
+                rule["silence_db"] = folder_threshold.value()
             rule["in"] = fields["in"].value()
             if index < 0 or output != shown_out:
                 # Keep old unequal values available for a rollback when the user
@@ -10058,6 +10069,52 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         label = "Lanzando programa enlatado: " if only_enlatados else "Ejecutando evento pendiente: "
         accessibility.speak_player(label + ev.get("name", ""), interrupt=True)
+
+    def _choose_elapsed_enlatado(self):
+        import enlatados
+        from enlatados_ui import PassReplayDialog
+        config = enlatados.settings(self.audio_engine.system_settings.get('enlatados'))
+        dialog = PassReplayDialog(self, config, native_clock.now(), self._enlatados_folder_monitor())
+        try:
+            if dialog.exec() == QDialog.Accepted:
+                self._run_elapsed_enlatado(*dialog.selection)
+        finally:
+            dialog.deleteLater()
+
+    def _run_elapsed_enlatado(self, show_id, stamp, expected_path):
+        import enlatados
+        show = None
+        now = native_clock.now()
+        config = enlatados.settings(self.audio_engine.system_settings.get('enlatados'))
+        matches = [entry for entry in config['programmes'] if entry.get('id') == show_id]
+        if len(matches) == 1 and stamp < now:
+            show = matches[0]
+        if show is None:
+            accessibility.speak_player('El pase seleccionado ya no está disponible.', interrupt=True)
+            return
+        position = enlatados.selected_pass(config, show, stamp)
+        result, reason = enlatados.exact_audio_pass(show, position, folder_monitor=self._enlatados_folder_monitor())
+        if not isinstance(position, dict) or result != (enlatados.AUDIO, expected_path):
+            accessibility.speak_player('No se ejecutó el pase: ' + (reason or 'el archivo asignado ha cambiado'), interrupt=True)
+            return
+        if (self._automatic_time_is_playing() or self._protected_hourly_in_progress()
+                or getattr(getattr(self,'_publicidad_runtime',None),'state',None) is not None):
+            accessibility.speak_player('Espera a que termine la señal horaria o el bloque de publicidad.', interrupt=True)
+            return
+        for queue in (self._pending_scheduled_events,self._dtmf_events,self._blocked_events):
+            for pending in list(queue):
+                if pending.get('_enlatado_stamp') == stamp and pending.get('_enlatado_show',{}).get('id') == show_id:
+                    queue.remove(pending)
+        event = dict(name=show['name'], action=result[0], param=result[1], kind='Normal', event_metadata=True,
+                     _manual_dispatch=True, _enlatado_show=show, _enlatado_stamp=stamp, _enlatado_position=position,
+                     _enlatado_exact_replay=True, immediate=False)
+        if self.relay_live:
+            self._dtmf_active = True
+            self.relay.local_break.set()
+            self.audio_engine.master_bus.clear_source('relay')
+            self._execute_scheduled_event(event)
+        else:
+            self._execute_immediate_event(event)
 
     def _toggle_manual_ducking(self):
         self.audio_engine.manual_ducking = not self.audio_engine.is_ducking_needed()
@@ -13464,6 +13521,13 @@ class RadioAutomationMainWindow(QMainWindow):
         return bool(state and state[0].is_playing and state[0]._play_token == state[1])
 
     def _end_relay_for_exclusive_clock(self):
+        # A normal clock cuts the programme take, not the physical receiver
+        # connection or its independent manual monitoring. No old tone/fade
+        # callback may put that take back on air after the clock.
+        bus = self.audio_engine.master_bus
+        router = getattr(bus, "remote_audio", None)
+        if router is not None and any(receiver.automatic_active for receiver in router.receivers):
+            self._cancel_remote_event_playback()
         if not self.relay_live or self.relay.detector is not None:
             return
         self.relay_live = False
@@ -16563,6 +16627,7 @@ class RadioAutomationMainWindow(QMainWindow):
         play_enlatado.triggered.connect(lambda: self._run_if_main_active_and_not_typing(
             lambda: self._run_first_pending(require_focus=False, only_enlatados=True)))
         menu_tools.addAction(play_enlatado)
+        menu_tools.addAction(QAction("Ejecutar un pase enlatado por fecha…", self, triggered=self._choose_elapsed_enlatado))
         menu_tools.addAction(QAction("Recepciones de audio remoto...", self, triggered=self._manage_remote_receptions))
         menu_tools.addAction(QAction("Fuentes del servidor de audio remoto...", self, triggered=self._manage_remote_sources))
         menu_tools.addAction(QAction("Datos del servidor de audio remoto...", self, triggered=self._show_remote_server_identity))
@@ -18168,6 +18233,9 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         show = event.get('_enlatado_show')
         if show is None:
             return event
+        position = event.get('_enlatado_position')
+        if isinstance(position, dict) and (position.get('folder_file') or position.get('fixed_file')):
+            return None if event.get('_enlatado_no_default') else event
         if not show.get('next_folder_file'):
             return None if event.get('_enlatado_no_default') else event
         import enlatados
@@ -18212,7 +18280,8 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 continue
             if show.get('next_folder_file') and consumed is None:
                 consumed = self._enlatados_next_consumed()
-            selection = enlatados.next_folder_selection(show, (consumed or {}).get(show['id']))
+            bound = isinstance(position,dict) and (position.get('folder_file') or position.get('fixed_file'))
+            selection = None if bound else enlatados.next_folder_selection(show, (consumed or {}).get(show['id']))
             if media is None and selection is None:
                 logging.getLogger("programme").warning("Programa enlatado %s: pase %s omitido, %s",
                     show['name'], at.strftime('%H:%M:%S'), reason)
@@ -18238,11 +18307,18 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         config = enlatados.settings(self.audio_engine.system_settings.get('enlatados'))
         show = event['_enlatado_show']
         now = native_clock.now()
-        still_saved = any(enlatados.enabled(row) and enlatados.same_programme_for_pending(row, show)
-                          for row in config['programmes'])
-        if not still_saved or excluded(now, config['exclusions']) or excluded(event['_enlatado_stamp'], config['exclusions']):
+        current_show = next((row for row in config['programmes']
+                            if enlatados.enabled(row) and enlatados.same_programme_for_pending(row,show)),None)
+        stamp = event['_enlatado_stamp']
+        manual = event.get('_enlatado_exact_replay')
+        if (current_show is None or excluded(stamp,config['exclusions']) or enlatados.programme_excluded(current_show,stamp)
+                or (not manual and (excluded(now,config['exclusions']) or enlatados.programme_excluded(current_show,now)))):
             logging.getLogger("programme").warning("Programa enlatado %s: pase descartado por cambio o exclusión", show['name'])
             return False
+        if manual:
+            position = enlatados.selected_pass(config,current_show,stamp)
+            selected,_ = enlatados.exact_audio_pass(current_show,position,folder_monitor=self._enlatados_folder_monitor())
+            return isinstance(position,dict) and selected == (enlatados.AUDIO,event['param'])
         path = event.get('param', '')
         if (event.get('action') == enlatados.AUDIO and not event.get('_podcast_fade_feed')
                 and not os.path.isfile(path)):
@@ -18337,36 +18413,41 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
 
     def _show_settings_dialog(self):
         # Yield the interpreter more frequently while constructing the large Qt dialog.
-        previous_switch_interval = sys.getswitchinterval()
+        dialog = None
         try:
-            sys.setswitchinterval(min(previous_switch_interval, 0.001))
-            started = time.perf_counter()
-            dialog = AudioSettingsDialog(self)
-            logging.getLogger(__name__).info("Construcción de opciones: %.3fs", time.perf_counter() - started)
-            accepted = dialog.exec() == QDialog.Accepted
+            previous_switch_interval = sys.getswitchinterval()
+            try:
+                sys.setswitchinterval(min(previous_switch_interval, 0.001))
+                started = time.perf_counter()
+                dialog = AudioSettingsDialog(self)
+                logging.getLogger(__name__).info("Construcción de opciones: %.3fs", time.perf_counter() - started)
+                accepted = dialog.exec() == QDialog.Accepted
+            finally:
+                sys.setswitchinterval(previous_switch_interval)
+            if accepted:
+                previous_tones = json.dumps(self.audio_engine.tone_detector_settings, sort_keys=True)
+                previous_line_devices = tuple(getattr(audio_config, f"line{i}_device_id", -1) for i in range(1, INPUT_COUNT + 1))
+                if not dialog.save_settings(self.audio_engine, playlist_items=self._get_playlist_items()):
+                    return
+                current_line_devices = tuple(getattr(audio_config, f"line{i}_device_id", -1) for i in range(1, INPUT_COUNT + 1))
+                if previous_tones != json.dumps(self.audio_engine.tone_detector_settings, sort_keys=True) or previous_line_devices != current_line_devices:
+                    self._start_tone_detector()
+                self._configure_update_timer()
+                deck = self.audio_engine.player_principal
+                if deck.is_playing and not self._hidden_event_active() and not self.relay_live:
+                    is_time = getattr(self, "_time_fade_token", None) == (deck, deck._play_token)
+                    fades = self.audio_engine.time_fades if is_time else self.audio_engine.fades_for(deck.current_track)
+                    if not is_time and self.audio_engine.folder_rule(deck.current_track) is None:
+                        origin = getattr(self, '_current_fade_origin', '')
+                        rule = self.audio_engine.folder_rule(origin) if origin else None
+                        if rule is not None:
+                            fades = self.audio_engine.fades_with_folder_rule(rule)
+                    self._current_track_fades = dict(fades)
+                    deck.fade_curve = fades.get("curve", self.audio_engine.fade_settings.get("curve", "linear"))
+                    deck.fade_parameters = tuple(float(fades[k]) if fades["enabled"] else 0.0 for k in ("in", "out", "overlap"))
         finally:
-            sys.setswitchinterval(previous_switch_interval)
-        if accepted:
-            previous_tones = json.dumps(self.audio_engine.tone_detector_settings, sort_keys=True)
-            previous_line_devices = tuple(getattr(audio_config, f"line{i}_device_id", -1) for i in range(1, INPUT_COUNT + 1))
-            if not dialog.save_settings(self.audio_engine, playlist_items=self._get_playlist_items()):
-                return
-            current_line_devices = tuple(getattr(audio_config, f"line{i}_device_id", -1) for i in range(1, INPUT_COUNT + 1))
-            if previous_tones != json.dumps(self.audio_engine.tone_detector_settings, sort_keys=True) or previous_line_devices != current_line_devices:
-                self._start_tone_detector()
-            self._configure_update_timer()
-            deck = self.audio_engine.player_principal
-            if deck.is_playing and not self._hidden_event_active() and not self.relay_live:
-                is_time = getattr(self, "_time_fade_token", None) == (deck, deck._play_token)
-                fades = self.audio_engine.time_fades if is_time else self.audio_engine.fades_for(deck.current_track)
-                if not is_time and self.audio_engine.folder_rule(deck.current_track) is None:
-                    origin = getattr(self, '_current_fade_origin', '')
-                    rule = self.audio_engine.folder_rule(origin) if origin else None
-                    if rule is not None:
-                        fades = self.audio_engine.fades_with_folder_rule(rule)
-                self._current_track_fades = dict(fades)
-                deck.fade_curve = fades.get("curve", self.audio_engine.fade_settings.get("curve", "linear"))
-                deck.fade_parameters = tuple(float(fades[k]) if fades["enabled"] else 0.0 for k in ("in", "out", "overlap"))
+            if dialog is not None:
+                dialog.deleteLater()
 
     def _focus_principal_list(self):
         if self.isVisible() and not self.isMinimized():

@@ -21,6 +21,7 @@ sync_folder = "--sync" in sys.argv
 planner_paused = "--planner-paused" in sys.argv
 autonomous_clocks = "--autonomous-clocks" in sys.argv
 dated_show = "--dated" in sys.argv
+replay = "--replay-date" in sys.argv
 live_delete = "--live-delete" in sys.argv
 live_pending = "--live-pending" in sys.argv
 live_once = "--live-once" in sys.argv
@@ -103,6 +104,44 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_erro
         with lock:
             assert sum(map(len,audio))>=fs//2
             audio.clear()
+        if replay:
+            from enlatados_ui import PassReplayDialog
+            from PySide6.QtWidgets import QDialog, QListWidget, QPushButton
+            row = e.system_settings['enlatados']['programmes'][0]
+            row['dated_schedule_groups'] = [dict(date='2026-12-14',hours=h,minutes='0',seconds='0',
+                folder=str(show_dir)+os.sep+'.',folder_file=path.name)
+                for h,path in zip(('12','13','14'),(paths[0],paths[3],paths[4]))]
+            # Other programmes' exclusions cannot affect H Show. The first
+            # two bindings have already passed; 14:00 is still in the future.
+            other = dict(row,id='other',name='Otro',excluded_dates=['2026-12-14'])
+            e.system_settings['enlatados']['programmes'].append(other)
+            fake_now[0] = dt.datetime(2026,12,14,13,8)
+            initial = json.dumps(e.system_settings['enlatados'],sort_keys=True)
+            original_list = w._get_playlist_items()
+            def select_in_real_dialog(dialog):
+                listing = dialog.findChild(QListWidget)
+                assert listing.count()==2 and '13:00:00' in listing.item(0).text()
+                assert paths[3].name in listing.item(0).text() and paths[0].name in listing.item(1).text()
+                dialog.show(); app.processEvents()
+                if os.environ.get('SRB_ENLATADOS_REPLAY_SCREENSHOT'):
+                    assert dialog.grab().save(os.environ['SRB_ENLATADOS_REPLAY_SCREENSHOT'])
+                run = next(b for b in dialog.findChildren(QPushButton) if b.text()=='Ejecutar este pase')
+                assert run.isEnabled(); run.click()
+                return dialog.result()
+            with patch.object(PassReplayDialog,'exec',select_in_real_dialog):
+                w._choose_elapsed_enlatado()
+            pump(.95)
+            assert initial==json.dumps(e.system_settings['enlatados'],sort_keys=True)
+            assert w._get_playlist_items()==original_list
+            with lock:
+                pcm=np.concatenate(audio)
+            n=round(fs*.01); t=np.arange(n)/fs
+            basis=np.array([fn(2*np.pi*f*t) for f in freqs for fn in (np.sin,np.cos)]).T
+            bands=np.linalg.norm((pcm[:len(pcm)//n*n].reshape(-1,n)@np.linalg.pinv(basis).T).reshape(-1,len(freqs),2),axis=2)
+            durations=[int((bands[:,i]>.07).sum())*10 for i in range(len(freqs))]
+            assert 490 <= durations[3] <= 550 and max(durations[i] for i in (0,1,2,4)) <= 10, durations
+            print('PASS PCM Enlatados pase vencido: solo archivo de las 13; playlist y futuros horarios intactos',durations,flush=True)
+            raise SystemExit(0)
         if autonomous_clocks:
             w._toggle_scheduler_pause()
             assert e.scheduler_paused
