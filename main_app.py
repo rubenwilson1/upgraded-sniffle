@@ -11616,20 +11616,34 @@ class RadioAutomationMainWindow(QMainWindow):
             next_path = self._preload_playlist_item(next_item, next_raw) or next_raw
         else:
             next_path = None
-        if next_path and not self._offer_playlist_audio(next_path) and not next_path.lower().endswith('.rot'):
+        offer = self._offer_principal_playlist_audio if not queue or queue[0][0] == 1 else self._offer_playlist_audio
+        if next_path and not offer(next_path) and not next_path.lower().endswith('.rot'):
             threading.Thread(target=preload_audio_file, args=(next_path, {"low": 8, "balanced": 16, "high": 32, "aggressive": 32}[audio_config.performance_profile]), daemon=True).start()
         if e.track_type(track_text) == "Música":
             encoder_manager.update_music_metadata(os.path.splitext(os.path.basename(track_text))[0])
         self._refresh_playlist_schedule()
 
-    def _offer_playlist_audio(self, path, *, allow_mp3=False, streaming=False, formats=None):
+    def _offer_principal_playlist_audio(self, path):
+        # Ordinary songs usually exceed the decoded PCM budget. For a local MP3,
+        # warm a bounded compressed copy and consume its reader at transition.
+        # A detached reader does not keep the original file open on Windows.
+        from scheduled_audio_prep import safe_local_audio
+        if safe_local_audio(path, formats={'.mp3'}):
+            return self._offer_playlist_audio(path, allow_mp3=True, streaming=True,
+                                              detached=True, formats={'.mp3'})
+        return self._offer_playlist_audio(path)
+
+    def _offer_playlist_audio(self, path, *, allow_mp3=False, streaming=False, formats=None, detached=False):
         from scheduled_audio_prep import ScheduledAudioPrep, safe_local_audio
         if not safe_local_audio(path, allow_mp3=allow_mp3, formats=formats):
             return False
         cache = getattr(self, '_playlist_audio_prep', None)
         if cache is None:
             cache = self._playlist_audio_prep = ScheduledAudioPrep()
-        cache.offer(path, allow_mp3=allow_mp3, streaming=streaming, formats=formats)
+        if detached:
+            cache.offer_detached(path, formats=formats)
+        else:
+            cache.offer(path, allow_mp3=allow_mp3, streaming=streaming, formats=formats)
         return True
 
     def _hourly_pcm_release(self, voice, token, spare, overlap):
@@ -11839,10 +11853,11 @@ class RadioAutomationMainWindow(QMainWindow):
             fade_in, fade_out, _ = secondary.fade_parameters
             secondary.fade_parameters = (fade_in, fade_out, self._sintonias_return_overlap(secondary.current_track))
         if queue:
-            self._offer_playlist_audio(queue[0][1])
+            offer = self._offer_principal_playlist_audio if deck == 1 and queue[0][0] == 1 else self._offer_playlist_audio
+            offer(queue[0][1])
         elif deck == 1 and self.audio_engine.player_principal.is_playing and self.list_tracks.count() > 1 and self._playing_row >= 0:
             row = (self._playing_row + 1) % self.list_tracks.count()
-            self._offer_playlist_audio(self.list_tracks.get_item_path(self.list_tracks.item(row)))
+            self._offer_principal_playlist_audio(self.list_tracks.get_item_path(self.list_tracks.item(row)))
         elif deck == 2 and self.audio_engine.player_sintonias.is_playing and self.deck_sintonias_list.count() > 1:
             row = (getattr(self, '_secondary_playing_rows', {}).get(2, -1) + 1) % self.deck_sintonias_list.count()
             self._offer_playlist_audio(self.deck_sintonias_list.item(row).data(Qt.UserRole))

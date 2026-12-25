@@ -27,6 +27,7 @@ p.add_argument('--overlap', type=float, required=True)
 p.add_argument('--delay', type=float, default=0)
 p.add_argument('--duration', type=float, default=7., help='fixture length; keep above 0.5 s')
 p.add_argument('--cold', action='store_true')
+p.add_argument('--long-local-mp3', action='store_true', help='exercise the local playlist reader over its PCM budget')
 p.add_argument('--music-cue', type=float, help='verified cue in the disposable source file')
 p.add_argument('--cue-floor', type=float, default=0., help='protected boundary before which no overlap is allowed')
 p.add_argument('--emit-json', action='store_true', help='print a final JSON summary for Windows native tests')
@@ -70,7 +71,7 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
         getattr(w,timer).stop()
     encoder_manager.stop_auto_connect()
     if a.cold:
-        w._offer_playlist_audio = lambda *_: False
+        w._offer_playlist_audio = lambda *_, **__: False
         m.preload_audio_file = lambda *_: None
     lock=threading.Lock(); pcm=[]
     class Sink:
@@ -88,6 +89,9 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
         media = folder/'subcarpeta' if a.folder_subdir else folder
         media.mkdir(exist_ok=True)
         first, second, spare = media/'old.wav', media/'new.wav', media/'spare.wav'
+        if a.long_local_mp3:
+            second = second.with_suffix('.mp3')
+            m.audio_config.performance_profile = 'balanced'
         duration=a.duration
         t=np.arange(round(duration*fs))/fs
         length=round(.06*fs)
@@ -105,7 +109,13 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
             x2[:round(.213 * fs)] = 0
             x2[round(.213 * fs):round(.413 * fs)] *= .14
         for file,x in ((first,x1),(second,x2),(spare,-x2)):
+            if a.long_local_mp3 and file == second:
+                x = np.resize(x, 65 * fs)  # >16 MiB of decoded, stereo float32 PCM.
             sf.write(file,np.column_stack((x,x)),fs)
+            if a.long_local_mp3 and file == second:
+                info = sf.info(file)
+                assert info.frames * info.channels * 4 > 16 * 2**20
+                assert file.stat().st_size < 8 * 2**20
         if a.music_cue is not None:
             from fade_handoff import CUE_FILE_NAME, cue_for_path, load_verified_cues
             assert 0 < a.overlap < a.music_cue < duration
@@ -170,7 +180,14 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
                     delayed.add(thread)
                     time.sleep(a.delay)
             return original_open(path,*args,**kwargs)
-        with patch.object(player.sf,'SoundFile',open_file), patch.object(player.AudioPlayerDeck,'play_track',play):
+        from scheduled_audio_prep import ScheduledAudioPrep
+        preload = ScheduledAudioPrep._load
+        def prepare(path, **kwargs):
+            if a.long_local_mp3 and path == str(second):
+                trace.append(('prepare', second.name, round((time.monotonic()-t0)*1000), kwargs))
+            return preload(path, **kwargs)
+        with (patch.object(player.sf,'SoundFile',open_file), patch.object(player.AudioPlayerDeck,'play_track',play),
+              patch.object(ScheduledAudioPrep,'_load',staticmethod(prepare))):
             if a.route=='sintonias' and not a.manual:
                 w._priority_queue=[(2,str(spare if a.change_queue else second))]
             elif a.change_queue:
@@ -231,6 +248,15 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
             runs=np.flatnonzero(np.diff(np.r_[False,level>.04,False])).reshape(-1,2)
             return next((int(lo),int(hi)) for lo,hi in runs if hi-lo>=8)
         old_on,old_off=track_run(0); new_on,new_off=track_run(1)
+        if a.long_local_mp3:
+            gap = (new_on - old_off) * 10
+            opens = [z for z in trace if z[0] == 'open' and '_run' in z[3]]
+            prepared = [z for z in trace if z[0] == 'prepare' and z[3].get('detached_stream')]
+            if a.cold:
+                assert not prepared and opens and gap >= 150, (gap, trace)
+            else:
+                assert prepared and not opens and gap <= 70, (gap, trace)
+            print(f'PASS long local MP3 cold={a.cold}: gap_ms={gap}, queued={a.queued}', flush=True)
         if a.test_trim_edges:
             # Use the actual captured stream, not estimated duration. Inspect
             # the quiet section separately so a lost soft intro cannot pass.

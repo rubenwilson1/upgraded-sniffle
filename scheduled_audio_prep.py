@@ -137,23 +137,29 @@ class ScheduledAudioPrep:
     def offer(self, path, *, allow_mp3=False, streaming=False, formats=None):
         if not safe_local_audio(path, allow_mp3=allow_mp3, formats=formats):
             return False
-        return self._offer((path, streaming, None))
+        return self._offer((path, streaming, None, self._detached_stream))
+
+    def offer_detached(self, path, *, formats):
+        """Look ahead with a bounded compressed copy, without holding the source."""
+        if not safe_local_audio(path, formats=formats):
+            return False
+        return self._offer((path, True, None, True))
 
     def offer_unique_folder(self, folder, extensions):
         """Prewarm only a singleton, without drawing or recording any choice."""
         if (not self._detached_stream or not isinstance(folder, str) or not os.path.isabs(folder)
                 or folder.startswith(('//', chr(92)*2)) or '://' in folder):
             return False
-        return self._offer((folder, True, tuple(extensions)))
+        return self._offer((folder, True, tuple(extensions), True))
 
     def _offer(self, job):
-        path, _, folder_extensions = job
+        path, _, folder_extensions, detach = job
         with self._lock:
             if self._active is not None:
                 self._next = None if job == self._active else job
                 return False
             previous = self._ready if self._ready and (self._ready[0] == path or folder_extensions) else None
-            if previous is not None and not self._detached_stream:
+            if previous is not None and not detach:
                 return False
             self._active=job
             if previous is None:
@@ -163,7 +169,7 @@ class ScheduledAudioPrep:
             candidate=job
             retained=previous
             while candidate is not None:
-                source, stream, extensions = candidate
+                source, stream, extensions, detach = candidate
                 if extensions is not None:
                     import media_probe_native
                     files = media_probe_native.audio_files_recursive(source, extensions) or ()
@@ -180,7 +186,7 @@ class ScheduledAudioPrep:
                     prepared=None
                 elif unchanged:
                     prepared=retained
-                elif self._detached_stream:
+                elif detach:
                     prepared=self._load(source,streaming=stream,detached_stream=True)
                 else:
                     prepared=self._load(source, streaming=True) if stream else self._load(source)

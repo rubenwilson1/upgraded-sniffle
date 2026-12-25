@@ -125,6 +125,36 @@ class ScheduledAudioPrepTest(unittest.TestCase):
             self.assertTrue(pending.closed)
 
 
+    def test_detached_playlist_mp3_does_not_hold_source_and_is_size_bounded(self):
+        target = self.root / 'next.mp3'
+        changed = self.root / 'replacement.mp3'
+        sf.write(target, np.tile(self.samples, 12), 44100)
+        sf.write(changed, np.tile(-self.samples, 14), 44100)
+        prep = ScheduledAudioPrep()
+        formats = {'.mp3'}
+        self.assertFalse(prep.offer_detached('//network/share/next.mp3', formats=formats))
+        self.assertFalse(prep.offer_detached(str(self.root / 'remote.m3u'), formats=formats))
+        with patch('scheduled_audio_prep.MAX_PCM_BYTES', target.stat().st_size - 1):
+            self.assertTrue(prep.offer_detached(str(target), formats=formats))
+            self.reach_idle(prep)
+            self.assertIsNone(prep.take(str(target)))
+        limit = max(target.stat().st_size, changed.stat().st_size)
+        self.assertGreater(12 * len(self.samples) * 4, limit)
+        with patch('scheduled_audio_prep.MAX_PCM_BYTES', limit):
+            self.assertTrue(prep.offer_detached(str(target), formats=formats))
+            self.reach_idle(prep)
+            self.assertIsInstance(prep._ready[2], PreparedStream)
+            changed.replace(target)  # A Windows writer can replace the source.
+            self.assertIsNone(prep.take(str(target)))
+            self.assertTrue(prep.offer_detached(str(target), formats=formats))
+            self.reach_idle(prep)
+            handle = prep.take(str(target)).acquire()
+            try:
+                expected, _ = sf.read(target, dtype='float32')
+                np.testing.assert_array_equal(handle.read(len(expected), dtype='float32'), expected)
+            finally:
+                handle.close()
+
     def test_detached_bulletin_refreshes_replaced_same_name_before_take(self):
         path=self.root/'bulletin.mp3'
         replacement=self.root/'new.mp3'
