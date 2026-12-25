@@ -13,7 +13,7 @@ class PendingLegacyRegression(unittest.TestCase):
     def run_lab(self, fixture, marker, *args):
         command = [sys.executable,'-u',str(ROOT/'packaging'/'diagnostics'/fixture),*args]
         env = dict(os.environ,QT_QPA_PLATFORM='offscreen',PYTHONUTF8='1')
-        run = subprocess.run(command,cwd=ROOT,env=env,capture_output=True,text=True,errors='replace',timeout=70)
+        run = subprocess.run(command,cwd=ROOT,env=env,capture_output=True,encoding='utf-8',timeout=70)
         print(run.stdout,flush=True)
         self.assertEqual(run.returncode,0,run.stdout+run.stderr)
         self.assertIn(marker,run.stdout)
