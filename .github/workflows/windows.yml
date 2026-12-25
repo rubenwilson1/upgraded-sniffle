@@ -464,10 +464,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'PCM global' }
           python -u packaging/diagnostics/latency-playlist-pcm.py principal --folder-type Indicativo --folder-subdir --global-five --out .10 --duration 5 --overlap .10 --music-cue 4.40
           if ($LASTEXITCODE -ne 0) { throw 'PCM carpeta' }
-          python -u packaging/diagnostics/latency-playlist-pcm.py sintonias --out .10 --duration 5 --overlap .10 --music-cue 4.40
-          if ($LASTEXITCODE -ne 0) { throw 'PCM sintonias ida' }
-          python -u packaging/diagnostics/latency-playlist-pcm.py sintonias-principal --out .10 --duration 5 --overlap .10 --music-cue 4.40
-          if ($LASTEXITCODE -ne 0) { throw 'PCM sintonias vuelta' }
+          python -u packaging/diagnostics/cartuchera-sintonias-pcm.py native
+          if ($LASTEXITCODE -ne 0) { throw 'PCM cartuchera independiente, fundidos y atenuador' }
           python -u packaging/diagnostics/latency-playlist-pcm.py principal --out .10 --duration 5 --overlap .10 --expect-unmarked-lead .10
           if ($LASTEXITCODE -ne 0) { throw 'PCM sin punto: preservar el solapamiento configurado' }
           foreach ($seconds in @('.10','1','3')) {
