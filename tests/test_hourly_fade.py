@@ -79,6 +79,30 @@ class EventMarksTests(unittest.TestCase):
         self.assertIn("archivo abierto +", lines[1])
         self.assertIn("primer audio sonando +", lines[2])
 
+    def test_report_exact_file_only_after_first_audio_and_never_log_url(self):
+        from datetime import datetime
+        from pathlib import Path
+        import time
+        src = Path('main_app.py').read_text(encoding='utf-8')
+        node = next(n for n in ast.parse(src).body if isinstance(n,ast.FunctionDef) and n.name=='event_start_marks')
+        env = dict(time=time)
+        exec(ast.get_source_segment(src,node),env)
+        rows=[]
+        logger=SimpleNamespace(warning=lambda msg,*args: rows.append(msg % args))
+        for hour, file in ((4,r'C:\radio\parte1.mp3'),(5,r'C:\radio\parte2.mp3')):
+            marks=env['event_start_marks']('jimi',logger,file,datetime(2026,12,25,hour),'show1')
+            marks['called'](); marks['opened']()
+            assert not any(' archivo=' in row for row in rows[-2:])
+            marks['started']()
+            self.assertIn(f'archivo={file!r}',rows[-1])
+            self.assertIn(f'pase_enlatado=2026-12-25T0{hour}:00:00',rows[-1])
+            self.assertIn("programa_id='show1'",rows[-1])
+        for uri in ('stream+https://user:secret@fixture.test/audio?token=test','https://fixture.test/internal?token=test'):
+            env['event_start_marks']('retransmisión',logger,uri)['started']()
+            self.assertIn('[flujo en directo]',rows[-1])
+            self.assertNotIn('fixture.test',rows[-1])
+            self.assertNotIn('token',rows[-1])
+
     def test_wired(self):
         src = open("main_app.py", encoding="utf-8").read()
         self.assertIn("on_opened=marks[\"opened\"], on_started=marks[\"started\"]", src)

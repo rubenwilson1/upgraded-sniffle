@@ -17,6 +17,7 @@ _intro_on_music_started) con un motor ficticio y comprueban:
 import ast
 import datetime
 import logging
+import time
 import os
 import sys
 import tempfile
@@ -102,9 +103,13 @@ def bind_event_route():
     )
     ns = {
         "os": os,
+        "time": time,
+        "logging": logging,
         "audio_config": SimpleNamespace(principal_volume=80, emision_use_dsp=False),
         "virtual_spec": lambda path: None,
     }
+    marks = next(n for n in ast.parse(SRC).body if isinstance(n,ast.FunctionDef) and n.name=='event_start_marks')
+    exec(ast.get_source_segment(SRC,marks),ns)
     exec(extract("_event_m3u_started_marks"), ns)
     exec(extract("_continue_event_m3u"), ns)
     app._event_m3u_started_marks = ns["_event_m3u_started_marks"].__get__(app)

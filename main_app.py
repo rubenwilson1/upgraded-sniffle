@@ -699,16 +699,28 @@ except OSError:
 LEGACY_INSERT_ACTIONS = ("Insertar pista aleatoria", "Insertar rotación (.rot)")
 
 
-def event_start_marks(name, log):
-    """Marcas de tiempo del arranque de un evento: pedido, archivo abierto y primer audio."""
+def event_start_marks(name, log, path=None, enlatado_stamp=None, enlatado_id=None):
+    """First-PCM timing and the file actually sent to the programme mixer."""
     t0 = [time.monotonic()]
+    # See the actual resolved file, not the template name, folder or M3U.
+    # Stream URLs may contain credentials; don't log any part of their value.
+    if isinstance(path,str) and path:
+        file_label = '[flujo en directo]' if path.lower().startswith('stream+') or '://' in path else path
+        provenance = f' archivo={file_label!r}'
+    else:
+        provenance = ''
+    if enlatado_stamp is not None:
+        provenance += f' pase_enlatado={enlatado_stamp.isoformat(timespec="seconds")}'
+    if enlatado_id:
+        provenance += f' programa_id={enlatado_id!r}'
 
     def _mark(label):
         def mark():
             if label == "called":
                 t0[0] = time.monotonic()
-            log.warning("evento %s: %s +%d ms", name, {"called": "reproducción pedida", "opened": "archivo abierto", "started": "primer audio sonando"}[label],
-                        round((time.monotonic() - t0[0]) * 1000))
+            text = {"called": "reproducción pedida", "opened": "archivo abierto", "started": "primer audio sonando"}[label]
+            log.warning("evento %s: %s +%d ms%s", name, text, round((time.monotonic() - t0[0]) * 1000),
+                        provenance if label == "started" else '')
         return mark
     return {k: _mark(k) for k in ("called", "opened", "started")}
 
@@ -13875,9 +13887,12 @@ class RadioAutomationMainWindow(QMainWindow):
             podcast_options = self.audio_engine.podcast_fade_options(feed)[1] if feed is not None else {}
             if ev.get('_podcast_reader') is not None:
                 podcast_options['prepared_stream'] = ev['_podcast_reader']
+            marks = event_start_marks(ev.get("name"), logging.getLogger("programme"), path,
+                                     ev.get('_enlatado_stamp'), (ev.get('_enlatado_show') or {}).get('id'))
+            marks['called']()
             deck.play_track(path, -2, int(ev.get("overlay_volume", 80)), engine=self.audio_engine,
                             use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config,
-                            **podcast_options)
+                            on_started=marks['started'], **podcast_options)
             self._send_event_metadata(ev)
         except Exception as exc:
             logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
@@ -14751,9 +14766,13 @@ class RadioAutomationMainWindow(QMainWindow):
                     release = self._file_transition_release(previous, deck, token, advance, None)
                     if release is not None:
                         fades['earliest_pcm_at'] = release
+            marks = event_start_marks('continuación M3U', logging.getLogger('programme'), path)
+            def on_started(mark=marks['started'], deck=deck, path=path):
+                mark()
+                self.intro_music_started.emit(deck, path, deck._play_token)
+            marks['called']()
             deck.play_track(path, -2, audio_config.principal_volume, engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config,
-                            on_started=lambda deck=deck, path=path: self.intro_music_started.emit(deck, path, deck._play_token),
-                            **fades)
+                            on_started=on_started, **fades)
             self._mark_hidden_event()
             if planner:
                 self._planner_m3u_owner = self._hidden_event_playback
@@ -14991,7 +15010,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._playing_start_dt = None
                 self._playing_duration_sec = 0.0
 
-                marks = event_start_marks(ev.get("name"), logging.getLogger("programme"))
+                marks = event_start_marks(ev.get("name"), logging.getLogger("programme"), resolved_path,
+                                          ev.get('_enlatado_stamp'), (ev.get('_enlatado_show') or {}).get('id'))
                 if ev.get("immediate") and not ev.get("_manual_dispatch") and ev.get("_queued_at") is not None:
                     after_first_submit = marks["started"]
                     def record_first_submit():

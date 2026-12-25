@@ -270,6 +270,13 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_erro
             assert all(not len(hits[i]) for i in (0,1,2))
             assert 42<=len(hits[4])<=52 and 46<=len(hits[3])<=56 and hits[4][-1]<hits[3][0], [len(x) for x in hits]
             assert row['folder_order']==order
+            log_file = Path(m._log_handler.baseFilename)
+            started = [line for line in log_file.read_text(encoding='utf-8').splitlines()
+                       if 'evento H Show: primer audio sonando' in line]
+            expected = ((paths[4],'2026-12-14T12:30:00'),(paths[3],'2026-12-21T12:30:00'))
+            assert len(started)==2, started
+            for line,(source,stamp) in zip(started,expected):
+                assert f'archivo={str(source)!r}' in line and f'pase_enlatado={stamp}' in line,line
             print('PASS PCM Enlatados por fecha: solo el especial y la semana siguiente vuelve su horario',len(hits[4]),len(hits[3]),flush=True)
             raise SystemExit(0)
         if sync_folder:

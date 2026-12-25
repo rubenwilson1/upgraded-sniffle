@@ -296,7 +296,7 @@ class GapMeasurementTests(unittest.TestCase):
         played = {}
         made = {}
 
-        def fake_marks(name, log):
+        def fake_marks(name, log, *_):
             m = {"called": lambda: None, "opened": lambda: None,
                  "started": lambda: made.setdefault("orig_started", True)}
             made["marks"] = m
