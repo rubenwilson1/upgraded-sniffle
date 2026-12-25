@@ -1,4 +1,4 @@
-name: Validar Broadcaster con las fechas del Planificador
+name: Validar compatibilidad ICY en retransmisión de Broadcaster
 on:
   workflow_dispatch:
     inputs:
@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: isolated-integrado-fechas-dev-655
+  group: isolated-legacy-icy-over-662
   cancel-in-progress: false
 jobs:
   programme-regression:
@@ -201,6 +201,14 @@ jobs:
             curl -fL https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt -o "$dest/LAME-licenses/LGPL-2.1.txt"
             pacman -Qi mingw-w64-x86_64-lame > "$dest/LAME-licenses/LAME-package.txt"
           fi
+      - name: Validar HTTP, HTTPS y SHOUTcast ICY con el FFmpeg exacto del paquete
+        shell: pwsh
+        run: |
+          $env:SRB_TEST_FFMPEG = (Get-Item 'dist/ServiciosRadioBroadcaster/_internal/ffmpeg.exe').FullName
+          $env:SRB_REQUIRE_STRICT_ICY = '1'
+          $env:PYTHONUTF8 = '1'
+          python -m unittest discover -s tests -p test_icy_relay.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Compatibilidad ICY / HTTP / HTTPS' }
       - name: Copiar LAME al paquete
         shell: pwsh
         run: Copy-Item lame-cache/* dist/ServiciosRadioBroadcaster/ -Recurse -Force
@@ -474,6 +482,14 @@ jobs:
           Invoke-WebRequest -Uri 'https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v1.70.655-dev/ServiciosRadioBroadcaster_Setup_DEV.exe' -OutFile $baseline -TimeoutSec 180
           $candidate = (Get-Item 'installer-output/ServiciosRadioBroadcaster_Setup_DEV.exe').FullName
           ./packaging/diagnostics/dev-614-roundtrip.ps1 -Baseline $baseline -BaselineVersion 1.70.655-dev -BaselineCommit 9c26c3311bd42ca5b67eafc83e10a91492556b0b -BaselineHash 2bbcee8b5dc87c00e330011cb7c29b90bb6c5e9989b616aefc17f3afbe8e2ab7 -Candidate $candidate -CandidateVersion $env:SRB_VERSION -CandidateCommit $env:GITHUB_SHA
+      - name: Probar actualización y reversión desde la 662 pública exacta
+        shell: pwsh
+        run: |
+          if ([int]'${{ github.run_number }}' -le 662) { throw 'La numeración dev no supera 662' }
+          $baseline = Join-Path $env:RUNNER_TEMP 'srb-exact-662.exe'
+          Invoke-WebRequest -Uri 'https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v1.70.662-dev/ServiciosRadioBroadcaster_Setup_DEV.exe' -OutFile $baseline -TimeoutSec 180
+          $candidate = (Get-Item 'installer-output/ServiciosRadioBroadcaster_Setup_DEV.exe').FullName
+          ./packaging/diagnostics/dev-614-roundtrip.ps1 -Baseline $baseline -BaselineVersion 1.70.662-dev -BaselineCommit 51ea99c59459a1a0f2c280dda1fa61b4fd7a1877 -BaselineHash ad5022ecf587775f2a984eea0fd9c5435a19e8f5f31b54de78eb1af22e5496d8 -Candidate $candidate -CandidateVersion $env:SRB_VERSION -CandidateCommit $env:GITHUB_SHA
       - name: Cifrar el instalador para entrega privada
         shell: pwsh
         env:
