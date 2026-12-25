@@ -146,3 +146,31 @@ class EventRecording(unittest.TestCase):
                 failures.append(attempt)
         print(f'COLD-TRIALS failures={failures} total=8',flush=True)
         self.assertEqual(failures, [], 'A cold bulletin lost the exact PCM boundary')
+
+
+@unittest.skipUnless(sys.platform == 'win32' and os.environ.get('GITHUB_REF_NAME') == 'validar-lab-precarga-mp3-principal',
+                     'Explicit Windows diagnostics branch only')
+class CombinedCandidateWindowsDiagnostics(unittest.TestCase):
+    def test_relay_harness_reports_its_own_exit(self):
+        root = Path(__file__).resolve().parents[1]
+        script = root / 'packaging' / 'diagnostics' / 'relevo-url-recepcion-pcm.py'
+        for mode in ('native', 'split', 'python'):
+            with self.subTest(mode=mode):
+                p = subprocess.run([sys.executable, '-u', '-X', 'faulthandler', str(script), str(root), mode],
+                                   cwd=root, env=dict(os.environ, QT_QPA_PLATFORM='offscreen', PYTHONUTF8='1'),
+                                   capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=40)
+                print(mode, 'return code', p.returncode, p.stdout, p.stderr, flush=True)
+                self.assertEqual(p.returncode, 0, p.stdout + '\n' + p.stderr)
+                self.assertIn(mode + ' PASS: URL waits for receiver tone', p.stdout)
+
+    def test_tray_window_suite_reports_its_own_result(self):
+        root = Path(__file__).resolve().parents[1]
+        env = dict(os.environ, PYTHONUTF8='1')
+        env.pop('QT_QPA_PLATFORM', None)
+        run = subprocess.run([sys.executable, '-X', 'faulthandler', '-m', 'unittest',
+                              'native_audio.test_window_visibility_commands', '-v'],
+                             cwd=root, env=env, capture_output=True, text=True,
+                             encoding='utf-8', errors='replace', timeout=300)
+        print('tray return code', run.returncode, run.stdout, run.stderr, flush=True)
+        self.assertEqual(run.returncode, 0, run.stdout + '\n' + run.stderr)
+        self.assertIn('Ran ', run.stderr)
