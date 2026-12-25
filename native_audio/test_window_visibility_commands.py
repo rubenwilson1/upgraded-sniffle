@@ -5,6 +5,7 @@ import logging
 import os
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -316,3 +317,31 @@ class WindowCommandsTests(unittest.TestCase):
         QtTest.QTest.qWait(100)
         self.assertEqual(self.closed, [True])
         self.assertFalse(user.IsWindowVisible(hwnd))
+
+
+class _IsolatedWindowCommand(unittest.TestCase):
+    def __init__(self, name):
+        super().__init__('run_isolated')
+        self.name = name
+
+    def shortDescription(self):
+        return self.name
+
+    def run_isolated(self):
+        root = Path(__file__).resolve().parents[1]
+        target = 'native_audio.test_window_visibility_commands.WindowCommandsTests.' + self.name
+        run = subprocess.run([sys.executable, '-X', 'faulthandler', '-m', 'unittest', target, '-v'],
+                             cwd=root, capture_output=True, text=True, encoding='utf-8',
+                             errors='replace', env=dict(os.environ, PYTHONUTF8='1'), timeout=25)
+        print(run.stdout + run.stderr, flush=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn('Ran 1 test', run.stderr)
+
+
+def load_tests(loader, tests, pattern):
+    # These HWND and tray assertions need the real Windows Qt plugin, but not
+    # the QApplication/event queue kept alive for other tests in discovery.
+    if sys.platform != 'win32':
+        return loader.loadTestsFromTestCase(WindowCommandsTests)
+    return unittest.TestSuite(_IsolatedWindowCommand(name)
+                              for name in loader.getTestCaseNames(WindowCommandsTests))

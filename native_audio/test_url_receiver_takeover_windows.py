@@ -18,6 +18,8 @@ class UrlReceiverTakeover(unittest.TestCase):
                 proof = subprocess.run([sys.executable, '-u', '-X', 'faulthandler', str(harness), str(root), mode],
                                        cwd=root, env=dict(os.environ, QT_QPA_PLATFORM='offscreen'),
                                        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=40)
+                if proof.returncode != 0:
+                    print(f'{mode}: child returned {proof.returncode}\n{proof.stdout}\n{proof.stderr}', flush=True)
                 self.assertEqual(proof.returncode, 0, proof.stdout + '\n' + proof.stderr)
                 self.assertIn(mode + ' PASS: URL waits for receiver tone', proof.stdout)
                 print(proof.stdout.strip(), flush=True)
