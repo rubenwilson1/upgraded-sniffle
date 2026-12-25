@@ -22,4 +22,4 @@ class RecordedDurationWindows(unittest.TestCase):
                 log = proof.stdout + proof.stderr
                 print(log, flush=True)
                 self.assertEqual(proof.returncode, 0, log)
-                self.assertIn('grabación automática y sin grabación ' + mode, proof.stdout)
+                self.assertIn('contador visible fuera de Tab ' + mode, proof.stdout)
