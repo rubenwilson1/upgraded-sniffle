@@ -101,6 +101,32 @@ with tempfile.TemporaryDirectory(prefix='srb-cart-ui-') as tmp:
             start.setFocus()
             QTest.keyClick(start, key, mods)
             assert app.focusWidget() is expected, app.focusWidget()
+        # Exercise the real playlists, not a window-wide shortcut. Nothing is removed.
+        principal = window.deck_principal_list
+        auxiliary = window.deck_auxiliar_list
+        principal.set_tracks([('a.wav', 'Pista A'), ('b.wav', 'Pista B')])
+        auxiliary.set_tracks([('aux.wav', 'Auxiliar')])
+        QTest.keyClick(auxiliary, Qt.Key_A, Qt.ControlModifier)
+        for listing in (principal, window.list_tracks):
+            if listing is window.list_tracks:
+                listing.add_track_path('a.wav')
+                listing.add_track_path('b.wav')
+            listing.setCurrentRow(1)
+            original = [listing.item(i).data(Qt.UserRole) for i in range(listing.count())]
+            QTest.keyClick(listing, Qt.Key_A, Qt.ControlModifier)
+            assert all(listing.item(i).data(Qt.UserRole + 1) is True and
+                       listing.item(i).checkState() == Qt.Checked for i in range(listing.count()))
+            for _ in range(2):
+                QTest.keyClick(listing, Qt.Key_A, Qt.ControlModifier | Qt.ShiftModifier)
+                assert calls[-1] == ('voz', 'Ninguna pista seleccionada')
+                assert listing.currentRow() == 1 and not listing.selectedItems()
+                assert [listing.item(i).data(Qt.UserRole) for i in range(listing.count())] == original
+                assert all(listing.item(i).data(Qt.UserRole + 1) is False and
+                           listing.item(i).checkState() == Qt.Unchecked for i in range(listing.count()))
+            QTest.keyClick(listing, Qt.Key_Space)
+            assert listing.item(1).checkState() == Qt.Checked
+        assert auxiliary.item(0).checkState() == Qt.Checked
+        print('PASS playlist Qt: Ctrl+A, Ctrl+Mayús+A, cursor y listas independientes', flush=True)
         target = os.environ.get('SRB_CART_SCREENSHOTS')
         if target:
             assert window.grab().save(str(Path(target) / 'principal-sin-sintonias.png'))

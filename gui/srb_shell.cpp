@@ -467,7 +467,7 @@ protected:
 };
 
 // Lista de pistas de un reproductor (Principal, Sintonías, Auxiliar):
-// Espacio marca o desmarca la pista actual y Ctrl+A las marca todas,
+// Espacio cambia la marca actual, Ctrl+A marca todas y Ctrl+Mayús+A las quita,
 // como la TrackList de la app actual; la búsqueda incremental queda
 // desactivada para que las teclas de atajo no muevan el cursor.
 class DeckTrackList : public QListWidget {
@@ -477,12 +477,16 @@ public:
     void keyboardSearch(const QString&) override {}  // como la app actual
 protected:
     void keyPressEvent(QKeyEvent* e) override {
-        if (e->matches(QKeySequence::SelectAll)) {
+        const bool clear_marks = e->key() == Qt::Key_A &&
+            e->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier);
+        if (clear_marks || e->matches(QKeySequence::SelectAll)) {
             for (int i = 0; i < count(); ++i) {
-                item(i)->setData(Qt::UserRole + 1, true);
-                item(i)->setCheckState(Qt::Checked);
+                item(i)->setData(Qt::UserRole + 1, !clear_marks);
+                item(i)->setCheckState(clear_marks ? Qt::Unchecked : Qt::Checked);
             }
-            if (speak) speak(tr("%1 pistas seleccionadas").arg(count()));
+            if (clear_marks) clearSelection();  // Keep the current row for keyboard navigation.
+            if (speak) speak(clear_marks ? tr("Ninguna pista seleccionada")
+                                         : tr("%1 pistas seleccionadas").arg(count()));
             e->accept();
             return;
         }
@@ -502,6 +506,32 @@ protected:
         QListWidget::keyPressEvent(e);
     }
 };
+
+bool playlist_keyboard_marks_selftest() {
+    DeckTrackList list;
+    list.addItems({QStringLiteral("Pista A"), QStringLiteral("Pista B")});
+    list.setCurrentRow(1);
+    QString spoken;
+    list.speak = [&spoken](const QString& text) { spoken = text; };
+    auto key = [&list](int key, Qt::KeyboardModifiers modifiers) {
+        QKeyEvent event(QEvent::KeyPress, key, modifiers);
+        QApplication::sendEvent(&list, &event);
+    };
+    key(Qt::Key_A, Qt::ControlModifier);
+    for (int i = 0; i < list.count(); ++i) {
+        if (!list.item(i)->data(Qt::UserRole + 1).toBool() ||
+            list.item(i)->checkState() != Qt::Checked) return false;
+    }
+    key(Qt::Key_A, Qt::ControlModifier | Qt::ShiftModifier);
+    for (int i = 0; i < list.count(); ++i) {
+        if (list.item(i)->data(Qt::UserRole + 1).toBool() ||
+            list.item(i)->checkState() != Qt::Unchecked) return false;
+    }
+    if (list.count() != 2 || list.currentRow() != 1 || !list.selectedItems().isEmpty() ||
+        spoken != DeckTrackList::tr("Ninguna pista seleccionada")) return false;
+    key(Qt::Key_Space, Qt::NoModifier);
+    return list.item(1)->checkState() == Qt::Checked && list.item(0)->checkState() == Qt::Unchecked;
+}
 
 // Nombre del día (0 = lunes, como en la app actual).
 QString day_name(int d) {
@@ -19989,6 +20019,7 @@ int main(int argc, char** argv) {
     window.set_profile_name(profile_name);
 
     if (selftest) {
+        if (!playlist_keyboard_marks_selftest()) return 2;
         const QJsonObject old_exclusion{{QStringLiteral("hours"), QJsonArray{8}},
             {QStringLiteral("days"), QJsonArray{0, 3}}};
         const auto toks_schedule = srb::exclusion_minutes_of_day(old_exclusion, true);

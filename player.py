@@ -1624,12 +1624,17 @@ class DeckListWidget(QListWidget):
         pass
 
     def keyPressEvent(self, event):
-        if event.matches(QKeySequence.StandardKey.SelectAll):
+        clear_marks = (event.key() == Qt.Key_A and
+                       event.modifiers() == (Qt.ControlModifier | Qt.ShiftModifier))
+        if clear_marks or event.matches(QKeySequence.StandardKey.SelectAll):
             for i in range(self.count()):
                 item = self.item(i)
-                item.setData(Qt.UserRole + 1, True)
-                item.setCheckState(Qt.Checked)
-            accessibility.speak_player(f"{self.count()} pistas seleccionadas", interrupt=True)
+                item.setData(Qt.UserRole + 1, not clear_marks)
+                item.setCheckState(Qt.Unchecked if clear_marks else Qt.Checked)
+            if clear_marks:
+                self.clearSelection()  # Conserva la pista bajo el cursor.
+            message = "Ninguna pista seleccionada" if clear_marks else f"{self.count()} pistas seleccionadas"
+            accessibility.speak_player(message, interrupt=True)
             event.accept()
             return
         if event.key() == Qt.Key_Space:
