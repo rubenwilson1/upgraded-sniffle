@@ -174,6 +174,8 @@ with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors
         receiver.monitor_destinations={'monitor'}
         m.audio_config.monitor_enabled=True
         m.audio_config.monitor_device_id=-1
+        if a.single_copy_check:
+            m.audio_config.output_volumes["monitor"] = 60
         mon_queue=m.NativeBusQueue.open(frames,32)
         assert mon_queue is not None
         bus._physical_queues['monitor']=mon_queue
@@ -233,7 +235,8 @@ with tempfile.TemporaryDirectory(prefix='srb-ad-receiver-',ignore_cleanup_errors
             assert bool(monitor) and bool(heard)
             mon_peak = max(float(np.max(np.abs(x))) for x in monitor)
             air_peak = max(float(np.max(np.abs(x))) for x in heard)
-            assert .23 < mon_peak < .27 and .23 < air_peak < .27, (mon_peak, air_peak)
+            expected_monitor = .25 if a.programme_monitor_muted else .15
+            assert abs(mon_peak - expected_monitor) < .02 and .23 < air_peak < .27, (mon_peak, air_peak)
             print('PASS retorno sin copia doble, monitor/encoder:', round(mon_peak,3), round(air_peak,3), flush=True)
         if full_sequence:
             real_block=w._publicidad_build_block(w._publicidad_config_data(), {'name':'Banco', '_publicidad_scheduled_at':at_25},at_25)

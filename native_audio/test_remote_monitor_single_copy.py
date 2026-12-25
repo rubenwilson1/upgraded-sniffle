@@ -31,7 +31,7 @@ class TestRemoteMonitorSingleCopy(unittest.TestCase):
             kind = KIND_ENCODER if name.startswith('encoder:') else KIND_RECORD if name == 'recording' else KIND_PHYSICAL
             driver.add_dest(name, kind, volume=.5 if name.startswith('monitor') else 1.)
         remote = receivers()
-        remote[0].monitor_destinations = set(ALL) - {'monitor2'}
+        remote[0].monitor_destinations = set(ALL)
         for i, rc in enumerate(remote[:2]):
             driver.receiver_config(i, rc, rc.monitor_destinations)
         first = np.full((FRAMES, 2), .1, dtype=np.float32)
@@ -48,7 +48,7 @@ class TestRemoteMonitorSingleCopy(unittest.TestCase):
         plain = render()
         enabled = render((0,))
         self.assertAlmostEqual(plain['monitor'], .16)
-        self.assertAlmostEqual(enabled['monitor'], .21)  # first manual alone + second at programme volume
+        self.assertAlmostEqual(enabled['monitor'], .16)  # both receivers at programme volume; no extra manual copy
         self.assertAlmostEqual(enabled['monitor2'], plain['monitor2'])
         for name in ALL[2:]:
             self.assertAlmostEqual(plain[name], .32)
@@ -68,17 +68,21 @@ class TestRemoteMonitorSingleCopy(unittest.TestCase):
         block = np.full((FRAMES, 2), .1, dtype=np.float32)
         automatic = set(ALL)
 
-        def mix(prefade, blocked=()):
+        def mix(prefade, blocked=(), event_active=False, listeners=('monitor', 'monitor2')):
             return mixer.route_and_monitor({'remote:1': block}, prefade, remote, automatic,
-                                           1., {}, 0., (0,), False, RATE, blocked_monitors=blocked)
+                                           1., {}, 0., (0,), event_active, RATE,
+                                           blocked_monitors=blocked, programme_listeners=listeners)
 
-        programme, manual = mix({'remote:1': block}, ('monitor2',))
+        programme, manual = mix({'remote:1': block})
         self.assertEqual(set(programme), automatic)
-        self.assertEqual(set(manual), {'monitor', 'principal', 'encoder:lab'})
+        self.assertEqual(set(manual), {'principal', 'encoder:lab'})
         for name in automatic:
-            np.testing.assert_array_equal(programme[name], np.zeros_like(block) if name == 'monitor' else block)
-        np.testing.assert_array_equal(manual['monitor'], block)
-        # Missing manual PCM cannot remove the programme copy.
-        programme, manual = mix({})
-        self.assertEqual(manual, {})
-        np.testing.assert_array_equal(programme['monitor'], block)
+            np.testing.assert_array_equal(programme[name], block)
+        _, manual = mix({'remote:1': block}, ('monitor2',), event_active=True)
+        self.assertEqual(set(manual), {'monitor', 'principal', 'encoder:lab'})
+        _, manual = mix({'remote:1': block}, listeners=('monitor2',))  # Ctrl+M on Monitor 1
+        self.assertEqual(set(manual), {'monitor', 'principal', 'encoder:lab'})
+        remote[0].muted = True  # manual-only return regardless of available programme output
+        programme, manual = mix({'remote:1': block})
+        self.assertEqual(programme, {})
+        self.assertEqual(set(manual), {'monitor', 'monitor2', 'principal', 'encoder:lab'})

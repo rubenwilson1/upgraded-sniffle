@@ -5,7 +5,6 @@ import os
 import sys
 from pathlib import Path
 import numpy as np
-from remote_audio import REMOTE_LISTEN_OUTPUTS
 
 _F = ctypes.POINTER(ctypes.c_float)
 _SZ = ctypes.c_size_t
@@ -28,9 +27,6 @@ _SIG = {
     "srb_rm_route": (None, [ctypes.c_void_p, ctypes.POINTER(_Cfg), ctypes.c_int,
                             ctypes.POINTER(_F), _U64, _D, _D,
                             ctypes.POINTER(_U64), ctypes.POINTER(_F), ctypes.c_int]),
-    "srb_rm_route_monitor_priority": (None, [ctypes.c_void_p, ctypes.POINTER(_Cfg), ctypes.c_int,
-                            ctypes.POINTER(_F), _U64, _D, _D,
-                            ctypes.POINTER(_U64), ctypes.POINTER(_F), ctypes.c_int, ctypes.POINTER(_U64)]),
     "srb_rm_monitor": (None, [ctypes.c_void_p, ctypes.POINTER(_Cfg), ctypes.POINTER(_F),
                               ctypes.POINTER(ctypes.c_int), ctypes.c_int,
                               ctypes.POINTER(_U64), ctypes.c_int,
@@ -100,7 +96,8 @@ class NativeRemoteMix:
         return idx
 
     def route_and_monitor(self, remote_blocks, prefade_blocks, receivers, automatic_destinations,
-                          toks_gain, transitions, now, slot_order, event_active, rate, blocked_monitors=()):
+                          toks_gain, transitions, now, slot_order, event_active, rate,
+                          blocked_monitors=(), programme_listeners=()):
         """Devuelve (remote_outputs, monitor_remote_outputs) como el bucle Python."""
         auto_mask = 0
         for name in automatic_destinations:
@@ -131,14 +128,12 @@ class NativeRemoteMix:
         for i in range(RECEIVER_COUNT):
             block = prefade_blocks.get(f"remote:{i+1}")
             prefade[i] = block.ctypes.data_as(_F) if block is not None else _F()
-        headphones = sum(1 << self._table[name] for name in REMOTE_LISTEN_OUTPUTS if name in self._table)
-        prefer_monitor = (_U64 * RECEIVER_COUNT)()
-        for i in slot_order:
-            if bool(prefade[i]) and self._cfg[i].enabled:
-                prefer_monitor[i] = self._cfg[i].monitor_mask & headphones
-        L.srb_rm_route_monitor_priority(h, self._cfg, RECEIVER_COUNT, self._blocks, auto_mask,
-                                        float(toks_gain), float(rate), self._masks, self._route_ptr,
-                                        ndest, prefer_monitor)
+        L.srb_rm_route(h, self._cfg, RECEIVER_COUNT, self._blocks, auto_mask,
+                       float(toks_gain), float(rate), self._masks, self._route_ptr, ndest)
+        if not event_active and toks_gain != 0.0:
+            listening_mask = sum(1 << self._table[name] for name in programme_listeners if name in self._table)
+            for i in slot_order:
+                self._cfg[i].monitor_mask &= ~(self._masks[i] & listening_mask)
         slots = (ctypes.c_int * max(1, len(slot_order)))(*slot_order) if slot_order else None
         L.srb_rm_monitor(h, self._cfg, prefade, slots, len(slot_order), self._masks,
                          int(bool(event_active)), self._mon_ptr, ndest)
@@ -162,7 +157,7 @@ class NativeRemoteMix:
                 continue
             for name in rc.monitor_destinations:
                 d = self._table.get(name)
-                if d is None or name in blocked_monitors:
+                if d is None or not (self._cfg[i].monitor_mask & (1 << d)):
                     continue
                 if inv[d] not in monitor_outputs:
                     monitor_outputs[inv[d]] = self._mon_acc[d].copy()

@@ -55,9 +55,8 @@ struct SrbRmReceiverCfg {
 };
 
 extern "C" void* srb_rm_create(std::size_t, int);
-extern "C" void srb_rm_route_monitor_priority(void*, const SrbRmReceiverCfg*, int,
-                                              const float* const*, uint64_t, double, double,
-                                              uint64_t*, float* const*, int, const uint64_t*);
+extern "C" void srb_rm_route(void*, const SrbRmReceiverCfg*, int, const float* const*, uint64_t,
+                             double, double, uint64_t*, float* const*, int);
 extern "C" void srb_rm_monitor(void*, const SrbRmReceiverCfg*, const float* const*, const int*,
                                int, const uint64_t*, int, float* const*, int);
 extern "C" void srb_rm_server(float*, const float* const*, const float* const*, const float*, int, std::size_t);
@@ -639,26 +638,29 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
     } else if (!slot_order) {
         slot_order = slots_buf; nslots = 0;
     }
-    uint64_t headphones = 0;
-    for (int t = 0; t < ndest && t < 64; ++t) {
-        const auto& dst = d->dests[t];
-        if (dst.kind == 0 && (dst.name == "monitor" || dst.name == "monitor2"))
-            headphones |= uint64_t(1) << t;
-    }
+    // Same snapshot for the programme and manual paths, including Ctrl+M.
     SrbRmReceiverCfg receivers[kReceivers];
+    std::vector<double> dest_vol(ndest, 1.0);
+    std::vector<int> dest_mute(ndest, 0);
+    uint64_t programme_headphones = 0;
     {
         std::lock_guard<std::mutex> lock(d->m);
         std::copy_n(d->rcfg, kReceivers, receivers);
+        for (int t = 0; t < ndest; ++t) {
+            const auto& dst = d->dests[t];
+            dest_vol[t] = dst.volume;
+            dest_mute[t] = dst.mute_on_mic;
+            if (t < 64 && dst.kind == 0 && dst.volume > 0.0 &&
+                    (dst.name == "monitor" || dst.name == "monitor2"))
+                programme_headphones |= uint64_t(1) << t;
+        }
     }
-    uint64_t prefer_monitor[kReceivers] = {};
-    for (int k = 0; k < nslots; ++k) {
-        const int i = slot_order[k];
-        if (i >= 0 && i < kReceivers && d->has_prefade[i] && receivers[i].enabled)
-            prefer_monitor[i] = receivers[i].monitor_mask & headphones;
+    srb_rm_route(d->rm, receivers, kReceivers, d->blocks.data(), auto_mask, toks_gain,
+                 d->rate, d->masks.data(), d->route_ptr.data(), ndest);
+    if (!event_active && toks_gain != 0.0) {
+        for (int i = 0; i < kReceivers; ++i)
+            receivers[i].monitor_mask &= ~(d->masks[i] & programme_headphones);
     }
-    srb_rm_route_monitor_priority(d->rm, receivers, kReceivers, d->blocks.data(), auto_mask,
-                                  toks_gain, d->rate, d->masks.data(), d->route_ptr.data(),
-                                  ndest, prefer_monitor);
     srb_rm_monitor(d->rm, receivers, d->prefade_ptr.data(), slot_order, nslots, d->masks.data(),
                    event_active, d->mon_ptr.data(), ndest);
 
@@ -683,17 +685,6 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
     }
 
     // 3. Composicion de destinos con el motor (uno nuevo por ciclo, como la envolvente).
-    // Volumen y silenciar-con-micro pueden cambiar en caliente desde la UI
-    // (srb_cyc_set_dest_volume): instantanea bajo candado, sin reconstruir nada.
-    std::vector<double> dest_vol(ndest, 1.0);
-    std::vector<int> dest_mute(ndest, 0);
-    {
-        std::lock_guard<std::mutex> lock(d->m);
-        for (int t = 0; t < ndest; ++t) {
-            dest_vol[t] = d->dests[t].volume;
-            dest_mute[t] = d->dests[t].mute_on_mic;
-        }
-    }
     void* eng = srb_eng_create(frames);
     if (!eng) return 0;
     std::vector<int> slots(d->sources.size(), -1);

@@ -3182,7 +3182,8 @@ class BroadcastMasterBus:
                 monitor_candidates = []
                 blocked_monitors = self._publicidad_muted_monitor_outputs()
                 manual_slots = tuple(self.effective_remote_monitor_slots())
-                prefer_monitor = set()
+                programme_listeners = {name for name in REMOTE_LISTEN_OUTPUTS
+                                       if name in automatic_destinations and self._physical_programme_gain(name) > 0}
                 for index in manual_slots:
                     receiver = self.remote_audio.receivers[index]
                     block = remote_blocks.get(f"remote:{index+1}")
@@ -3193,8 +3194,6 @@ class BroadcastMasterBus:
                             scaled = scale_audio(block, receiver.volume)
                             for destination in destinations:
                                 monitor_candidates.append((index, destination, scaled))
-                                if destination in REMOTE_LISTEN_OUTPUTS:
-                                    prefer_monitor.add((index, destination))
                 # Count missing PCM as silence as well as quiet received blocks.
                 for index in range(10):
                     sid = f"remote:{index+1}"
@@ -3229,7 +3228,8 @@ class BroadcastMasterBus:
                         remote_outputs, monitor_remote_outputs = native_remote.route_and_monitor(
                             remote_blocks, prefade_blocks, self.remote_audio.receivers, automatic_destinations,
                             remote_toks_gain, transitions, transition_now, manual_slots,
-                            event_active, self.sample_rate, blocked_monitors=blocked_monitors)
+                            event_active, self.sample_rate, blocked_monitors=blocked_monitors,
+                            programme_listeners=programme_listeners)
                         native_done = True
                     except Exception:
                         logging.getLogger(__name__).exception("Mezcla remota nativa: error; vuelvo a Python")
@@ -3247,11 +3247,6 @@ class BroadcastMasterBus:
                                 progress = np.clip((transition_now - start + np.arange(self.block_size) / self.sample_rate) / max(duration, 0.000001), 0.0, 1.0)
                                 gain = (progress if entering else 1.0 - progress).astype(np.float32)[:, None]
                         for destination, routed in routed_by_receiver[index].items():
-                            if (index, destination) in prefer_monitor:
-                                # Preserve the programme gate without adding this copy.
-                                if destination not in remote_outputs:
-                                    remote_outputs[destination] = np.zeros_like(routed)
-                                continue
                             # route_received already gives each destination an owned buffer.
                             if remote_toks_gain != 1.0:
                                 routed = scale_audio(routed, remote_toks_gain)
@@ -3265,6 +3260,9 @@ class BroadcastMasterBus:
                             else:
                                 remote_outputs[destination] = routed
                     for index, destination, block in monitor_candidates:
+                        if (not event_active and remote_toks_gain != 0.0 and destination in programme_listeners
+                                and destination in routed_by_receiver.get(index, ())):
+                            continue
                         if destination in monitor_remote_outputs:
                             if not native_mix_add(monitor_remote_outputs[destination], block, 1.0):
                                 monitor_remote_outputs[destination] += block

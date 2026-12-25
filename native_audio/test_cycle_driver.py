@@ -766,7 +766,8 @@ class CycleDriverTest(unittest.TestCase):
             # Cadena de referencia (validada en el soak H6a).
             ro_ref, mo_ref = nrm.route_and_monitor(dict(remote_blocks), prefade, router.receivers,
                                                    automatic, toks_gain, transitions, now,
-                                                   slot_order, event_active, RATE)
+                                                   slot_order, event_active, RATE,
+                                                   programme_listeners={"monitor", "monitor2"})
             ref = _reference_cycle(eng, wet, dry, ro_ref, mo_ref, toks_music, tok_active,
                                    event_active, pisador, toks_gain, duck, mic_open)
             # Motor de ciclo completo.
