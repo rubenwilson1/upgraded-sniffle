@@ -17,6 +17,7 @@ class PendingLegacyRegression(unittest.TestCase):
         print(run.stdout,flush=True)
         self.assertEqual(run.returncode,0,run.stdout+run.stderr)
         self.assertIn(marker,run.stdout)
+        return run.stdout
 
     def test_music_trim_encoder_pcm(self):
         self.run_lab('latency-playlist-pcm.py','PASS recorte en PCM de Lista Principal','principal',
@@ -24,4 +25,5 @@ class PendingLegacyRegression(unittest.TestCase):
                      '--duration','3','--silence-db','-20','--test-trim-edges')
 
     def test_settings_remove_qt_tree_after_both_modal_results(self):
-        self.run_lab('settings-dialog-lifetime.py','PASS Configuración: 8 diálogos y temporizadores liberados')
+        result = self.run_lab('settings-dialog-lifetime.py','PASS Configuración: 8 diálogos y temporizadores liberados')
+        self.assertIn('PASS Planificador: una ventana reutilizada, editores liberados',result)

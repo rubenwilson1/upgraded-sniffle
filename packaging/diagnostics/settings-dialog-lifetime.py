@@ -96,5 +96,36 @@ with tempfile.TemporaryDirectory(prefix='srb-options-lab-',ignore_cleanup_errors
             assert sum(map(len,blocks)) >= fs//3
             assert all(np.max(np.abs(block))>.07 for block in blocks[1:]), 'silence at captured encoder while opening options'
         print('PASS Configuración: 8 diálogos y temporizadores liberados (cancelar, guardado rechazado y aceptado); PCM continuo del encoder aislado',flush=True)
+        window.show()
+        e.scheduled_events = [dict(id='fixture',name='Evento de prueba',category='General',
+                                  action='Reproducir Archivo de Audio...',param=str(file),
+                                  schedules=[dict(days=[0],time='12:00:00')])]
+        planners=[]
+        for _ in range(3):
+            window._toggle_scheduler(); app.processEvents()
+            planners.append(window.scheduler_window)
+            window._toggle_scheduler(); app.processEvents()
+        assert len({id(value) for value in planners})==1
+        planner=planners[0]
+        initial=dict(e.scheduled_events[0])
+        saves=[]
+        for i in range(6):
+            disposed=[]
+            def drive(editor):
+                disposed.append(editor)
+                assert editor.windowTitle()=='Editar evento'
+                QTimer.singleShot(30,editor.reject if i<5 else editor.accept)
+                return exec_dialog(editor)
+            with patch.object(QDialog,'exec',drive), patch.object(m.ConfigManager,'save',side_effect=lambda *_ ,**__:saves.append(i)):
+                planner._add_event_dialog(0)
+            QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
+            app.processEvents()
+            assert len(disposed)==1 and not shiboken6.isValid(disposed[0])
+            assert not planner.findChildren(QDialog)
+            assert shiboken6.isValid(planner)
+            if i<5:
+                assert e.scheduled_events==[initial]
+        assert saves==[5] and e.scheduled_events[0]['id']=='fixture'
+        print('PASS Planificador: una ventana reutilizada, editores liberados al cancelar y al guardar',flush=True)
     finally:
         encoder_manager.encoders=[];e.shutdown()

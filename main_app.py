@@ -5806,7 +5806,9 @@ class RadioScheduler(QDialog):
         btn_box.rejected.connect(diag.reject)
         outer.addWidget(btn_box)
 
-        if diag.exec() == QDialog.Accepted:
+        try:
+            if diag.exec() != QDialog.Accepted:
+                return
             n = txt_name.text().strip()
             act = combo_action.currentText()
             p = txt_file.text().strip()
@@ -5884,6 +5886,10 @@ class RadioScheduler(QDialog):
             self._refresh_list()
             ConfigManager.save(self.audio_engine, playlist_items=self._get_parent_playlist())
             accessibility.speak_player("Evento añadido" if index is None else "Evento editado", interrupt=True)
+        finally:
+            # The modeless planner is reused, but every modal editor owns
+            # its own widget tree and must go away after its fields are read.
+            diag.deleteLater()
 
     def _remove_event(self, *_):
         events = self.audio_engine.scheduled_events
