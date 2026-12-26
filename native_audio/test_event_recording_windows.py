@@ -13,7 +13,9 @@ class WarmReceiverWindows(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         probe = root / 'packaging/diagnostics/latencia-receptor-continuo.py'
         for phase in (19, 37):
-            for extra in ([], ['--previous', '.3'], ['--event-fade', '.3'], ['--receiver-fade', '.3']):
+            for extra in (['--previous', '.3', '--control'], ['--previous', '.3', '--shared-take'],
+                          ['--previous', '.3', '--late-ingress'],
+                          ['--previous', '.3', '--shared-take', '--event-fade', '.10']):
                 with self.subTest(phase=phase, extra=extra):
                     result = subprocess.run([sys.executable, '-u', str(probe), '--phase', str(phase), *extra],
                         cwd=root, env=dict(os.environ, PYTHONUTF8='1', QT_QPA_PLATFORM='offscreen'),
