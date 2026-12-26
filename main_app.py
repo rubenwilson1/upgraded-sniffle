@@ -1919,8 +1919,13 @@ class BroadcastMasterBus:
         with self._lock:
             buf = self._sources.get(sid)
             received = self._remote_recent_write.get(sid)
-            return bool(buf is not None and buf.frames >= self.block_size and received is not None
-                        and time.monotonic() - received <= 3 * self.block_size / self.sample_rate)
+            if received is None or time.monotonic() - received > 3 * self.block_size / self.sample_rate:
+                return False
+            driver = getattr(self, '_ndriver', None)
+            # The native pump drains the staging queue even while muted. Its
+            # jitter buffer, not the instantaneous staging depth, holds the PCM.
+            native_frames = driver.receiver_queued(index) if driver is not None else 0
+            return native_frames >= self.block_size or (buf is not None and buf.frames >= self.block_size)
 
     def _remote_handoff_source(self):
         state = getattr(self, 'remote_handoff_deck', None)

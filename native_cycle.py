@@ -355,6 +355,10 @@ class NativeCycleDriver:
             raise RuntimeError("no se pudo encolar el bloque remoto")
         self._keep = data
 
+    def receiver_queued(self, i):
+        """Buffered PCM after the receiver's native ingress queue."""
+        return self._l.srb_cyc_receiver_queued(self._h, i)
+
     def receiver_state(self, i):
         """(silence_frames, silent, fade_gain) del receptor, para avisos de accesibilidad."""
         sf, sil, fg = _SZ(), _I(), _D()

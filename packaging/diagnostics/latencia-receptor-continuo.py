@@ -66,6 +66,19 @@ with tempfile.TemporaryDirectory(prefix='srb-warm-receiver-',ignore_cleanup_erro
     w._playlist_replace([str(old)],None,w.deck_principal_list,announce=False)
     w.list_tracks.setCurrentRow(0)
     marks={}; levels=[]; lock=threading.Lock(); stop=threading.Event()
+    ready_probes=[]
+    if hasattr(bus, 'warm_remote_pcm'):
+        try_ready=bus.warm_remote_pcm
+        def observe_ready(index):
+            verdict=try_ready(index)
+            driver=getattr(bus,'_ndriver',None)
+            sid=f'remote:{index+1}'
+            last=bus._remote_recent_write.get(sid)
+            ready_probes.append(dict(ready=verdict,staging=bus.source_buffer_frames(sid),
+                jitter=driver.receiver_queued(index) if driver is not None else 0,
+                age_ms=round((time.monotonic()-last)*1000,2) if last is not None else None))
+            return verdict
+        bus.warm_remote_pcm=observe_ready
     if a.control:
         w._try_warm_remote_handoff=lambda *_,**__:False
     def mark(key, when=None):
@@ -131,7 +144,7 @@ with tempfile.TemporaryDirectory(prefix='srb-warm-receiver-',ignore_cleanup_erro
         print('RECEIVER-TIMING',json.dumps(dict(previous_ms=round(a.previous*1000),event_fade_ms=round(a.event_fade*1000),
             receiver_fade_ms=round(a.receiver_fade*1000),clock_ms=w.clock_timer.interval(),block_ms=round(n*1000/fs,2),
             native_pumped=bus._npumped_driver is not None,times_from_due_ms=latencies,overlap_blocks=overlap_blocks,
-            control=a.control,late_ingress=a.late_ingress,phase=a.phase,
+            control=a.control,ready_probes=ready_probes,late_ingress=a.late_ingress,phase=a.phase,
             dispatch_to_gate_ms=round((marks['gate']-marks['dispatch'])*1000,2),
             gate_to_audible_ms=round((marks['first_audible']-marks['gate'])*1000,2))),flush=True)
         if a.shared_take:
