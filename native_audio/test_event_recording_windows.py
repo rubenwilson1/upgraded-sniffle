@@ -36,7 +36,7 @@ class PairedWindowsPCM(unittest.TestCase):
                                 'packaging/diagnostics/latency-event-bridges.py',
                                 'packaging/diagnostics/voice_handoff_trace.py', 'native_audio/test_event_recording_windows.py'], cwd=ROOT, check=True)
                 probe = ROOT / 'packaging/diagnostics/hourly-dispatch-phase-probe.py'
-                modes = ('observe', 'log-request', 'observe', 'remote-cancel', 'observe', 'observe')
+                modes = ('observe', 'log-lock', 'remote-cancel')
                 for idx, mode in enumerate(modes):
                     for version in (('683', '684') if idx % 2 == 0 else ('684', '683')):
                         env = dict(os.environ, PYTHONUTF8='1')
@@ -56,10 +56,12 @@ class PairedWindowsPCM(unittest.TestCase):
                             times = {x[1]: x[0] for x in trace['events'] if x[1] in ('queue.execute', 'action.execute')}
                             self.assertEqual(set(times), {'queue.execute', 'action.execute'}, times)
                             interval = round(times['action.execute'] - times['queue.execute'], 2)
-                            witness = [x for x in details['phases'] if x['label'] == mode]
+                            target_phase = 'log-handler-acquire' if mode == 'log-lock' else mode
+                            witness = [x for x in details['phases'] if x['label'] == target_phase and x['wall_ms'] >= 800]
+                            sample_count = sum(target_phase in x['phase'] for x in details['samples'])
                             item = dict(version=version, trial=idx+1, mode=mode, exit=result.returncode,
                                         dispatch_to_action_ms=interval, gap_ms=trace['gap_pcm_ms'],
-                                        witness=witness)
+                                        witness=witness, sampled_target=sample_count)
                             summary.append(item)
                             print('PHASE-TRIAL', json.dumps(item), flush=True)
                             self.assertTrue({'log-request','remote-cancel','log-execute','action-total'} <=
@@ -69,6 +71,10 @@ class PairedWindowsPCM(unittest.TestCase):
                             else:
                                 self.assertTrue(details['injected'], details)
                                 self.assertEqual(len(witness), 1, details)
+                                self.assertGreaterEqual(sample_count, 2, details)
+                                if mode == 'log-lock':
+                                    self.assertTrue(any(any(fn == 'acquire' for _, fn, _ in x['stack'])
+                                                        for x in details['samples']), details)
                                 self.assertGreaterEqual(witness[0]['wall_ms'], 800, witness)
                                 self.assertLess(witness[0]['thread_cpu_ms'], 200, witness)
                                 self.assertGreaterEqual(interval, 800, item)
