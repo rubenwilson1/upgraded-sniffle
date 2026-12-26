@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.16)
+project(srb_lab_monitor LANGUAGES CXX)
+find_package(Threads REQUIRED)
+add_library(srb_lab_monitor SHARED monitor_clock.cpp)
+target_compile_features(srb_lab_monitor PRIVATE cxx_std_17)
+target_link_libraries(srb_lab_monitor PRIVATE Threads::Threads)

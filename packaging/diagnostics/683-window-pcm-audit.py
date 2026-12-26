@@ -31,6 +31,7 @@ p.add_argument('--mmcss',action='store_true')
 p.add_argument('--consumer-mmcss',action='store_true')
 p.add_argument('--dense-list',action='store_true')
 p.add_argument('--real-sinks',action='store_true')
+p.add_argument('--native-monitor',action='store_true')
 p.add_argument('--os-speech',action='store_true')
 p.add_argument('--isolate-focus',choices=('unchanged','suppress','focus-only'),default='unchanged')
 p.add_argument('--first-show',action='store_true')
@@ -85,7 +86,9 @@ with tempfile.TemporaryDirectory(prefix='srb-ui-audio-',ignore_cleanup_errors=Tr
         bus._processor_master_override=True
         sink.procesor=True;sink.processed=False
     halt=threading.Event()
-    real=None;server_reader=None
+    real=None;server_reader=None; monitor_clocks=[]
+    for name in m.audio_config.output_routes:
+        setattr(m.audio_config,name+'_enabled',False)
     m.audio_config.monitor_enabled=True;m.audio_config.monitor_device_id=0
     m.audio_config.output_effects['monitor']['procesor']=a.procesor
     bus.remote_audio.server_enabled=True
@@ -101,7 +104,56 @@ with tempfile.TemporaryDirectory(prefix='srb-ui-audio-',ignore_cleanup_errors=Tr
         if a.procesor:bus.recorder.use_procesor=True
         def physical_capture(name,pcm):
             if name=='monitor' and pcm is not None:store('monitor',pcm)
-        bus._output=physical_capture  # intentionally bypasses physical device
+        if not a.native_monitor:
+            bus._output=physical_capture  # intentionally bypasses physical device
+        else:
+            lib=ctypes.CDLL(os.environ['SRB_NATIVE_MONITOR_LAB'])
+            ptr,size,flt,dbl=ctypes.c_void_p,ctypes.c_size_t,ctypes.POINTER(ctypes.c_float),ctypes.POINTER(ctypes.c_double)
+            lib.lab_now.argtypes=[]; lib.lab_now.restype=ctypes.c_double
+            lib.lab_start.argtypes=[size,ctypes.c_uint,ptr,ptr]; lib.lab_start.restype=ptr
+            lib.lab_copy.argtypes=[ptr,dbl,flt,size]; lib.lab_copy.restype=size
+            lib.lab_close.argtypes=[ptr]; lib.lab_close.restype=None
+            p0=time.perf_counter(); t0=lib.lab_now(); p1=time.perf_counter()
+            assert p1-p0 < .05
+            clock_offset=(p0+p1)/2-t0
+            class DeviceClock:
+                _handle=None
+                def __init__(self, pb):
+                    self.pb=pb
+                def start(self):
+                    render=ctypes.cast(self.pb.lib.srb_portaudio_output_render,ptr)
+                    self._handle=lib.lab_start(frames,fs,self.pb.handle,render)
+                    assert self._handle
+                def collect(self):
+                    stamps=np.empty(512,dtype=np.float64)
+                    blocks=np.empty((512,frames,2),dtype=np.float32)
+                    n=lib.lab_copy(self._handle,stamps.ctypes.data_as(dbl),blocks.ctypes.data_as(flt),512)
+                    assert 30<n<512,n
+                    return [(s+clock_offset,b) for s,b in zip(stamps[:n],blocks[:n])]
+                def close(self):
+                    if self._handle:
+                        lib.lab_close(self._handle)
+                        self._handle=None
+            def open_lab_stream(kind, playback, _options):
+                assert kind=='output'
+                clock=DeviceClock(playback)
+                monitor_clocks.append(clock)
+                return clock
+            def query(*args, **kwargs):
+                return dict(hostapi=0,default_low_output_latency=.02) if args[-1:]==('output',) else []
+            m.sd.query_devices=query
+            m.sd.query_hostapis=lambda *_: {'name':'native clock fixture'}
+            m._native_queue_stream=open_lab_stream
+            if sys.platform!='win32':
+                original_queue=m.NativePlaybackQueue
+                local_queues=[]
+                class CaptureQueue(original_queue):
+                    def __init__(self,*args):
+                        super().__init__(*args)
+                        local_queues.append(self)
+                m.NativePlaybackQueue=CaptureQueue
+                m.sd.OutputStream=lambda **kw: open_lab_stream('output',local_queues[-1],kw)
+            bus._ndevice=True
         def drain_server():
             while not halt.is_set():
                 try:pcm=bus.remote_send_queue.get(timeout=.04)
@@ -189,7 +241,8 @@ while time.monotonic()<end:
         assert bus._npumped_driver is not None and bus._npumped_driver.pump_running()
         if sys.platform=='win32':
             assert bus._npumped_driver.pump_mmcss_state()==int(a.mmcss),bus._npumped_driver.pump_mmcss_state()
-        before=dict(bus._physical_queue_drops)
+        if a.native_monitor:
+            assert len(monitor_clocks)==1 and bus._output_pipes.get('monitor') is not None
         ids={f'encoder:{enc.id}' for enc in encoder_manager.encoders}
         assert set(bus._ndriver_out_attached)>={'recording','monitor'}|ids,bus._ndriver_out_attached
         if a.procesor:
@@ -201,6 +254,8 @@ while time.monotonic()<end:
         baseline=time.perf_counter()
         pump(.30)
         if pressure:take_pressure()
+        before=dict(bus._physical_queue_drops)
+        before_monitor=dict(bus._output_stats.get('monitor',{}))
         counts=lambda: dict(dialogs=len(w.findChildren(QDialog)),menus=len(w.findChildren(QMenu)),tray_icons=len(w.findChildren(QSystemTrayIcon)))
         objects_before=counts()
         if a.case.startswith('opciones'):
@@ -362,6 +417,12 @@ while time.monotonic()<end:
         phases['qt_objects_after']=counts()
         phases['principal_focus_ms']=[round((t-begin)*1000,2) for t in focus_events if t>=begin]
         phases['focus_call_ms']=[(round((t-begin)*1000,2),d) for t,d in measured_focus if t>=begin]
+        if a.native_monitor:
+            assert len(monitor_clocks)==1 and bus._output_pipes.get('monitor') is not None
+            with lock:
+                capture['monitor']=monitor_clocks[0].collect()
+            raw=bus._output_stats['monitor']
+            phases['monitor_output_delta']={k:v-before_monitor.get(k,0) for k,v in raw.items()}
         stats={}
         for name in capture:
             with lock: rows=[(ts,b) for ts,b in capture[name] if begin-.12<=ts<=ended+.45]
@@ -389,7 +450,7 @@ while time.monotonic()<end:
                              silence_at_ms=silence_at_ms,delay_at_ms=delay_at_ms,phase_discontinuities=phase_gaps,phase_discontinuities_delivered_at_ms=phase_at_ms)
         print('SRB-UI-PCM',a.case,dict(isolate_focus=a.isolate_focus,started_hidden=a.first_show,gesture_ms=round((ended-begin)*1000,3),phases=phases,outputs=stats,
               pump_continuous=bus._npumped_driver is not None,procesor=a.procesor,mmcss_state=bus._npumped_driver.pump_mmcss_state(),cpu_pressure=pressure,queue_drops={n:v-before.get(n,0) for n,v in bus._physical_queue_drops.items() if v>before.get(n,0)},ui_real=a.case.startswith(('bandeja','minimizar')),consumer_mmcss=a.consumer_mmcss,registrations=registrations,dense_list=a.dense_list,
-              real_sinks=bool(real),restore_method=a.restore_method,speech_backend=speech_backend),flush=True)
+              real_sinks=bool(real),native_monitor=a.native_monitor,restore_method=a.restore_method,speech_backend=speech_backend),flush=True)
         if real:
             pump(1.5)  # enough encoded tail to decode without conflating end-of-stream with restoration
             for format,audio in real.files_and_wire().items():

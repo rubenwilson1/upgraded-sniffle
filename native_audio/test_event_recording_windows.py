@@ -24,16 +24,24 @@ class UIWindowsPCM(unittest.TestCase):
                 self.assertEqual(subprocess.check_output(['git','rev-parse','HEAD'],cwd=path,text=True).strip(),SOURCE)
                 for asset in ('srb_audio.dll','libssl-3-x64.dll','libcrypto-3-x64.dll','ffmpeg.exe'):
                     shutil.copy2(ROOT/asset,path/asset)
-                env=dict(os.environ,PYTHONUTF8='1',QT_QPA_PLATFORM='windows')
+                monitor_build=Path(tmp)/'monitor-build'
+                monitor_source=ROOT/'packaging/diagnostics/monitor_clock'
+                subprocess.run(['cmake','-S',str(monitor_source),'-B',str(monitor_build),'-A','x64'],check=True,timeout=45)
+                subprocess.run(['cmake','--build',str(monitor_build),'--config','Release'],check=True,timeout=60)
+                lab_dll=monitor_build/'Release'/'srb_lab_monitor.dll'
+                self.assertTrue(lab_dll.is_file(),lab_dll)
+                env=dict(os.environ,PYTHONUTF8='1',QT_QPA_PLATFORM='windows',SRB_NATIVE_MONITOR_LAB=str(lab_dll))
                 # Only Options/idle here. The Windows minimize/restore result belongs to the earlier benchmark.
                 probe=ROOT/'packaging/diagnostics/683-window-pcm-audit.py'
-                cases=[('idle-pressure','reposo',('--carga','--procesor')),
-                       ('dense-unloaded','opciones-densas',('--procesor', '--trace-options'))]
-                choices=('none','observe','yield')
+                cases=[('idle-pressure-native','reposo',('--carga','--procesor','--native-monitor')),
+                       ('dense-unloaded-native','opciones-densas',('--procesor','--trace-options','--native-monitor'))]
                 for index in range(3):
-                    for mode in choices[index:] + choices[:index]:
+                    choices=('yield-python','none-native','yield-native')
+                    for mode in choices[index:]+choices[:index]:
+                        kind,route=mode.split('-')
+                        extra=('--native-monitor',) if route=='native' else ()
                         cases.append((f'dense-pressure-{mode}-{index+1}','opciones-densas',
-                                      ('--carga','--procesor','--trace-options','--options-checkpoint',mode)))
+                                      ('--carga','--procesor','--trace-options','--options-checkpoint',kind,*extra)))
                 results=[]
                 for label,case,opts in cases:
                     with self.subTest(group=label,case=case):
