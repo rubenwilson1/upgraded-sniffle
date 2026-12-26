@@ -35,19 +35,17 @@ class WindowsUnmarkedHandoff(unittest.TestCase):
                     cmd=[sys.executable,'-m','unittest',test,'-v']
                     result=subprocess.run(cmd,cwd=path,env=dict(os.environ,QT_QPA_PLATFORM='offscreen',PYTHONUTF8='1'),timeout=120)
                     print('DEADLINE-SUITE',test,result.returncode,flush=True)
-                plan=[]
-                for repetition in range(4):
-                    order=('683','685','patch') if repetition%2==0 else ('patch','685','683')
-                    plan.extend((version,'observer') for version in order)
-                plan.extend((version,'observer') for version in ('683','patch','patch','685','patch','patch'))
-                plan.extend(('patch',mode) for mode in ('drop-control','queue-control'))
+                plan=[(v,'observer') for v in ('683','patch','685','patch','patch','683',
+                                                'patch','685','patch','patch','patch','patch')]
+                plan.extend(('patch',m) for m in ('warm-reference','late-old-ingress',
+                                                   'warm-reference','late-old-ingress'))
                 for cycle,(version,mode) in enumerate(plan,1):
                     path=worktrees[version]
                     env=dict(os.environ,QT_QPA_PLATFORM='offscreen',PYTHONUTF8='1',SRB_TRIAL_ROOT=str(path))
                     script=ROOT/'packaging'/'diagnostics'/'latency-playlist-pcm-unmarked-audit.py'
-                    extra=['--watch-unmarked','wait','--dual-capture']
-                    if mode=='drop-control': extra.append('--omit-capture-blocks')
-                    if mode=='queue-control': extra.append('--stall-queue-reader')
+                    extra=['--watch-unmarked','wait','--dual-capture','--deck-inputs']
+                    if mode=='warm-reference': extra.append('--warm-ingress-clock')
+                    if mode=='late-old-ingress': extra.extend(('--hold-old-ingress-blocks','2'))
                     run=subprocess.run([sys.executable,'-u',str(script),*args,*extra],cwd=path,env=env,
                                        capture_output=True,encoding='utf8',errors='replace',timeout=24)
                     print('UNMARKED-RAW',version,cycle,mode,run.returncode,run.stdout,run.stderr,flush=True)
@@ -57,23 +55,20 @@ class WindowsUnmarkedHandoff(unittest.TestCase):
                     print('UNMARKED-ROW',json.dumps(row),flush=True)
                 print('UNMARKED-RESULT',json.dumps(results),flush=True)
                 self.assertEqual(len(results),len(plan))
+                forced=[]
                 for row in results:
-                    measure=row['metrics']
-                    self.assertTrue(measure,row)
-                    dual=measure['dual']
-                    self.assertFalse(dual['pcm_mismatch_ids'],row)
-                    if row['mode']=='drop-control':
-                        self.assertEqual(len(dual['missing_after_drain']),2,row)
-                        self.assertFalse(dual['missing_before_drain'],row)
-                        self.assertEqual(dual['native_evictions'],0,row)
-                    if row['mode']=='queue-control':
-                        self.assertFalse(dual['missing_after_drain'],row)
-                        self.assertGreaterEqual(len(dual['missing_before_drain']),2,row)
-                        self.assertEqual(len(dual['missing_before_drain']),dual['native_evictions'],row)
-                    missing=len(dual['missing_after_drain'])+len(dual['missing_before_drain'])
-                    expected=round(missing*measure['block_size']*1000/measure['sample_rate'])
-                    self.assertLessEqual(abs(measure['tail_deficit_ms']-dual['pre_tail_deficit_ms']-expected),1,row)
-                    self.assertLessEqual(abs(measure['marker_overlap_ms']-dual['pre_marker_overlap_ms']),1,row)
+                    m=row['metrics']
+                    self.assertTrue(m,row)
+                    d=m['dual']; q=m['ingress']
+                    self.assertFalse(d['pcm_mismatch_ids'],row)
+                    self.assertEqual(q['input_overlap_ms'],d['pre_marker_overlap_ms'],row)
+                    self.assertTrue(all(q['same_marker_frames']),row)
+                    if row['mode']=='late-old-ingress':
+                        self.assertGreaterEqual(q['old']['push_block']-q['old']['submit_block'],2,row)
+                        self.assertFalse(d['missing_before_drain'] or d['missing_after_drain'],row)
+                        forced.append(row)
+                self.assertTrue(any(m['code'] and m['metrics']['marker_overlap_ms']>=140 and
+                                    m['metrics']['delay_ms']>=0 for m in forced),forced)
             finally:
                 for path in worktrees.values():
                     subprocess.run(['git','worktree','remove','--force',str(path)],cwd=ROOT,check=True)

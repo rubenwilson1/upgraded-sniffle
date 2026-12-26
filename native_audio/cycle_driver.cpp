@@ -160,10 +160,38 @@ struct CycParamsStore {
     int nslots = -1;  // -1: todas; 0: ninguna
 };
 
+// Off-air fixture owns this capture across pump restarts; never armed by the app.
+struct LabDeckInputs {
+    std::string old_id, new_id;
+    std::size_t frames, cap;
+    std::vector<float> old_pcm, new_pcm;
+    std::vector<double> time_ms;
+    std::mutex lock;
+    std::size_t count = 0;
+    LabDeckInputs(const char* old_src, const char* new_src, std::size_t fs, std::size_t blocks)
+        : old_id(old_src), new_id(new_src), frames(fs), cap(blocks),
+          old_pcm(fs * blocks), new_pcm(fs * blocks), time_ms(blocks) {}
+    void capture(const std::vector<CycSource>& sources, const std::vector<const float*>& wet) {
+        std::lock_guard<std::mutex> hold(lock);
+        const auto row = count++;
+        if (row >= cap) return;
+        const auto here = std::chrono::steady_clock::now().time_since_epoch();
+        time_ms[row] = std::chrono::duration<double, std::milli>(here).count();
+        for (std::size_t i = 0; i < sources.size(); ++i) {
+            const auto& id = sources[i].id;
+            if (!wet[i] || (id != old_id && id != new_id)) continue;
+            float* dst = (id == old_id ? old_pcm : new_pcm).data() + row * frames;
+            for (std::size_t f = 0; f < frames; ++f) dst[f] = wet[i][f * 2];
+        }
+    }
+};
+
 struct CycleDriver {
     // flags de fuente: bit 1 (1<<1) = miembro de duck_sources, mismo convenio que srb_eng.
     std::size_t frames;
     double rate;
+    LabDeckInputs* lab_dual_input = nullptr;
+    int lab_encoder_dest = -1;
     std::mutex m;
     void* rr;
     void* rm;
@@ -247,6 +275,33 @@ struct CycleDriver {
 
 CycleDriver* drv(void* h) { return static_cast<CycleDriver*>(h); }
 }  // namespace
+
+extern "C" SRB_EXPORT void* srb_lab_deck_create(const char* old_src, const char* new_src,
+                                                    unsigned frames, unsigned blocks) {
+    if (!frames || frames > 4096 || !blocks || blocks > 512) return nullptr;
+    try { return new LabDeckInputs(old_src, new_src, frames, blocks); } catch (...) { return nullptr; }
+}
+extern "C" SRB_EXPORT void srb_lab_deck_destroy(void* tape) {
+    delete static_cast<LabDeckInputs*>(tape);
+}
+extern "C" SRB_EXPORT void srb_lab_deck_attach(void* h, int dest, void* tape) {
+    // The fixture attaches before starting the pump.
+    auto* d = drv(h);
+    d->lab_encoder_dest = dest;
+    d->lab_dual_input = static_cast<LabDeckInputs*>(tape);
+}
+extern "C" SRB_EXPORT unsigned srb_lab_deck_read(void* tape, float* old_pcm, float* new_pcm,
+                                                    double* times, unsigned blocks) {
+    auto& t = *static_cast<LabDeckInputs*>(tape);
+    std::lock_guard<std::mutex> hold(t.lock);
+    const auto n = std::min<std::size_t>(blocks, std::min(t.count, t.cap));
+    if (old_pcm && new_pcm && times) {
+        std::copy_n(t.old_pcm.data(), n * t.frames, old_pcm);
+        std::copy_n(t.new_pcm.data(), n * t.frames, new_pcm);
+        std::copy_n(t.time_ms.data(), n, times);
+    }
+    return static_cast<unsigned>(t.count);
+}
 
 extern "C" SRB_EXPORT int srb_cyc_abi() { return 2; }
 
@@ -883,6 +938,8 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
     for (int t = 0; t < ndest; ++t) {
         if (srb_eng_pull(eng, ed[t], d->scratch.data(), frames)) {
             produced |= uint64_t(1) << t;
+            if (t == d->lab_encoder_dest && d->lab_dual_input)
+                d->lab_dual_input->capture(d->sources, wet_ptrs);
             if (d->dests[t].oq)
                 d->oq_drops[t] += srb_bus_queue_push(d->dests[t].oq, d->scratch.data()) ? 1 : 0;
             if (out_ptrs && t < nout && out_ptrs[t])

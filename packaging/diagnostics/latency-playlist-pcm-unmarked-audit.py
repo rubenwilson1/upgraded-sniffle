@@ -43,6 +43,9 @@ p.add_argument('--expect-nominal-overlap', type=float, help='unmarked overlap in
 p.add_argument('--omit-capture-blocks', action='store_true')
 p.add_argument('--dual-capture', action='store_true')
 p.add_argument('--stall-queue-reader', action='store_true')
+p.add_argument('--deck-inputs', action='store_true')
+p.add_argument('--hold-old-ingress-blocks', type=int, default=0)
+p.add_argument('--warm-ingress-clock', action='store_true')
 p.add_argument('--watch-unmarked',choices=('none','wait','early-control','cancel-control'),default='none')
 p.add_argument('--queued', action='store_true', help='add the next Principal file to the real queue')
 p.add_argument('--folder-subdir', action='store_true', help='put fixture files in a subfolder of the matching rule')
@@ -88,12 +91,31 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
             w._hourly_pcm_release = lambda *_, **__: None  # Previous late-dispatch control.
     lock=threading.Lock(); pcm=[]; received=[]; recorded=[]; omitted=[]
     received_blocks=[]; audit_queue=[]; seq_context=threading.local()
+    tape=None; submit_events={}; first_source_attaches={}
+    old_sid,new_sid=(d.source_id for d in e.principal_decks)
+    def bind(lib,name,result,*args):
+        fn=getattr(lib,name); fn.restype=result; fn.argtypes=list(args); return fn
     if a.dual_capture:
         from native_cycle import NativeCycleDriver
         f32=ct.POINTER(ct.c_float); u64=ct.c_ulonglong; lib=native_mixer._lib
         arm=lib.srb_lab_bus_arm; arm.argtypes=[ct.c_void_p,ct.c_uint]; arm.restype=ct.c_int
         take=lib.srb_lab_bus_take; take.argtypes=[ct.c_void_p,f32,ct.c_uint,ct.POINTER(u64)]; take.restype=ct.c_int
         snap=lib.srb_lab_bus_snapshot; snap.argtypes=[ct.c_void_p,f32,ct.c_uint,ct.POINTER(u64)]; snap.restype=u64
+        if a.deck_inputs:
+            ptr=ct.c_void_p; ui=ct.c_uint; d64=ct.POINTER(ct.c_double)
+            create=bind(lib,'srb_lab_deck_create',ptr,ct.c_char_p,ct.c_char_p,ui,ui)
+            release_tape=bind(lib,'srb_lab_deck_destroy',None,ptr)
+            attach_tape=bind(lib,'srb_lab_deck_attach',None,ptr,ct.c_int,ptr)
+            read_tape=bind(lib,'srb_lab_deck_read',ui,ptr,f32,f32,d64,ui)
+            tape=create(old_sid.encode(),new_sid.encode(),e.master_bus.block_size,512)
+            assert tape
+            attach_queue=NativeCycleDriver.attach_queue
+            def track_attach(driver,sid,q,layer=0):
+                result=attach_queue(driver,sid,q,layer)
+                if layer==0 and sid in (old_sid,new_sid) and sid not in first_source_attaches:
+                    first_source_attaches[sid]=(time.perf_counter()*1000,read_tape(tape,None,None,None,0),q.frames)
+                return result
+            NativeCycleDriver.attach_queue=track_attach
         original_attach=NativeCycleDriver.attach_output
         def attach(driver,name,q):
             if name=='encoder:fixture':
@@ -102,6 +124,7 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
                     audit_queue.append(q)
                 elif audit_queue[0] is not q:
                     raise AssertionError('fixture queue replaced')
+                if tape: attach_tape(driver._h,driver._dests[name],tape)
             return original_attach(driver,name,q)
         def get(q,timeout):
             block=np.empty((q.frames,2),dtype=np.float32); seq=u64()
@@ -156,6 +179,22 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
     sink=Sink(); encoder_manager.encoders=[sink]
     encoder_manager.send_audio=lambda wet,**_: sink.send_audio(wet)
     orig_wait=threading.Event.wait
+    if tape:
+        def cycle_count(): return read_tape(tape,None,None,None,0)
+        prod=e.master_bus.submit_audio
+        def track_submit(sid,block,*aa,**kw):
+            first=sid in (old_sid,new_sid) and sid not in submit_events
+            if not first: return prod(sid,block,*aa,**kw)
+            at=time.perf_counter()*1000; block_n=cycle_count()
+            if sid==old_sid and a.hold_old_ingress_blocks:
+                until=time.perf_counter()+.35
+                while cycle_count()<block_n+a.hold_old_ingress_blocks and time.perf_counter()<until:
+                    time.sleep(.001)
+            pre_push_at=time.perf_counter()*1000; pre_push_n=cycle_count()
+            result=prod(sid,block,*aa,**kw)
+            submit_events[sid]=[at,block_n,pre_push_at,pre_push_n,time.perf_counter()*1000,cycle_count(),len(block)]
+            return result
+        e.master_bus.submit_audio=track_submit
     try:
         fs=e.master_bus.sample_rate
         folder=root/'regla-personalizada' if a.folder_type else root
@@ -292,6 +331,11 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
             if a.long_local_mp3 and path == str(second):
                 trace.append(('prepare', second.name, round((time.monotonic()-t0)*1000), kwargs))
             return preload(path, **kwargs)
+        if tape and (a.hold_old_ingress_blocks or a.warm_ingress_clock):
+            spin=time.perf_counter()+1.5
+            while cycle_count()<4 and time.perf_counter()<spin:
+                app.processEvents(); time.sleep(.002)
+            assert cycle_count()>=4,'encoder PCM clock did not start'
         with (patch.object(player.sf,'SoundFile',open_file), patch.object(player.AudioPlayerDeck,'play_track',play),
               patch.object(ScheduledAudioPrep,'_load',staticmethod(prepare))):
             if a.change_queue:
@@ -432,6 +476,36 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
                         pre_marker_overlap_ms=round(1000*(u1[0]+length-u2[0])/fs),
                         pre_tail_deficit_ms=round(1000*(u0[0]+round(duration*fs)-u1[0]-length)/fs),
                         pre_markers=[u0,u1,u2])
+        ingress=None
+        if tape:
+            fsblock=int(e.master_bus.block_size)
+            old_input=np.empty(512*fsblock,dtype=np.float32)
+            new_input=np.empty_like(old_input)
+            times=np.empty(512,dtype=np.float64)
+            count=read_tape(tape,old_input.ctypes.data_as(f32),new_input.ctypes.data_as(f32),times.ctypes.data_as(d64),512)
+            first,last=dual['pre_ids']; assert last<=count<=512,(count,first,last)
+            start=(first-1)*fsblock; stop=last*fsblock
+            astream=old_input[start:stop]; bstream=new_input[start:stop]
+            u0,u1,u2=dual['pre_markers']
+            i0=locate(edge0,u0[0]-3*fsblock,u0[0]+3*fsblock,astream)
+            i1=locate(edge1,u1[0]-3*fsblock,u1[0]+3*fsblock,astream)
+            i2=locate(edge2,u2[0]-3*fsblock,u2[0]+3*fsblock,bstream)
+            assert i0[1]>=.2 and min(i1[1],i2[1])>=.07,(i0,i1,i2)
+            deck_overlap=round(1000*(i1[0]+length-i2[0])/fs)
+            def ingress_row(sid,mark):
+                idx=(mark+start)//fsblock
+                submit=submit_events[sid]; attached=first_source_attaches.get(sid)
+                return dict(block=idx+1,frame=(mark+start)%fsblock,submit_block=submit[1],
+                            push_block=submit[3],post_push_block=submit[5],
+                            attach_block=attached[1] if attached else None,
+                            queued_frames_when_attached=attached[2] if attached else None,
+                            controlled_hold_ms=round(submit[2]-submit[0],3),
+                            mixer_after_submit_ms=round(times[idx]-submit[0],3),
+                            mixer_after_push_ms=round(times[idx]-submit[2],3))
+            ingress=dict(old=ingress_row(old_sid,i0[0]),new=ingress_row(new_sid,i2[0]),
+                         old_tail_block=(i1[0]+length+start)//fsblock+1,
+                         input_overlap_ms=deck_overlap, input_markers=[i0,i1,i2],
+                         same_marker_frames=[i0[0]==u0[0],i1[0]==u1[0],i2[0]==u2[0]])
         level=np.median(levels[old_on+20:old_on+50,0]); stable=np.flatnonzero(levels[old_on:old_off,0]>.95*level)
         ramp=round((source_end-(old_on+stable[-1])*n)*1000/fs) if len(stable) else None
         nominal_overlap=round(1000*(source_end-start_marker[0])/fs) if min(start_old[1],start_marker[1])>=.2 and not a.manual else None
@@ -476,7 +550,7 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
                          pre_handoff_phase_edges=edges,capture_omitted_frames=removed,
                          captured_arrival_gaps_ms=arrival_gaps,encoder_queue_drops=stats.get('encoder:fixture'),
                          native_encoder_attached='encoder:fixture' in e.master_bus._ndriver_out_attached,
-                         block_size=int(e.master_bus.block_size),sample_rate=int(fs),dual=dual)
+                         block_size=int(e.master_bus.block_size),sample_rate=int(fs),dual=dual,ingress=ingress)
             print('UNMARKED-METRICS',json.dumps(metrics),flush=True)
             if a.watch_unmarked!='none':
                 assert observed_wait, observed_wait
@@ -505,5 +579,6 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
         encoder_manager.encoders=[]
         try:
             e.shutdown()
+            if tape: release_tape(tape)
         finally:
             logging.shutdown()
