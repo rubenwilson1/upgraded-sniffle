@@ -1,5 +1,8 @@
 """Measure actual settings window and native tray actions against PCM delivery."""
 import argparse
+import ast
+import inspect
+import textwrap
 import ctypes
 import os
 import queue
@@ -9,18 +12,20 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import ExitStack
 from unittest.mock import patch
 
 import numpy as np
 import soundfile as sf
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, QTimer
-from PySide6.QtWidgets import QApplication, QDialog, QMenu, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QDialog, QMenu, QSystemTrayIcon, QTabWidget, QWidget
 
 p=argparse.ArgumentParser()
 p.add_argument('case',choices=('reposo','opciones','minimizar','minimizar-barra','bandeja','bandeja-max','opciones-densas','carga-cpu','control-qt','control-python'))
 p.add_argument('--procesor',action='store_true')
 p.add_argument('--carga',action='store_true')
 p.add_argument('--trace-options',action='store_true')
+p.add_argument('--options-checkpoint',choices=('none','observe','yield'),default='none')
 p.add_argument('--skip-advert-refresh',action='store_true')
 p.add_argument('--mmcss',action='store_true')
 p.add_argument('--consumer-mmcss',action='store_true')
@@ -205,6 +210,10 @@ while time.monotonic()<end:
                     super().__init__(*args)
                     phases['construction_finished']=time.perf_counter()
                     self.installEventFilter(filter)
+                    # Check the unchanged tree outside the measured audio window.
+                    phases['widget_signature'] = lambda: dict(count=len(self.findChildren(QWidget)),
+                        tabs=[[tab.tabText(i) for i in range(tab.count())]
+                              for tab in self.findChildren(QTabWidget)])
                     QTimer.singleShot(85,self.reject)
             m.AudioSettingsDialog=TimedOptions
             def measure(label, fn, *, skip=False):
@@ -216,26 +225,69 @@ while time.monotonic()<end:
                     finally:
                         options_steps.append((label, start, time.perf_counter(), skip))
                 return wrapped
-            if a.trace_options:
-                import publicidad_ui
-                from enlatados_ui import ProgramasEnlatadosPanel
-                from promos_ui import PromosPanel
-                cls = publicidad_ui.PublicidadPanel
-                refresh = cls.refresh
-                def measured_refresh(panel, *args, **kwargs):
-                    return measure('Publicidad.refresh.' + panel.mode, refresh,
-                                   skip=a.skip_advert_refresh)(panel, *args, **kwargs)
-                with patch.object(cls, 'refresh', measured_refresh), \
-                        patch.object(cls, '__init__', measure('Publicidad.__init__', cls.__init__)), \
-                        patch.object(ProgramasEnlatadosPanel, '__init__', measure('Enlatados.__init__', ProgramasEnlatadosPanel.__init__)), \
-                        patch.object(PromosPanel, '__init__', measure('Promos.__init__', PromosPanel.__init__)), \
-                        patch.object(w, '_publicidad_config_data', measure('Publicidad.config', w._publicidad_config_data)):
-                    begin=time.perf_counter();w._open_settings();ended=time.perf_counter()
-            else:
+            with ExitStack() as instrumentation:
+                if a.options_checkpoint != 'none':
+                    target = original.__init__
+                    source = textwrap.dedent(inspect.getsource(target))
+                    tree = ast.parse(source)
+                    largest = {"ms": 0, "line": None}
+                    checkpoints = [0.0,0]
+                    def checkpoint(line):
+                        now = time.perf_counter()
+                        if checkpoints[0]:
+                            since = (now-checkpoints[0])*1000
+                            if since > largest['ms']:
+                                largest.update(ms=round(since,3),line=line)
+                            if since < 8:
+                                return
+                            if a.options_checkpoint == 'yield':
+                                # Release the interpreter briefly without processing reentrant Qt events.
+                                time.sleep(.001)
+                            checkpoints[1] += 1
+                        checkpoints[0] = time.perf_counter()
+                    def mark(body):
+                        rewritten=[]
+                        for index,node in enumerate(body):
+                            if index % 6 == 0:
+                                call=ast.parse(f'_lab_settings_checkpoint({node.lineno + target.__code__.co_firstlineno - 1})').body[0]
+                                rewritten.append(ast.copy_location(call,node))
+                            if isinstance(node, (ast.For, ast.While, ast.If, ast.With, ast.Try)):
+                                for key in ('body','orelse','finalbody'):
+                                    if block := getattr(node,key,None):
+                                        setattr(node,key,mark(block))
+                            rewritten.append(node)
+                        return rewritten
+                    tree.body[0].body=mark(tree.body[0].body)
+                    cls=ast.parse('class AudioSettingsDialog:\n    pass').body[0]
+                    cls.body=tree.body
+                    compiled=ast.Module(body=[cls],type_ignores=[])
+                    ns={}
+                    exec(compile(ast.fix_missing_locations(compiled),'options-checkpoint-probe','exec'),m.__dict__,ns)
+                    code=ns['AudioSettingsDialog'].__init__.__code__
+                    assert code.co_freevars==target.__code__.co_freevars
+                    instrumentation.enter_context(patch.object(m,'_lab_settings_checkpoint',checkpoint,create=True))
+                    instrumentation.callback(setattr,target,'__code__',target.__code__)
+                    target.__code__=code
+                if a.trace_options:
+                    import publicidad_ui
+                    from enlatados_ui import ProgramasEnlatadosPanel
+                    from promos_ui import PromosPanel
+                    cls = publicidad_ui.PublicidadPanel
+                    refresh = cls.refresh
+                    def measured_refresh(panel, *args, **kwargs):
+                        return measure('Publicidad.refresh.' + panel.mode, refresh,
+                                       skip=a.skip_advert_refresh)(panel, *args, **kwargs)
+                    instrumentation.enter_context(patch.object(cls,'refresh',measured_refresh))
+                    instrumentation.enter_context(patch.object(cls,'__init__',measure('Publicidad.__init__',cls.__init__)))
+                    instrumentation.enter_context(patch.object(ProgramasEnlatadosPanel,'__init__',measure('Enlatados.__init__',ProgramasEnlatadosPanel.__init__)))
+                    instrumentation.enter_context(patch.object(PromosPanel,'__init__',measure('Promos.__init__',PromosPanel.__init__)))
                 begin=time.perf_counter();w._open_settings();ended=time.perf_counter()
+                if a.options_checkpoint != 'none':
+                    phases['checkpoint_stats']=dict(mode=a.options_checkpoint,intervals=checkpoints[1],largest=largest)
             assert phases.get('construction_finished') and first
             phases['dialog_ready_ms']=round((first[0]-begin)*1000,3)
             phases['construct_ms']=round((phases.pop('construction_finished')-begin)*1000,3)
+            phases['widget_signature']=phases['widget_signature']()
             phases['traced_options_steps']=[(label,round((start-begin)*1000,3),
                                              round((end-begin)*1000,3),skipped)
                                             for label,start,end,skipped in options_steps]

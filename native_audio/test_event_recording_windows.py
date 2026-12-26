@@ -27,13 +27,13 @@ class UIWindowsPCM(unittest.TestCase):
                 env=dict(os.environ,PYTHONUTF8='1',QT_QPA_PLATFORM='windows')
                 # Only Options/idle here. The Windows minimize/restore result belongs to the earlier benchmark.
                 probe=ROOT/'packaging/diagnostics/683-window-pcm-audit.py'
-                cases=[('idle-pressure','reposo',('--carga', '--procesor')),
+                cases=[('idle-pressure','reposo',('--carga','--procesor')),
                        ('dense-unloaded','opciones-densas',('--procesor', '--trace-options'))]
-                for suffix in ('a','b','c'):
-                    cases += [('dense-pressure-'+suffix,'opciones-densas',('--carga','--procesor','--trace-options')),
-                              ('simple-pressure-'+suffix,'opciones',('--carga','--procesor','--trace-options')),
-                              ('dense-no-refresh-'+suffix,'opciones-densas',('--carga','--procesor','--trace-options','--skip-advert-refresh')),
-                              ('dense-no-processor-'+suffix,'opciones-densas',('--carga','--trace-options'))]
+                choices=('none','observe','yield')
+                for index in range(3):
+                    for mode in choices[index:] + choices[:index]:
+                        cases.append((f'dense-pressure-{mode}-{index+1}','opciones-densas',
+                                      ('--carga','--procesor','--trace-options','--options-checkpoint',mode)))
                 results=[]
                 for label,case,opts in cases:
                     with self.subTest(group=label,case=case):
@@ -47,5 +47,7 @@ class UIWindowsPCM(unittest.TestCase):
                         print('WINDOW-CASE',json.dumps(row),flush=True)
                 print('WINDOW-RESULT',json.dumps(results),flush=True)
                 self.assertEqual(len(results),len(cases))
+                candidates=[row['phases']['widget_signature'] for row in results if row['case']=='opciones-densas']
+                self.assertTrue(candidates and all(x==candidates[0] for x in candidates),candidates)
             finally:
                 subprocess.run(['git','worktree','remove','--force',str(path)],cwd=ROOT,check=True)
