@@ -33,6 +33,7 @@ p.add_argument('--pop-control', action='store_true', help='prove that the known 
 p.add_argument('--protect-boundary', action='store_true', help='a planner event within the guard blocks early staging')
 p.add_argument('--music-cue', type=float, help='verified cue in the disposable source file')
 p.add_argument('--cue-floor', type=float, default=0., help='protected boundary before which no overlap is allowed')
+p.add_argument('--short-fade-study', choices=('tonal','music-like','matched','opposed'))
 p.add_argument('--emit-json', action='store_true', help='print a final JSON summary for Windows native tests')
 p.add_argument('--expect-eof', action='store_true', help='verified marker cannot be used without crossing the protected boundary')
 p.add_argument('--expect-marked-advance', type=float, default=.35, help='audible lead relative to a verified point, independent of --overlap')
@@ -108,6 +109,21 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
         edge0=.18*rng.standard_normal(length)
         x1=.29*np.sin(2*np.pi*317*t); x1[:length]+=edge0; x1[-length:]+=edge1
         x2=.29*np.sin(2*np.pi*1031*t); x2[:length]+=edge2
+        if a.short_fade_study in ('matched','opposed','music-like'):
+            # Keep low-level independent pilots and onset markers while the main
+            # signal tests cancellation or independent harmonic envelopes.
+            x1=.08*np.sin(2*np.pi*317*t); x2=.08*np.sin(2*np.pi*1031*t)
+            if a.short_fade_study == 'music-like':
+                x1+=(.6+.4*np.square(np.sin(2*np.pi*2.3*t)))*sum(q*np.sin(2*np.pi*f*t) for f,q in ((145,.17),(449,.09),(1181,.035)))
+                x2+=(.6+.4*np.square(np.cos(2*np.pi*3.7*t)))*sum(q*np.sin(2*np.pi*f*t) for f,q in ((183,.14),(557,.11),(1531,.035)))
+            else:
+                sign = 1 if a.short_fade_study == 'matched' else -1
+                carrier_hz=220
+                aligned=t + duration - a.overlap
+                x1+=.27*np.sin(2*np.pi*carrier_hz*t)
+                x2+=sign*.27*np.sin(2*np.pi*carrier_hz*aligned)
+            edge0*=.5;edge1*=.5;edge2*=.5
+            x1[:length]+=edge0;x1[-length:]+=edge1;x2[:length]+=edge2
         if a.test_trim_edges:
             assert a.route == 'principal' and a.folder_type and a.silence_db == -20 and not a.fade_in
             # Deliberate non-window-aligned edges. Main signal peaks above
@@ -315,6 +331,25 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
         level=np.median(levels[old_on+20:old_on+50,0]); stable=np.flatnonzero(levels[old_on:old_off,0]>.95*level)
         ramp=round((source_end-(old_on+stable[-1])*n)*1000/fs) if len(stable) else None
         nominal_overlap=round(1000*(source_end-start_marker[0])/fs) if min(start_old[1],start_marker[1])>=.2 and not a.manual else None
+        if a.short_fade_study:
+            assert min(start_old[1],end_marker[1],start_marker[1])>=.07,(start_old,end_marker,start_marker)
+            end=end_marker[0]+length;start=start_marker[0];pad=round(.018*fs)
+            assert 0<min(start,end)-pad<max(start,end)+pad<len(x)
+            window=x[min(start,end)-pad:max(start,end)+pad].astype(float)
+            spans=np.flatnonzero(np.diff(np.r_[False,np.abs(window)<1e-7,False])).reshape(-1,2)
+            flat=max((int(hi-lo) for lo,hi in spans),default=0)
+            k=round(.005*fs)
+            rms=np.sqrt(np.convolve(window**2,np.ones(k)/k,mode='valid'))
+            ref=x[end-round(.25*fs):end-round(.15*fs)].astype(float)
+            reference=float(np.sqrt(np.mean(ref**2))); assert reference>.025,reference
+            jump=float(np.max(np.abs(np.diff(window))))
+            print('SHORT-WINDOWS',json.dumps(dict(fixture=a.short_fade_study,requested_ms=round(a.overlap*1000),
+                marker_overlap_ms=pcm_overlap,nominal_overlap_ms=nominal_overlap,flat_frames=flat,flat_ms=round(flat/fs*1000,3),
+                minimum_5ms_db_rel=round(float(20*np.log10(max(float(rms.min())/reference,1.e-6))),2),
+                largest_one_frame_step=round(jump,5),reference_rms=round(reference,5),
+                queue_drops=stats.get('encoder:fixture',0),sample_rate=int(fs),
+                outgoing_duration_s=a.duration,cold=a.cold,delay_s=a.delay,queued=a.queued,changed=a.change_queue,
+                opens=[z for z in trace if z[0] in ('open','queue-change')],markers=[start_old,end_marker,start_marker])),flush=True)
         if a.music_cue is not None:
             wanted = 0 if a.expect_eof else round(1000 * (duration - a.music_cue + a.expect_marked_advance))
             assert nominal_overlap is not None and abs(nominal_overlap - wanted) <= 2, (wanted, nominal_overlap, trace)
