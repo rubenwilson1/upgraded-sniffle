@@ -95,6 +95,12 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
         rotation=root/'continued.rot'
         rotation.write_text(after+'\n'+event+'\n',encoding='utf8')
         entry=str(rotation)
+    planner_fade = os.environ.get('SRB_FIXTURE_PLANNER_FADE')
+    separate_music = not hourly and planner_fade is not None and os.environ.get('SRB_FIXTURE_EVENT_IMMEDIATE') == '1'
+    if separate_music:
+        outgoing_folder=root/'outgoing'; outgoing_folder.mkdir()
+        destination=outgoing_folder/Path(first).name
+        os.replace(first,destination); first=str(destination)
     entries=[entry] if hourly else [first,after]
     start_at=dt.datetime(2026,12,14,13,59,57)
     m.native_clock.now=lambda:start_at+dt.timedelta(seconds=time.monotonic()-start)
@@ -110,9 +116,8 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
     e.time_fades.update(enabled=True,curve='linear',**{'in':0.,'out':.5,'overlap':.1})
     if mode == 'global-capture' or hour_capture:
         e.fade_settings.update(curve='fast', **{'in':0., 'out':capture_overlap, 'overlap':capture_overlap}, trim_silence=True, silence_db=-35, fade_on_stop=True)
-    planner_fade = os.environ.get('SRB_FIXTURE_PLANNER_FADE')
     if planner_fade is not None:
-        e.immediate_music_handoff_seconds = float(planner_fade)
+        e.immediate_music_handoff_seconds = 5.  # the outgoing file policy must win
     if hour_capture:
         e.time_fades.update(**{'in':0.,'out':0.,'overlap':capture_overlap})
     if hourly and os.environ.get('SRB_FIXTURE_HOUR_BLEND') is not None:
@@ -124,6 +129,10 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
         e.fade_settings.update(enabled=False, overlap=0.)
         e.folder_fades = [dict(folder=str(root), type='Música', enabled=True, **{'in':0., 'out':.25, 'overlap':.25})]
         assert e.fades_for(first)['enabled'], e.folder_fades
+    if separate_music:
+        overlap=float(planner_fade)
+        e.folder_fades.insert(0,dict(folder=str(outgoing_folder),type='Música', enabled=True,
+                                  out=overlap,overlap=overlap,**{'in':0.}))
     input_cue = os.environ.get('SRB_FIXTURE_EVENT_INPUT_CUE')
     return_cue = os.environ.get('SRB_FIXTURE_EVENT_RETURN_CUE')
     if (input_cue or return_cue) and mode == 'folder':

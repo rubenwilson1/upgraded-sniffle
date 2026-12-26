@@ -7164,6 +7164,11 @@ class AudioSettingsDialog(QDialog):
         self.auto_exclusions = json.loads(json.dumps(parent.audio_engine.automatic_time_exclusions))
         tab_time_ann.set_exclusions('Gestionar exclusiones de locuciones automáticas',
             lambda: self._manage_time_exclusions(self.auto_exclusions, False), self.auto_exclusions)
+        self.time_advance = OverlapSecondsSpinBox()
+        self.time_advance.setRange(0, 30)
+        self.time_advance.setValue(parent.audio_engine.time_fades.get("overlap", 0))
+        self.time_advance.setAccessibleName("Adelanto de la siguiente pista en segundos")
+        l_time_ann.addRow("Adelanto de la siguiente pista (segundos)", self.time_advance)
         self.time_fade_fields = {}
         self.toks_fade_fields = {}
         for key, label in (("in", "Fundido de entrada de locuciones"), ("out", "Fundido de salida de locuciones")):
@@ -8878,9 +8883,7 @@ class AudioSettingsDialog(QDialog):
         audio_engine.automatic_time_minutes = list(self.auto_minutes)
         audio_engine.automatic_time_exclusions = self.auto_exclusions
         audio_engine.time_announcement_enabled = self.chk_time_ann_enabled.isChecked()
-        # Keep any historical look-ahead setting for a rollback; it no longer governs programme playback.
-        audio_engine.time_fades.update(curve="linear", enabled=True,
-            **{"in": self.time_fade_fields["in"].value(), "out": self.time_fade_fields["out"].value()})
+        audio_engine.time_fades = {"curve": "linear", "enabled": True, "in": self.time_fade_fields["in"].value(), "out": self.time_fade_fields["out"].value(), "overlap": self.time_advance.value()}
         _old_tk = audio_engine.toks_settings
         _half, _hour = bool(_old_tk.get("half", True)), bool(_old_tk.get("hour", True))
         if self.toks_enabled.isChecked() and not (_half or _hour):
@@ -10343,7 +10346,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 or self._hidden_event_playback != state or deck_num != outgoing.deck_num
                 or not outgoing.is_playing or self._programme_deck != 1
                 or self._event_lock or self.relay_live or self._dtmf_active
-                or self._pending_scheduled_events or self._priority_queue or getattr(self, "_pause_return_due", None)
+                or self._pending_scheduled_events or getattr(self, "_priority_queue", ()) or getattr(self, "_pause_return_due", None)
                 or self._protected_hourly_in_progress() or self._automatic_remote_busy()
                 or getattr(self, '_pause_return_token', None) is not None
                 or getattr(self, '_event_m3u_remaining', None) or self.list_tracks.count() < 1):
@@ -10507,7 +10510,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 and self._pending_scheduled_events[0].get("action") != "Reproducir podcast (RSS)"
                 and not self._pending_scheduled_events[0].get('_enlatado_show')
                 and self._pending_scheduled_events[0].get("kind") != "Superpuesto"
-                and e.player_principal.fade_parameters[2] > 0):
+                and e.time_fades.get("overlap", 0) > 0):
             # Tras la locución horaria con un evento en cola: el evento arranca en el
             # otro deck durante el solape, como una canción; si espera al final, el
             # arranque en frío del archivo deja un bache.
@@ -10575,7 +10578,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if (hourly and deck_num == e.player_principal.deck_num and e.player_principal.is_playing
                 and not self._event_lock and not self.relay_live and not self._pending_scheduled_events
                 and getattr(self, "_programme_deck", 1) == 1 and (self.list_tracks.count() or getattr(self, "_priority_queue", []))
-                and e.player_principal.fade_parameters[2] > 0):
+                and e.time_fades.get("overlap", 0) > 0):
             self._hidden_event_playback = None
             self._automatic_time_playback = None
             self._time_fade_token = None
@@ -11820,7 +11823,7 @@ class RadioAutomationMainWindow(QMainWindow):
             elif ext != '.rot':
                 return False
         spare = next((other for other in e.principal_decks if other is not voice), None)
-        overlap = max(0., min(voice.fade_parameters[2], voice.duration_seconds / 2))
+        overlap = max(0., min(float(e.time_fades.get('overlap', 0)),voice.duration_seconds))
         if event.get("_informativo_after_clock") and self._automatic_remote_busy():
             # Keep the end of the protected voice intact in this receiver handoff.
             overlap = 0.0
@@ -11863,7 +11866,7 @@ class RadioAutomationMainWindow(QMainWindow):
         spare = next((d for d in e.principal_decks if d is not voice),None)
         if spare is None:
             return False
-        overlap = max(0., min(voice.fade_parameters[2], duration / 2))
+        overlap = max(0., min(float(e.time_fades.get('overlap', 0)),duration))
         if overlap <= 0 and getattr(e.master_bus,'_ndriver',None) is None:
             return False  # Do not approximate a zero crossover against a wall clock.
         if self._event_due_soon(overlap + 2) or self._hourly_due_soon(overlap + 2):
@@ -12726,13 +12729,8 @@ class RadioAutomationMainWindow(QMainWindow):
             else:
                 accessibility.speak_player("El archivo de rotación está vacío o no contiene rutas válidas", interrupt=True)
 
-    def _time_fade_args(self, path, *, programme=False):
-        e = self.audio_engine
-        fades = e.fades_for(path) if programme else {}
-        return {"fade_curve": "linear", "fade_in": e.time_fades.get("in", 0.0),
-                "fade_out": e.time_fades.get("out", 0.0),
-                "overlap": fades.get("overlap", 0.) if fades.get("enabled") else 0.,
-                "trim_silence": False, "silence_db": e.fade_settings.get("silence_db", -50.0)}
+    def _time_fade_args(self):
+        return {"fade_curve": "linear", "fade_in": self.audio_engine.time_fades.get("in", 0.0), "fade_out": self.audio_engine.time_fades.get("out", 0.0), "overlap": self.audio_engine.time_fades.get("overlap", 0.0), "trim_silence": False, "silence_db": self.audio_engine.fade_settings.get("silence_db", -50.0)}
 
     _TIME_ANNOUNCEMENT_EXTENSIONS = (".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac", ".wma", ".opus")
 
@@ -12790,7 +12788,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if not path:
             accessibility.speak_player("Locución horaria no encontrada", interrupt=True)
             return
-        self.audio_engine.player_hora.play_track(path, -2, audio_config.principal_volume, engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, **self._time_fade_args(path))
+        self.audio_engine.player_hora.play_track(path, -2, audio_config.principal_volume, engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, **self._time_fade_args())
 
     def _play_time_announcement_action(self, advance_playlist=False, from_playlist=False, hidden=False, scheduled_time=None, exclusive=False):
         now = scheduled_time if scheduled_time is not None else native_clock.now()
@@ -12836,7 +12834,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 filepath, -2, audio_config.principal_volume,
                 engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp,
                 send_to_broadcast=True, config=audio_config,
-                **self._time_fade_args(filepath, programme=True),
+                **self._time_fade_args(),
                 **({'transition_on_tail': True, 'drain_on_natural_end': True,
                     'handoff_cue': cue_for_path(getattr(self.audio_engine, "verified_music_cues", {}), filepath)} if exclusive else {}),
             )
@@ -14129,6 +14127,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     if try_prepared is not None and try_prepared(ev, seconds, decks, blend=blend):
                         return
                 if seconds > 0 and decks:
+                    pcm_handoff = music_handoff and not ev.get('_publicidad')
                     self._immediate_fade_active = True
                     self._intro_timer.stop()
                     start = time.monotonic()
@@ -14177,6 +14176,26 @@ class RadioAutomationMainWindow(QMainWindow):
                                 deck.volume_pct = volume
                             self._immediate_fade_active = False
                         self._execute_immediate_event(handoff)
+
+                    def wait_for_pcm_handoff():
+                        if (time.monotonic() - start < seconds + 0.5 and any(
+                                not d.handoff_fade_finished(t) for d, t, _ in decks)):
+                            QTimer.singleShot(10, wait_for_pcm_handoff)
+                            return
+                        # The last block is already queued. Let the buffered fade
+                        # reach the mixer before clearing the outgoing sources.
+                        bus = e.master_bus
+                        rate = max(1, bus.sample_rate)
+                        queued = max((bus.source_buffer_frames(d.source_id)
+                                      for d, t, _ in decks if d._play_token == t), default=0)
+                        tail_seconds = min(0.5, queued / rate)
+                        QTimer.singleShot(max(1, math.ceil(1000 * (tail_seconds + bus.block_size / rate))), finish_handoff)
+
+                    if pcm_handoff:
+                        for deck, token, _ in decks:
+                            deck.begin_handoff_fade(token, seconds)
+                        wait_for_pcm_handoff()
+                        return
 
                     def fade_step():
                         fraction = min(1.0, (time.monotonic() - start) / seconds)
@@ -18068,7 +18087,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         fades = {} if generated_tone else e.playback_fade_options(path)
         runtime = getattr(self, '_publicidad_runtime', None)
         next_audio = runtime.sequence[0] if runtime is not None and runtime.sequence else None
-        stage_return = bool(fades and self._publicidad_natural_return(runtime)
+        stage_return = bool(fades and self.list_tracks.count() and self._publicidad_natural_return(runtime)
                             and self._local_hourly_next_file(path))
         if fades:
             fades['trim_silence'] = False

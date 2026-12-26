@@ -287,7 +287,11 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                 if a.observe_missing_cross:
                     assert calls[0][-1]==0 and not len(both),(calls,both)
                 else:
-                    assert calls[0][-1]==wanted and calls[0][1]!=calls[1][1] and 60<=len(both)*20<=wanted*1000,(calls,both)
+                    assert calls[0][-1] == wanted and calls[0][1] != calls[1][1], calls
+                    # The positive amplitude threshold excludes the quiet edges of
+                    # the scheduled cross and quantizes its measurement in 20ms bins.
+                    assert wanted*1000-100 <= len(both)*20 <= wanted*1000, (calls,both)
+                    assert (jh[0] < ch[0]) == first_jingle, (calls,jh,ch)
                 print('PASS Publicidad: rutas y fundidos personalizados distintos',flush=True)
             elif a.scenario == 'fundidos-archivo':
                 peaks = []

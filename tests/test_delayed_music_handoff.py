@@ -91,14 +91,10 @@ class DelayedMusicHandoffTests(unittest.TestCase):
             self.assertEqual(sent['_prepared_random_track'], pick.return_value)
             self.assertEqual(sent['param'], root)
 
-    def test_clock_uses_shared_rule_without_repurposing_legacy_profile(self):
-        old = dict(overlap=3., **{'in': 0., 'out': 0.})
-        fades = dict(enabled=True, overlap=.15)
-        engine = S(time_fades=old, fade_settings={}, fades_for=lambda _: fades)
-        obj = S(audio_engine=engine)
+    def test_special_clock_voice_keeps_its_own_tail_protection(self):
+        clock = dict(overlap=0., **{'in': 0., 'out': 0.})
+        obj = S(audio_engine=S(time_fades=clock, fade_settings={'out': 5., 'overlap': 5.}))
         fn = scope['_time_fade_args']
-        self.assertEqual(fn(obj, '/voice.wav', programme=True)['overlap'], .15)
-        self.assertEqual(fn(obj, '/voice.wav')['overlap'], 0.)
-        fades.update(enabled=False)
-        self.assertEqual(fn(obj, '/voice.wav', programme=True)['overlap'], 0.)
-        self.assertEqual(old['overlap'], 3.)
+        self.assertEqual(fn(obj)['overlap'], 0.)
+        clock['overlap'] = .15
+        self.assertEqual(fn(obj)['overlap'], .15)

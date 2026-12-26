@@ -21,8 +21,8 @@ def dispatch_fn(clock, schedule):
 
 
 class ImmediateMusicHandoff(unittest.TestCase):
-    def run_case(self, lane, seconds=5, *, handoff_delay=.13, tail=6720,
-                 manual=False, protected=False, overlay=False, blocked=False, configured=.12, cart_also=False):
+    def run_case(self, lane, seconds=.12, *, handoff_delay=.13, tail=6720,
+                 manual=False, protected=False, overlay=False, blocked=False, configured=5.0, cart_also=False):
         clock = [0.]
         timers, events, stops, fade_calls, clear = collections.deque(), [], [], [], []
         def schedule(ms, cb):
@@ -41,7 +41,7 @@ class ImmediateMusicHandoff(unittest.TestCase):
         main, back, sint, intro, hour, toks = [make_deck(k) for k in ('main','back','sint','intro','hour','toks')]
         engine = S(principal_decks=[main,back], player_sintonias=sint, player_intro=intro,
                    player_hora=hour, player_toks=toks,
-                   fade_settings={'enabled': True, 'out': seconds, 'curve': 'power'},
+                   fade_settings={'enabled': True, 'out': seconds, 'overlap': seconds, 'curve': 'power'},
                    immediate_music_handoff_seconds=configured,
                    master_bus=S(block_size=480, sample_rate=48000,
                                 source_buffer_frames=lambda _:tail, clear_source=clear.append),
@@ -77,17 +77,16 @@ class ImmediateMusicHandoff(unittest.TestCase):
                 self.assertFalse(obj._immediate_fade_active)
                 self.assertNotIn('sint', clear)
 
-    def test_inheritance_and_explicit_settings_are_distinct(self):
-        _, events, _, fades, _ = self.run_case('main', .5, configured=None)
-        self.assertGreaterEqual(events[0][0], .5)
-        self.assertEqual(fades, [])
-        _, events, _, fades, _ = self.run_case('main', .05, configured=.35, handoff_delay=.37)
-        self.assertEqual(fades, [('main', 11, .35)])
-        self.assertGreaterEqual(events[0][0], .52)
-        self.assertLess(events[0][0], .54)
-        self.assertEqual(self.run_case('main', 5, configured=0)[1][0][0], 0)
-        self.assertEqual(self.run_case('main', 5, configured=0)[3], [])
-        self.assertNotIn('sint', self.run_case('sint', 5, configured=0)[4])
+    def test_always_uses_effective_output_not_legacy_independent_setting(self):
+        for legacy in (None, .05, 5.):
+            with self.subTest(legacy=legacy):
+                _, events, _, fades, _ = self.run_case('main', .35, configured=legacy, handoff_delay=.37)
+                self.assertEqual(fades, [('main', 11, .35)])
+                self.assertGreaterEqual(events[0][0], .52)
+                self.assertLess(events[0][0], .54)
+        self.assertEqual(self.run_case('main', 0, configured=5.)[1][0][0], 0)
+        self.assertEqual(self.run_case('main', 0, configured=5.)[3], [])
+        self.assertNotIn('sint', self.run_case('sint', 0, configured=5.)[4])
 
     def test_independent_cart_is_not_stopped_and_does_not_delay_events(self):
         obj, events, stops, fades, clear = self.run_case('sint')
@@ -103,7 +102,7 @@ class ImmediateMusicHandoff(unittest.TestCase):
 
     def test_does_not_change_manual_protected_blocked_or_overlay(self):
         for opts in ({'manual':True}, {'protected':True}):
-            _, events, _, fades, _ = self.run_case('main', **opts)
+            _, events, _, fades, _ = self.run_case('main', 5., **opts)
             self.assertGreaterEqual(events[0][0], 5)
             self.assertEqual(fades, [])
         obj, events, _, fades, _ = self.run_case('main', blocked=True)
@@ -173,7 +172,8 @@ class PreparedImmediateMusicHandoff(unittest.TestCase):
         stops, schedules, launches, fades, takes = [], [], [], [], []
         ns = dict(math=math, threading=threading, time=S(monotonic=lambda:100.),
                   QTimer=S(singleShot=lambda *args: schedules.append(args)))
-        exec(compile(ast.Module(body=[fn], type_ignores=[]), 'main_app.py', 'exec'), ns)
+        cross = next(n for n in ast.walk(root) if isinstance(n, ast.FunctionDef) and n.name == '_arm_immediate_music_cross')
+        exec(compile(ast.Module(body=[fn, cross], type_ignores=[]), 'main_app.py', 'exec'), ns)
         def begin(token,seconds,anchor):
             fades.append((token,seconds))
             anchor(100.,.15)
@@ -188,6 +188,7 @@ class PreparedImmediateMusicHandoff(unittest.TestCase):
                 _protected_hourly_in_progress=lambda:False, _automatic_remote_busy=lambda:False,
                 _hourly_due_soon=lambda _:False, relay_live=False,
                 _ordinary_overlap_track=lambda path:path in ('out.wav','next.wav'))
+        obj._arm_immediate_music_cross = ns['_arm_immediate_music_cross'].__get__(obj)
         obj._execute_scheduled_event = lambda ev: launches.append((ev,obj._crossfading))
         ev = dict(action='Reproducir Archivo de Audio...',kind='Normal',param='next.wav',immediate=True)
         return ns[fn_name], obj, ev, old, stops, schedules, launches, fades, takes

@@ -59,8 +59,11 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-local-',ignore_cleanup_erro
     e.fade_settings['enabled']=False
     if settings.handoff is not None:
         e.fade_settings.update(enabled=True,curve='fast',**{'in':0.,'out':5.,'overlap':5.},trim_silence=True,silence_db=-35)
-        e.immediate_music_handoff_seconds=settings.handoff
-        previous=root/'music.wav'
+        e.immediate_music_handoff_seconds=5.  # dormant legacy override must not win
+        music_folder=root/'music'; music_folder.mkdir()
+        previous=music_folder/'music.wav'
+        e.folder_fades=[dict(folder=str(music_folder),type='Música',enabled=True,
+            out=settings.handoff,overlap=settings.handoff,**{'in':0.})]
         t0=np.arange(round(fs*10))/fs
         music=.26*np.sin(2*np.pi*311*t0)
         sf.write(previous,np.column_stack((music,music)),fs)

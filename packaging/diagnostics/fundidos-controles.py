@@ -130,8 +130,7 @@ with tempfile.TemporaryDirectory(prefix='srb-fade-controls-', ignore_cleanup_err
         assert 'overlap' not in d.fade_fields
         check_zero_and_steps(d.fade_fields['out'])
         enter(d.fade_fields['out'], 'Fundido de salida (segundos)', .10, .15)
-        assert not hasattr(d, 'time_advance') and not hasattr(d, 'handoff_seconds')
-        assert all('Adelanto de la siguiente pista' not in field.accessibleName() for field in d.findChildren(QDoubleSpinBox))
+        assert d.time_advance.value() == 3. and not hasattr(d, 'handoff_seconds')
         assert all(d._system_tabs.tabText(n) != 'Planificador' for n in range(d._system_tabs.count()))
         if screenshot := os.environ.get('SRB_LAB_LOCUCIONES_SCREENSHOT'):
             choose_panel(d.time_fade_fields['out'])
