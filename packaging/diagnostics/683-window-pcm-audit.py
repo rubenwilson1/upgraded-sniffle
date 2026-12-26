@@ -308,7 +308,7 @@ while time.monotonic()<end:
             assert bus._output_pipes['monitor'].mmcss_state()==expected_priority
         traces={}
         if a.queue_trace:
-            assert not real and not a.native_monitor
+            assert not real
             class TraceEvent(ctypes.Structure):
                 _fields_=[('ts',ctypes.c_double),('seq',ctypes.c_ulonglong),('evicted',ctypes.c_ulonglong),
                           ('kind',ctypes.c_uint),('depth',ctypes.c_uint),('audio',ctypes.c_uint),

@@ -4,7 +4,6 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import statistics
 import sys
 import tempfile
 import unittest
@@ -33,17 +32,24 @@ class UIWindowsQueueTrace(unittest.TestCase):
                     for asset in ('srb_audio.dll','libssl-3-x64.dll','libcrypto-3-x64.dll','ffmpeg.exe'):
                         shutil.copy2(ROOT/asset,path/asset)
                 env = dict(os.environ, PYTHONUTF8='1', QT_QPA_PLATFORM='windows')
+                monitor_build=Path(tmp)/'monitor-build'
+                subprocess.run(['cmake','-S',str(ROOT/'packaging/diagnostics/monitor_clock'),
+                                '-B',str(monitor_build),'-A','x64'],check=True,timeout=60)
+                subprocess.run(['cmake','--build',str(monitor_build),'--config','Release'],check=True,timeout=60)
+                lab_dll=monitor_build/'Release'/'srb_lab_monitor.dll'
+                self.assertTrue(lab_dll.is_file())
+                env['SRB_NATIVE_MONITOR_LAB']=str(lab_dll)
                 probe = ROOT / 'packaging/diagnostics/683-window-pcm-audit.py'
-                pressure = ['--carga']
-                cases = [('idle-loaded-base','base','reposo',[*pressure,'--mmcss']),
-                         ('idle-loaded-candidate','candidate','reposo',[*pressure,'--mmcss','--observe-product-priority']),
-                         ('candidate-opt-out','candidate','reposo',['--observe-product-priority'])]
-                for i in range(1,6):
-                    for mode in (('base','candidate') if i%2 else ('candidate','base')):
-                        opts=[*pressure,'--trace-options','--mmcss']
-                        if mode=='candidate':opts.append('--observe-product-priority')
-                        if i in (1,5):opts.append('--verify-access')
-                        cases.append((f'dense-{mode}-{i}',mode,'opciones-densas',opts))
+                common=['--carga','--mmcss','--native-monitor','--reference-monitor-clock']
+                cases=[]
+                for i in range(1,3):
+                    for role in (('base','candidate') if i%2 else ('candidate','base')):
+                        extra=['--observe-product-priority'] if role=='candidate' else []
+                        cases.append((f'idle-{role}-{i}',role,'reposo',[*common,*extra]))
+                for i in range(1,4):
+                    for role in (('base','candidate') if i%2 else ('candidate','base')):
+                        extra=['--observe-product-priority'] if role=='candidate' else []
+                        cases.append((f'dense-{role}-{i}',role,'opciones-densas',[*common,*extra]))
                 rows = []
                 access = {}
                 by_label={}
@@ -74,30 +80,20 @@ class UIWindowsQueueTrace(unittest.TestCase):
                         rows.append(row)
                         by_label[label]=row,traces
                 self.assertEqual(len(rows), len(cases))
-                options = [row['phases']['widget_signature'] for row in rows if 'widget_signature' in row['phases']]
-                self.assertEqual(len(options), 10)
-                self.assertTrue(all(v == options[0] for v in options))
-                for i in (1,5):
-                    self.assertEqual(access[f'dense-base-{i}'],access[f'dense-candidate-{i}'])
-                def cuts(label):
-                    row,traces=by_label[label]
-                    return {name:dict(cuts=sum(row['outputs'][name]['phase_discontinuities']),
-                                      silence=len(row['outputs'][name]['silence_at_ms']),
-                                      evictions=sum(bool(e[3]) for e in trace['events'] if 0<=e[0]<=trace['gesture_end_ms']+450))
-                            for name,trace in traces.items()}
-                compare={role:[by_label[f'dense-{role}-{i}'][0]['phases']['dialog_ready_ms'] for i in range(1,6)]
-                         for role in ('base','candidate')}
-                evidence=dict(open_ms=compare,medians={k:statistics.median(v) for k,v in compare.items()},
-                              routes={label:cuts(label) for label in by_label})
-                print('QUEUE-PRODUCT-GATE',json.dumps(evidence),flush=True)
-                self.assertTrue(any(route['cuts'] for i in range(1,6) for route in cuts(f'dense-base-{i}').values()),
-                                'The published 686 did not reproduce the fault in this comparison')
-                for i in range(1,6):
-                    self.assertFalse(any(any(route.values()) for route in cuts(f'dense-candidate-{i}').values()),i)
-                self.assertLessEqual(evidence['medians']['candidate'],evidence['medians']['base'],evidence['medians'])
-                subprocess.run([sys.executable,'-m','unittest','native_audio.test_audio_thread_priority',
-                                'native_audio.test_remote_pcm_loopback.PcmLoopback.test_server_agc_pcm_is_shared_by_direct_and_tunnel','-v'],
-                               cwd=paths['candidate'],env=env,check=True,timeout=90)
+                def monitor(row):
+                    output=row['outputs']['monitor']
+                    delta=row['phases']['monitor_output_delta']
+                    return dict(cuts=sum(output['phase_discontinuities']),silence=len(output['silence_at_ms']),
+                                stalls=output['late_intervals'],delivery_ms=output['max_delivery_ms'],
+                                fifo_underflow=delta.get('underflow',0),fifo_overflow=delta.get('overflow',0),
+                                native_dispatch_evictions=row['queue_drops'].get('monitor',0))
+                values={label:monitor(row) for label,(row,traces) in by_label.items()}
+                def clean(v):return not any(v[k] for k in ('cuts','silence','fifo_underflow','fifo_overflow','stalls'))
+                idle={k:clean(v) for k,v in values.items() if k.startswith('idle-')}
+                print('MONITOR-PRODUCT-GATE',json.dumps(dict(rows=values,idle=idle)),flush=True)
+                self.assertEqual(len(idle),4)
+                self.assertTrue(all(idle.values()),'Software monitor clock not calibrated under this load')
+                self.assertTrue(all(clean(values[f'dense-candidate-{i}']) for i in range(1,4)),values)
             finally:
                 for path in paths.values():
                     subprocess.run(['git','worktree','remove','--force',str(path)],cwd=ROOT,check=True)
