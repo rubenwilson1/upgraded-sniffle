@@ -28,7 +28,8 @@ class HourlyEventCrossfadeTests(unittest.TestCase):
                 principal = next(deck for deck in engine.principal_decks if deck.deck_num == deck_num)
                 engine.player_principal = principal
                 principal.is_playing = True
-                engine.time_fades["overlap"] = .75
+                engine.time_fades["overlap"] = 3.
+                principal.fade_parameters = (0., 0., .75)
                 obj._time_fade_token = (principal, principal._play_token)
                 engine.player_sintonias.is_playing = True
                 harness.fn(obj, 2, engine.player_sintonias._play_token)

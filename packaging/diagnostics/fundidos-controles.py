@@ -24,6 +24,8 @@ with tempfile.TemporaryDirectory(prefix='srb-fade-controls-', ignore_cleanup_err
     for method in ('_startup_services', '_start_configured_remote_server', '_start_remote_services', '_check_updates'):
         setattr(m.RadioAutomationMainWindow, method, lambda *_, **__: None)
     m.accessibility.speak_player = lambda *_, **__: None
+    if sys.platform != "win32":
+        m.sd.query_devices = lambda *_, **__: []
     if os.environ.get("SRB_LAB_SPANISH_NUMBERS") == "1":
         QLocale.setDefault(QLocale("es_ES"))
     app = QApplication([])
@@ -36,8 +38,9 @@ with tempfile.TemporaryDirectory(prefix='srb-fade-controls-', ignore_cleanup_err
     engine.folder_fades = [dict(name='Regla de prueba', type='Música', folder=str(music),
                                 enabled=True, recursive=True, exclude_silence=False,
                                 overlap=.80, **{'in': 0., 'out': .10})]
-    engine.fade_settings.update(out=.10, overlap=.10)
-    engine.time_fades.update(overlap=.10)
+    engine.fade_settings.update(out=.10, overlap=.10, **{'in': 0.})
+    engine.time_fades.update(overlap=3.)
+    engine.immediate_music_handoff_seconds = .27
     synthetic_profile = Path(m.CONFIG_JSON_PATH)
     assert synthetic_profile.is_relative_to(root)
 
@@ -115,7 +118,9 @@ with tempfile.TemporaryDirectory(prefix='srb-fade-controls-', ignore_cleanup_err
     def assert_saved(expected):
         state = json.loads(synthetic_profile.read_text(encoding='utf-8'))
         hour = state['time_announcement']
-        assert state['fades']['overlap'] == hour['fades']['overlap'] == state['folder_fades'][0]['overlap'] == state['folder_fades'][0]['out'] == expected
+        assert state['fades']['overlap'] == state['folder_fades'][0]['overlap'] == state['folder_fades'][0]['out'] == expected
+        assert hour['fades']['overlap'] == 3.
+        assert state['scheduler']['immediate_music_handoff_seconds'] == .27
         return hour['toks']
 
     try:
@@ -125,8 +130,15 @@ with tempfile.TemporaryDirectory(prefix='srb-fade-controls-', ignore_cleanup_err
         assert 'overlap' not in d.fade_fields
         check_zero_and_steps(d.fade_fields['out'])
         enter(d.fade_fields['out'], 'Fundido de salida (segundos)', .10, .15)
-        check_zero_and_steps(d.time_advance)
-        enter(d.time_advance, 'Adelanto de la siguiente pista en segundos', .10, .15)
+        assert not hasattr(d, 'time_advance') and not hasattr(d, 'handoff_seconds')
+        assert all('Adelanto de la siguiente pista' not in field.accessibleName() for field in d.findChildren(QDoubleSpinBox))
+        assert all(d._system_tabs.tabText(n) != 'Planificador' for n in range(d._system_tabs.count()))
+        if screenshot := os.environ.get('SRB_LAB_LOCUCIONES_SCREENSHOT'):
+            choose_panel(d.time_fade_fields['out'])
+            assert d.grab().save(screenshot)
+        if screenshot := os.environ.get('SRB_LAB_GLOBAL_SCREENSHOT'):
+            choose_panel(d.fade_fields['out'])
+            assert d.grab().save(screenshot)
         # Opening and accepting an old rule without changing its duration must
         # leave both raw keys recoverable for an older executable.
         edit_rule(d, .10, .10)
@@ -150,7 +162,6 @@ with tempfile.TemporaryDirectory(prefix='srb-fade-controls-', ignore_cleanup_err
         reopened = m.AudioSettingsDialog(main)
         reopened.show()
         enter(reopened.fade_fields['out'], 'Fundido de salida (segundos)', .15, .10)
-        enter(reopened.time_advance, 'Adelanto de la siguiente pista en segundos', .15, .10)
         edit_rule(reopened, .15, .10)
         assert reopened.save_settings(engine) is not False
         assert assert_saved(.10) == original_signal

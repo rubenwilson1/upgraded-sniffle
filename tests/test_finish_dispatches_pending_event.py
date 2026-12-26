@@ -382,7 +382,7 @@ class _FakeDatetimeModule:
 
 def make_tick_self(started_calls, pending=()):
     from unittest.mock import Mock
-    deck1 = SimpleNamespace(deck_num=1, _play_token=10, is_playing=True)
+    deck1 = SimpleNamespace(deck_num=1, _play_token=10, is_playing=True, fade_parameters=(0., 0., 0.))
     engine = SimpleNamespace(
         scheduler_paused=False,
         toks_settings={"enabled": False},
@@ -495,8 +495,8 @@ class LocucionWaitBuildTests(unittest.TestCase):
         g["_drop_hourly_fade_out_for_events"] = None  # no se usa como global
         cls = {}
         exec(extract("_queue_pending_events"), g, cls)
-        deck1 = SimpleNamespace(deck_num=1, _play_token=10, is_playing=True)   # locución
-        deck5 = SimpleNamespace(deck_num=5, _play_token=20, is_playing=False)
+        deck1 = SimpleNamespace(deck_num=1, _play_token=10, is_playing=True, fade_parameters=(0., 0., 0.))   # locución
+        deck5 = SimpleNamespace(deck_num=5, _play_token=20, is_playing=False, fade_parameters=(0., 0., 0.))
         engine = SimpleNamespace(
             principal_decks=[deck1, deck5],
             player_sintonias=SimpleNamespace(deck_num=2, _play_token=30, is_playing=False),
@@ -526,8 +526,8 @@ class TransitionCrossfadeEventTests(unittest.TestCase):
         self.fn = self.cls["_transition_ready"]
 
     def make_obj(self, wait=((1, 10),), pending=True, due_soon=False, hourly_soon=False):
-        deck1 = SimpleNamespace(deck_num=1, _play_token=10, is_playing=True)
-        deck5 = SimpleNamespace(deck_num=5, _play_token=20, is_playing=False)
+        deck1 = SimpleNamespace(deck_num=1, _play_token=10, is_playing=True, fade_parameters=(0., 0., 0.))
+        deck5 = SimpleNamespace(deck_num=5, _play_token=20, is_playing=False, fade_parameters=(0., 0., 0.))
         calls = []
         ev = {"name": "boletín informativo", "_wait_for_tracks": list(wait)}
         engine = SimpleNamespace(
@@ -555,6 +555,7 @@ class TransitionCrossfadeEventTests(unittest.TestCase):
             audio_engine=engine,
             _prune_priority_queue=lambda: None,
             _continue_event_m3u=lambda crossfade=False: False,
+            _stage_queued_programme_transition=lambda *args: False,
             _execute_scheduled_event=lambda ev2: calls.append(ev2),
             _next_track_deck=lambda *a, **k: calls.append({"name": "_next_track_deck"}),
             _play_deck=lambda *a, **k: calls.append({"name": "_play_deck"}),
