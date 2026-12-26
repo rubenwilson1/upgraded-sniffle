@@ -21,6 +21,8 @@ parser.add_argument('--interval',type=int,default=500)
 parser.add_argument('--phase',type=int,default=173)
 parser.add_argument('--slow-open',type=int,default=0)
 parser.add_argument('--cold',action='store_true')
+parser.add_argument('--hold-preparation-ms',type=int,default=0)
+parser.add_argument('--expect-before-preparation',action='store_true')
 parser.add_argument('--handoff',type=float,help='independent immediate-event fade over playing music')
 settings=parser.parse_args()
 with tempfile.TemporaryDirectory(prefix='srb-latency-local-',ignore_cleanup_errors=True) as tmp:
@@ -67,19 +69,34 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-local-',ignore_cleanup_erro
         w._play_deck(1)
     e.system_settings['publicidad_enabled']=False
     base=dt.datetime(2026,12,14,14,0,0)
-    start=time.monotonic()
-    clock=lambda:base+dt.timedelta(seconds=(time.monotonic()-start)+settings.phase/1000)
+    start=time.perf_counter()
+    clock=lambda:base+dt.timedelta(seconds=(time.perf_counter()-start)+settings.phase/1000)
     m.native_clock.now=clock
     m.native_clock.offset_us=lambda:0
     due=start+2-settings.phase/1000
     e.scheduled_events=[dict(name='Pase sintético',action='Reproducir Archivo de Audio...',param=str(source),kind='Normal',
                              schedules=[dict(time='14:00:02',days=[0])],immediate=True)]
     marks={}
+    mark_order=[]
     mixed=[]
     lock=threading.Lock()
     def mark(key):
         with lock:
-            marks.setdefault(key,time.monotonic())
+            if key not in marks:
+                marks[key]=time.perf_counter()
+                mark_order.append(key)
+    if settings.hold_preparation_ms:
+        original_lookahead = w._prepare_upcoming_event_audio
+        paused = False
+        def lookahead(now):
+            global paused
+            if not paused and now >= base + dt.timedelta(seconds=2):
+                paused = True
+                mark('lookahead_hold_start')
+                time.sleep(settings.hold_preparation_ms/1000)
+                mark('lookahead_hold_finish')
+            return original_lookahead(now)
+        w._prepare_upcoming_event_audio = lookahead
     orig_execute=w._execute_immediate_event
     def execute(ev):
         mark('despacho')
@@ -147,7 +164,7 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-local-',ignore_cleanup_erro
             if level(997)>.05:
                 mark('salida_mezclada')
             if level(311)>.05 and 'salida_mezclada' not in marks:
-                marks['ultimo_pcm_musica']=time.monotonic()
+                marks['ultimo_pcm_musica']=time.perf_counter()
         def disconnect(self,*_,**__):
             pass
     sink=Sink()
@@ -159,11 +176,13 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-local-',ignore_cleanup_erro
     w.clock_timer.setTimerType(Qt.PreciseTimer)
     w.clock_timer.start(settings.interval)
     end=start+3.8
-    while time.monotonic()<end:
+    while time.perf_counter()<end:
         app.processEvents()
         time.sleep(.003)
     assert all(key in marks for key in ('despacho','archivo_abierto','primer_pcm','salida_mezclada')), marks
     assert marks['despacho']>=due and marks['primer_pcm']>=due
+    if settings.expect_before_preparation:
+        assert mark_order.index('despacho') < mark_order.index('lookahead_hold_start'), marks
     pcm_gap_ms = None
     if mixed:
         pcm = np.concatenate(mixed)
@@ -177,8 +196,8 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-local-',ignore_cleanup_erro
             pcm_gap_ms = int(audible[1][0] - audible[0][-1] - 1)*5
     main_stats={key:dict(value) for key,value in e.master_bus._output_stats.items()}
     print(json.dumps(dict(interval_ms=settings.interval, phase_ms=settings.phase, slow_open_ms=settings.slow_open,
-          unprepared=settings.cold, handoff_s=settings.handoff, pcm_gap_ms=pcm_gap_ms, elapsed_s=round(time.monotonic()-start,3), cpu_ms=round((time.process_time()-initial_cpu)*1000,3),
-          marks_after_due_ms={k:round((v-due)*1000,3) for k,v in marks.items()}, device_stats=main_stats),ensure_ascii=False),flush=True)
+          unprepared=settings.cold, handoff_s=settings.handoff, pcm_gap_ms=pcm_gap_ms, elapsed_s=round(time.perf_counter()-start,3), cpu_ms=round((time.process_time()-initial_cpu)*1000,3),
+          call_order=mark_order, marks_after_due_ms={k:round((v-due)*1000,3) for k,v in marks.items()}, device_stats=main_stats),ensure_ascii=False),flush=True)
     encoder_manager.encoders=[]
     e.shutdown()
     logging.shutdown()

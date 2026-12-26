@@ -1701,6 +1701,7 @@ class BroadcastMasterBus:
         self.remote_send_queue = NativeBusQueue.open(block_size, 8) or queue.Queue(maxsize=8)
         self._remote_primed = set()
         self._remote_last_sample = {}
+        self._remote_recent_write = {}
         self.remote_monitor_slots = set()
         self.pisador_source = None
         self.pisador_gain = 1.0
@@ -1815,6 +1816,8 @@ class BroadcastMasterBus:
                 logging.getLogger(__name__).exception("Bus nativo: error al recibir audio; vuelvo a Python")
                 self._nbus = None
         with self._lock:
+            if remote:
+                self._remote_recent_write[source_id] = time.monotonic()
             reserved = getattr(self, '_reserved_local_decks', None)
             if reserved is not None:
                 reserved.discard(source_id)
@@ -1922,6 +1925,32 @@ class BroadcastMasterBus:
                 break
             stop.wait(.002)
 
+    def warm_remote_pcm(self, index):
+        sid = f'remote:{index + 1}'
+        with self._lock:
+            buf = self._sources.get(sid)
+            received = self._remote_recent_write.get(sid)
+            if received is None or time.monotonic() - received > 3 * self.block_size / self.sample_rate:
+                return False
+            driver = getattr(self, '_ndriver', None)
+            # The native pump drains the staging queue even while muted. Its
+            # jitter buffer, not the instantaneous staging depth, holds the PCM.
+            native_frames = driver.receiver_queued(index) if driver is not None else 0
+            return native_frames >= self.block_size or (buf is not None and buf.frames >= self.block_size)
+
+    def _remote_handoff_source(self):
+        state = getattr(self, 'remote_handoff_deck', None)
+        if state is not None and state[0]._play_token == state[1] and state[0].is_playing:
+            return state[0].source_id
+        return None
+
+    def _remote_handoff_gain(self, now):
+        handoff = getattr(self, 'remote_handoff_deck', None)
+        if handoff is None or handoff[0]._play_token != handoff[1]:
+            return 1.0
+        start, seconds = handoff[3:]
+        return self._toks_fade_gain(start + seconds, now, seconds)
+
     def source_buffer_frames(self, source_id):
         with self._lock:
             buf = self._sources.get(source_id)
@@ -1936,6 +1965,7 @@ class BroadcastMasterBus:
                 reserved.discard(source_id)
             self._remote_primed.discard(source_id)
             self._remote_last_sample.pop(source_id, None)
+            self._remote_recent_write.pop(source_id, None)
             for store in (self._sources, self._dry):
                 queue = store.pop(source_id, None)
                 if (source_id == "relay" or source_id.startswith(EFFECT_RETURN_PREFIX)) and isinstance(queue, NativeAudioQueue):
@@ -2835,7 +2865,7 @@ class BroadcastMasterBus:
         event_deck = getattr(self, "scheduled_event_deck", None)
         event_active = bool(event_deck and event_deck[0].is_playing
                             and event_deck[0]._play_token == event_deck[1])
-        event_source = event_deck[0].source_id if event_active else None
+        event_source = event_deck[0].source_id if event_active else self._remote_handoff_source()
         tok_excl = getattr(self, "hourly_tok_exclusive", None)
         tok_excl_active = bool(tok_excl and tok_excl[0].is_playing
                                and tok_excl[0]._play_token == tok_excl[1])
@@ -2998,7 +3028,7 @@ class BroadcastMasterBus:
         event_deck = getattr(self, "scheduled_event_deck", None)
         event_active = bool(event_deck and event_deck[0].is_playing
                             and event_deck[0]._play_token == event_deck[1])
-        event_source = event_deck[0].source_id if event_active else None
+        event_source = event_deck[0].source_id if event_active else self._remote_handoff_source()
         tok_excl = getattr(self, "hourly_tok_exclusive", None)
         tok_excl_active = bool(tok_excl and tok_excl[0].is_playing
                                and tok_excl[0]._play_token == tok_excl[1])
@@ -3183,7 +3213,9 @@ class BroadcastMasterBus:
             # activa nunca se actualizaban y los toks entraban sin fundido.
             toks_gain = self._toks_fade_gain(self.toks_fade_deadline, time.monotonic(), self.toks_fade_duration)
             prev_transition = getattr(self, "remote_previous_transition", None)
-            previous_gain = self._toks_fade_gain(prev_transition[0], time.monotonic(), prev_transition[1]) if prev_transition else 1.0
+            previous_now = time.monotonic()
+            previous_gain = self._toks_fade_gain(prev_transition[0], previous_now, prev_transition[1]) if prev_transition else 1.0
+            previous_gain = min(previous_gain, self._remote_handoff_gain(previous_now))
             if toks_gain < 0.999:
                 if not getattr(self, "_toks_fade_active_log", False):
                     self._toks_fade_active_log = True
@@ -3353,12 +3385,15 @@ class BroadcastMasterBus:
             toks_deadline = self.toks_fade_deadline
             toks_gain = self._toks_fade_gain(toks_deadline, time.monotonic(), self.toks_fade_duration)
             previous = getattr(self, "remote_previous_transition", None)
-            previous_gain = self._toks_fade_gain(previous[0], time.monotonic(), previous[1]) if previous else 1.0
+            previous_now = time.monotonic()
+            previous_gain = self._toks_fade_gain(previous[0], previous_now, previous[1]) if previous else 1.0
+            previous_gain = min(previous_gain, self._remote_handoff_gain(previous_now))
             remote_program = bool(remote_outputs)
             source_gains = {}
             def mix_sources(blocks, routes=None, preview=False, destination=None):
                 event_deck = getattr(self, "scheduled_event_deck", None)
-                event_source = event_deck[0].source_id if event_deck and event_deck[0].is_playing and event_deck[0]._play_token == event_deck[1] else None
+                event_source = (event_deck[0].source_id if event_deck and event_deck[0].is_playing
+                                and event_deck[0]._play_token == event_deck[1] else self._remote_handoff_source())
                 remote_here = destination in remote_outputs if destination is not None else remote_program
                 mix = np.zeros((self.block_size, 2), dtype=np.float32)
                 tok = getattr(self, "hourly_tok_exclusive", None)
@@ -3399,7 +3434,7 @@ class BroadcastMasterBus:
             neng = getattr(self, "_nengine", None)
             if neng is not None and engine_out is None:
                 try:
-                    event_source = event_deck[0].source_id if event_active else None
+                    event_source = event_deck[0].source_id if event_active else self._remote_handoff_source()
                     tok_excl = getattr(self, "hourly_tok_exclusive", None)
                     tok_excl_active = tok_excl and tok_excl[0].is_playing and tok_excl[0]._play_token == tok_excl[1]
                     engine_enc, encoder_post_hooks = [], {}
@@ -13071,10 +13106,6 @@ class RadioAutomationMainWindow(QMainWindow):
         prepare_podcast = getattr(self, '_prepare_queued_hourly_podcast', None)
         if prepare_podcast is not None:
             prepare_podcast()
-        prepare = getattr(self, '_prepare_upcoming_event_audio', None)
-        if prepare is not None:
-            prepare(native_clock.now())
-        self._check_vst_peak_warnings()
         automatic_recording = getattr(self, '_tick_automatic_recording', None)
         if automatic_recording is not None:
             automatic_recording()
@@ -13113,6 +13144,12 @@ class RadioAutomationMainWindow(QMainWindow):
             promos_clock()
         if not clock_dispatched and not dispatched:
             self._dispatch_pending_clock_event()
+        # Look-ahead file checks and optional UI warnings must not hold an
+        # already-due pass. The same clock still stages later files on this tick.
+        prepare = getattr(self, '_prepare_upcoming_event_audio', None)
+        if prepare is not None:
+            prepare(native_clock.now())
+        self._check_vst_peak_warnings()
         notice = getattr(self, '_presenter_notice_before_publicidad', None)
         if notice is not None and (self._pending_scheduled_events or getattr(self, "_presenter_ad_notice_job", None)):
             notice(native_clock.now())
@@ -15984,6 +16021,45 @@ class RadioAutomationMainWindow(QMainWindow):
         logging.getLogger("programme").warning("Relevo a recepción: retransmisión URL anterior detenida")
         return was_live
 
+    def _stop_remote_handoff_tail(self, state=None):
+        e = self.audio_engine
+        bus = e.master_bus
+        current = getattr(bus, 'remote_handoff_deck', None)
+        if current is None or (state is not None and current != state):
+            return
+        bus.remote_handoff_deck = None
+        deck, token = current[:2]
+        if deck._play_token == token:
+            deck.stop()
+            bus.clear_source(deck.source_id)
+
+    def _try_warm_remote_handoff(self, index, seconds, incoming_fade, ev):
+        """Overlap the exact local deck only while a receiver already has queued PCM."""
+        e = self.audio_engine
+        bus = e.master_bus
+        deck = e.player_principal
+        token = deck._play_token
+        if (seconds <= 0 or ev.get('action') != 'Activar recepción remota'
+                or ev.get('_manual_dispatch') or ev.get('connection_enabled') or ev.get('dtmf_enabled')
+                or self.relay_live or self._hidden_event_active() or self._protected_hourly_in_progress()
+                or self._automatic_remote_busy() or self._dtmf_active or self._overlay_decks
+                or not deck.is_playing or not self._ordinary_overlap_track(deck.current_track)
+                or any(d is not deck and d.is_playing for d in e.principal_decks)
+                or not bus.remote_audio.receivers[index].enabled or not bus.warm_remote_pcm(index)):
+            return False
+        available = deck.duration_seconds - deck.position_seconds
+        seconds = min(seconds, available)
+        if seconds <= 0:
+            return False
+        started = time.monotonic()
+        state = (deck, token, index, started, seconds)
+        bus.remote_handoff_deck = state
+        if incoming_fade:
+            bus.remote_event_envelopes[index] = (started, incoming_fade, True)
+        self._set_automatic_remote(index, True, event=ev, keep_programme=True)
+        QTimer.singleShot(max(1, math.ceil(seconds * 1000)), lambda: self._stop_remote_handoff_tail(state))
+        return True
+
     def _transition_remote_event(self, index, active, ev):
         bus = self.audio_engine.master_bus
         if not hasattr(bus, "remote_event_envelopes"):
@@ -16000,6 +16076,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 return
             previous_duration = max(0.0, min(60.0, float(ev.get("remote_previous_fade", 0.0))))
             if previous_duration:
+                if self._try_warm_remote_handoff(index, previous_duration, duration, ev):
+                    return
                 pending = (time.monotonic() + previous_duration, previous_duration)
                 bus.remote_previous_transition = pending
                 def enter():
@@ -16023,11 +16101,15 @@ class RadioAutomationMainWindow(QMainWindow):
             bus.remote_previous_transition = None
             self._set_automatic_remote(index, False)
 
-    def _set_automatic_remote(self, index, active, resume=True, event=None):
+    def _set_automatic_remote(self, index, active, resume=True, event=None, *, keep_programme=False):
         bus = self.audio_engine.master_bus
         if not hasattr(bus, "remote_event_envelopes"):
             bus.remote_event_envelopes = {}
-        bus.remote_event_envelopes.pop(index, None)
+        if not keep_programme:
+            bus.remote_event_envelopes.pop(index, None)
+            handoff = getattr(bus, 'remote_handoff_deck', None)
+            if handoff is not None and (active or handoff[2] == index):
+                self._stop_remote_handoff_tail(handoff)
         e = self.audio_engine
         router = e.master_bus.remote_audio
         was_active = any(r.automatic_active for r in router.receivers)
@@ -16050,7 +16132,8 @@ class RadioAutomationMainWindow(QMainWindow):
             self._silence_timer.stop()
             self._intro_timer.stop()
             e.player_intro.stop()
-            e.stop_principal()
+            if not keep_programme:
+                e.stop_principal()
             self._set_deck_status(1, router.receivers[index].name, "Recepción remota")
         elif was_active and not any(r.automatic_active for r in router.receivers):
             should_resume = getattr(self, "_remote_resume_programme", False)
