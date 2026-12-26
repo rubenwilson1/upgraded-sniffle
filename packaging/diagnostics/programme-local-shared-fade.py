@@ -125,18 +125,25 @@ with tempfile.TemporaryDirectory(prefix='srb-programme-local-',ignore_cleanup_er
             app.processEvents();time.sleep(.002)
         with lock: pcm=np.concatenate(capture)
         from scipy.signal import correlate
-        chunks=[int(np.argmax(correlate(pcm,marker,mode='valid',method='fft'))) for marker in markers]
-        assert chunks[0]<chunks[1]<chunks[2], chunks
+        matched=[]
+        for marker in markers:
+            col=correlate(pcm,marker,mode='valid',method='fft')
+            at=int(np.argmax(col))
+            matched.append((at,round(float(col[at]/(marker @ marker)),4)))
+        chunks=[at for at,score in matched]
         tails=[int(np.argmax(correlate(pcm,marker,mode='valid',method='fft'))) for marker in tail_markers]
         measured_media_ms=[round((tail-head)*1000/fs,2) for head,tail in zip(chunks,tails)]
         print('PROGRAMME-CLOCK',json.dumps(dict(gates=gates,tail_offsets_ms=measured_media_ms,
-            target_tail_ms=round(tail_offset*1000/fs,2),trimmed=trimmed,master_stats=bus._output_stats)),flush=True)
+            target_tail_ms=round(tail_offset*1000/fs,2),head_marker_scores=matched,trimmed=trimmed,master_stats=bus._output_stats)),flush=True)
         crosses=[round(1000*(2.2-(stop-start)/fs),2) for start,stop in zip(chunks,chunks[1:])]
         print('PROGRAMME-PCM',json.dumps(dict(kind=a.kind,folder=a.folder,overlap_requests=measured,
             events=events,starts=chunks,cross_ms=crosses,native_pumped=bus._npumped_driver is not None)),flush=True)
+        assert chunks[0]<chunks[1]<chunks[2], chunks
         expected=[a.window*1000, 0. if a.kind=='informativo' else a.window*1000]
         assert events==[(a.kind,True,True)],events
         assert len(measured)==2 and all(q[2] for q in measured),measured
+        assert not trimmed, trimmed
+        assert all(abs(value-1810.)<=1. for value in measured_media_ms), measured_media_ms
         assert all(abs(actual-target)<=2 for actual,target in zip(crosses,expected)),(crosses,expected)
     finally:
         e.shutdown();logging.shutdown()
