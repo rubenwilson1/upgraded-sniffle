@@ -122,7 +122,6 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
                 aligned=t + duration - a.overlap
                 x1+=.27*np.sin(2*np.pi*carrier_hz*t)
                 x2+=sign*.27*np.sin(2*np.pi*carrier_hz*aligned)
-            edge0*=.5;edge1*=.5;edge2*=.5
             x1[:length]+=edge0;x1[-length:]+=edge1;x2[:length]+=edge2
         if a.test_trim_edges:
             assert a.route == 'principal' and a.folder_type and a.silence_db == -20 and not a.fade_in
@@ -343,11 +342,19 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
             ref=x[end-round(.25*fs):end-round(.15*fs)].astype(float)
             reference=float(np.sqrt(np.mean(ref**2))); assert reference>.025,reference
             jump=float(np.max(np.abs(np.diff(window))))
+            carrier_min=None
+            if a.short_fade_study in ('matched','opposed'):
+                width=round(.018*fs)
+                tone=2*np.pi*220*np.arange(width)/fs
+                kernel=np.hanning(width)*np.exp(1j*tone)
+                band=np.abs(np.convolve(window,kernel,mode='valid'))
+                ref_band=np.abs(np.convolve(ref,kernel,mode='valid'))
+                carrier_min=round(float(20*np.log10(max(float(band.min())/float(np.median(ref_band)),1.e-6))),2)
             print('SHORT-WINDOWS',json.dumps(dict(fixture=a.short_fade_study,requested_ms=round(a.overlap*1000),
                 marker_overlap_ms=pcm_overlap,nominal_overlap_ms=nominal_overlap,flat_frames=flat,flat_ms=round(flat/fs*1000,3),
                 minimum_5ms_db_rel=round(float(20*np.log10(max(float(rms.min())/reference,1.e-6))),2),
-                largest_one_frame_step=round(jump,5),reference_rms=round(reference,5),
-                queue_drops=stats.get('encoder:fixture',0),sample_rate=int(fs),
+                largest_one_frame_step=round(jump,5),carrier_220hz_min_db_rel=carrier_min,reference_rms=round(reference,5),
+                queue_drops=e.master_bus._physical_queue_drops.get('encoder:fixture',0),sample_rate=int(fs),
                 outgoing_duration_s=a.duration,cold=a.cold,delay_s=a.delay,queued=a.queued,changed=a.change_queue,
                 opens=[z for z in trace if z[0] in ('open','queue-change')],markers=[start_old,end_marker,start_marker])),flush=True)
         if a.music_cue is not None:
