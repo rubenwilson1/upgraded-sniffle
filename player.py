@@ -1309,6 +1309,8 @@ class AudioPlayerDeck:
                 entry_at = earliest_pcm_at() if callable(earliest_pcm_at) else earliest_pcm_at
                 if entry_at is not None and _wait_for_pcm_entry(stop_requested, entry_at):
                     return
+                ingress_bus = (engine.master_bus if entry_at == 0. and send_to_broadcast
+                               and engine and engine.master_bus else None)
                 reserve = 0.14 if local_stream is None and send_to_broadcast and engine and engine.master_bus else 0.0
                 base = min(total_frames,max(0,round((resume_at or 0.)*samplerate)))
                 if base and file_stream is not None and track_reader is None and stream_resampler is None:
@@ -1448,6 +1450,10 @@ class AudioPlayerDeck:
                         if local_stream.write(np.ascontiguousarray(out_chunk, dtype=np.float32)):
                             underflows += 1
 
+                    if ingress_bus is not None:
+                        ingress_bus.wait_armed_ingress_room(self.source_id, len(chunk), samplerate, stop_requested)
+                        if stop_requested.is_set() or my_token != self._play_token:
+                            break
                     first_pcm_at = None
                     fade_anchor = tail_anchor = None
                     with self._stream_lock:

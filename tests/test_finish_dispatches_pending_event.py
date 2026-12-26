@@ -495,8 +495,8 @@ class LocucionWaitBuildTests(unittest.TestCase):
         g["_drop_hourly_fade_out_for_events"] = None  # no se usa como global
         cls = {}
         exec(extract("_queue_pending_events"), g, cls)
-        deck1 = SimpleNamespace(deck_num=1, _play_token=10, is_playing=True, fade_parameters=(0., 0., 0.))   # locución
-        deck5 = SimpleNamespace(deck_num=5, _play_token=20, is_playing=False, fade_parameters=(0., 0., 0.))
+        deck1 = SimpleNamespace(deck_num=1, _play_token=10, is_playing=True)   # locución
+        deck5 = SimpleNamespace(deck_num=5, _play_token=20, is_playing=False)
         engine = SimpleNamespace(
             principal_decks=[deck1, deck5],
             player_sintonias=SimpleNamespace(deck_num=2, _play_token=30, is_playing=False),
@@ -522,7 +522,8 @@ class TransitionCrossfadeEventTests(unittest.TestCase):
         self.cls = {}
         for name in ("_transition_ready", "_pending_event_dispatch_blocker", "_hidden_event_active",
                      "_protected_hourly_in_progress"):
-            exec(extract(name), dict(NS, os=__import__("os"), RANDOM_PREFIX="RANDOM:"), self.cls)
+            exec(extract(name), dict(NS, os=__import__("os"), RANDOM_PREFIX="RANDOM:",
+                                     _supports_event_m3u_principal=lambda *args: False), self.cls)
         self.fn = self.cls["_transition_ready"]
 
     def make_obj(self, wait=((1, 10),), pending=True, due_soon=False, hourly_soon=False):
@@ -556,6 +557,7 @@ class TransitionCrossfadeEventTests(unittest.TestCase):
             _prune_priority_queue=lambda: None,
             _continue_event_m3u=lambda crossfade=False: False,
             _stage_queued_programme_transition=lambda *args: False,
+            _file_transition_release=lambda _out, _in, _token, _overlap, deadline: deadline,
             _execute_scheduled_event=lambda ev2: calls.append(ev2),
             _next_track_deck=lambda *a, **k: calls.append({"name": "_next_track_deck"}),
             _play_deck=lambda *a, **k: calls.append({"name": "_play_deck"}),

@@ -18,6 +18,7 @@ from PySide6.QtWidgets import QApplication
 p=argparse.ArgumentParser()
 p.add_argument('kind',choices=('publicidad',))
 p.add_argument('--observe',action='store_true')
+p.add_argument('--return-to-playlist',action='store_true')
 p.add_argument('--window',type=float,default=.15)
 p.add_argument('--folder',action='store_true')
 a=p.parse_args()
@@ -55,20 +56,23 @@ with tempfile.TemporaryDirectory(prefix='srb-programme-local-',ignore_cleanup_er
     bus=e.master_bus; fs=bus.sample_rate
     frequency=(317.,683.,1129.)
     paths=[root/'anterior.wav',ads/'primera.wav',ads/'segunda.wav']
+    if a.return_to_playlist:
+        paths.append(root/'siguiente.wav'); frequency+=(1553.,)
+    durations=[2.2,2.2,3.,3.][:len(paths)]
     # Independent pilots plus exact-position edge markers. The voice fixture
     # is a distinguishable full-duration stand-in, with no silent tail to mask.
     rng=np.random.default_rng(94128); marker_n=round(.045*fs)
-    markers=[rng.uniform(-1,1,marker_n)*.14 for _ in range(3)]
-    tail_markers=[rng.uniform(-1,1,marker_n)*.14 for _ in range(2)]
+    markers=[rng.uniform(-1,1,marker_n)*.14 for _ in paths]
+    tail_markers=[rng.uniform(-1,1,marker_n)*.14 for _ in paths[:-1]]
     tail_offset=round(1.81*fs)
     for i,(path,freq) in enumerate(zip(paths,frequency)):
-        duration=3. if i==2 else 2.2
+        duration=durations[i]
         axis=np.arange(round(duration*fs))/fs
         y=.24*np.sin(2*np.pi*freq*axis)
         y[:marker_n]+=markers[i]
-        if i<2: y[tail_offset:tail_offset+marker_n]+=tail_markers[i]
+        if i<len(tail_markers): y[tail_offset:tail_offset+marker_n]+=tail_markers[i]
         sf.write(path,np.column_stack((y,y)),fs)
-    w._playlist_replace([str(paths[0])],None,w.deck_principal_list,announce=False)
+    w._playlist_replace([str(paths[0])]+([str(paths[-1])] if a.return_to_playlist else []),None,w.deck_principal_list,announce=False)
     w.list_tracks.setCurrentRow(0)
     events=[]; measured=[]; parameters=[]; capture=[]; lock=threading.Lock()
     gates=[]
@@ -119,7 +123,7 @@ with tempfile.TemporaryDirectory(prefix='srb-programme-local-',ignore_cleanup_er
     base=dt.datetime(2026,12,26,14,0,0)
     first_at=base+dt.timedelta(seconds=1)
     config=dict(spots=[dict(name=path.stem,path=str(path),enabled=True,
-        scheduled_slots=dict(days=[base.weekday()],hours=[14],minutes=[0])) for path in paths[1:]],
+        scheduled_slots=dict(days=[base.weekday()],hours=[14],minutes=[0])) for path in paths[1:3]],
         block=dict(actions=[]),times=[dict(name='Pauta sintética',days=str(base.weekday()+1),time='14:00:01',immediate=False)])
     w._publicidad_config=lambda:config
     w._publicidad_config_data=lambda:config
@@ -129,22 +133,23 @@ with tempfile.TemporaryDirectory(prefix='srb-programme-local-',ignore_cleanup_er
     try:
         w._play_deck(1)
         w.clock_timer.start()
-        while time.monotonic()<start+5.15:
+        while time.monotonic()<start+(8.1 if a.return_to_playlist else 5.15):
             app.processEvents();time.sleep(.002)
         w.clock_timer.stop()
         with lock: pcm=np.concatenate(capture)
         from scipy.signal import correlate
         chunks=[int(np.argmax(correlate(pcm,marker,mode='valid',method='fft'))) for marker in markers]
-        assert chunks[0]<chunks[1]<chunks[2], chunks
+        assert all(prev<next_ for prev,next_ in zip(chunks,chunks[1:])), chunks
         tails=[int(np.argmax(correlate(pcm,marker,mode='valid',method='fft'))) for marker in tail_markers]
         measured_media_ms=[round((tail-head)*1000/fs,2) for head,tail in zip(chunks,tails)]
         print('PROGRAMME-CLOCK',json.dumps(dict(gates=gates,tail_offsets_ms=measured_media_ms,
             target_tail_ms=round(tail_offset*1000/fs,2),trimmed=trimmed,master_stats=bus._output_stats)),flush=True)
-        crosses=[round(1000*(2.2-(stop-start)/fs),2) for start,stop in zip(chunks,chunks[1:])]
+        crosses=[round(1000*(duration-(stop-start)/fs),2) for duration,start,stop in zip(durations,chunks,chunks[1:])]
         print('ADVERTISING-PCM',json.dumps(dict(overlap_requests=measured,parameters=parameters,
             events=events,starts=chunks,cross_ms=crosses,native_pumped=bus._npumped_driver is not None)),flush=True)
         if not a.observe:
+            assert not trimmed, trimmed
             assert parameters==[('primera.wav',60,300,True),('segunda.wav',60,300,True)],parameters
-            assert all(abs(value-target)<=3 for value,target in zip(crosses,(150.,300.))),crosses
+            assert all(abs(value-target)<=3 for value,target in zip(crosses,(150.,300.,300.) if a.return_to_playlist else (150.,300.))),crosses
     finally:
         w.clock_timer.stop();e.shutdown();logging.shutdown()

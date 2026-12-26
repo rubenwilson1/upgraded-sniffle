@@ -1911,6 +1911,17 @@ class BroadcastMasterBus:
                 return  # A newly reserved route has never contained playable PCM.
         self.clear_source(source_id)
 
+    def wait_armed_ingress_room(self, source_id, frames, source_rate, stop):
+        """A pre-staged deck can queue before it is heard; pace it without dropping its first samples."""
+        incoming = math.ceil(frames * self.sample_rate / max(1, source_rate))
+        limit = max(incoming, self.sample_rate // 2 - self.block_size)
+        deadline = time.monotonic() + .65  # Native gates are bounded; never hang a deck if the mixer fails.
+        while (getattr(self, '_ndriver', None) is not None and not stop.is_set()
+               and self.source_buffer_frames(source_id) + incoming > limit):
+            if time.monotonic() >= deadline:
+                break
+            stop.wait(.002)
+
     def source_buffer_frames(self, source_id):
         with self._lock:
             buf = self._sources.get(source_id)
@@ -10300,7 +10311,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 or self._pending_scheduled_events or self._priority_queue or getattr(self, "_pause_return_due", None)
                 or self._protected_hourly_in_progress() or self._automatic_remote_busy()
                 or getattr(self, '_pause_return_token', None) is not None
-                or self._event_m3u_remaining or self.list_tracks.count() < 1):
+                or getattr(self, '_event_m3u_remaining', None) or self.list_tracks.count() < 1):
             return False
         first = getattr(outgoing, 'first_submit_at', None)
         spoken_tail = getattr(self, '_protected_programme_tail', None) == state
@@ -10417,7 +10428,8 @@ class RadioAutomationMainWindow(QMainWindow):
         if (runtime is not None and play_token is not None and runtime.current is not None
                 and runtime.current[0] == play_token and deck is getattr(self, "_publicidad_playing_deck", None)):
             if getattr(self, '_publicidad_pcm_tail_deck', None) == (deck, play_token):
-                self._publicidad_try_cross(runtime, deck, play_token)
+                if not self._publicidad_try_cross(runtime, deck, play_token):
+                    self._publicidad_try_playlist_return(runtime, deck, play_token)
                 return  # A failed cross lets the outgoing piece reach its own natural end.
             if runtime.state.get("presenter_turn") is not None and not runtime.sequence and not runtime.actions:
                 return
@@ -17869,6 +17881,24 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         log.warning("Presentador: terminó el bloque %s a las %s; vuelta pendiente antes de la música",
                     block.get("name", ""), now.strftime("%H:%M:%S"))
 
+    def _publicidad_natural_return(self, runtime):
+        """Only a simple last audio item. Closings, live fills and breaks retain priority."""
+        state = runtime.state if runtime is not None else None
+        block = runtime.block if state else None
+        return bool(state and block and not state.get('closed') and state.get('close_at') is None
+                    and not state.get('presenter_turn') and not state.get('hour_after_closing')
+                    and not runtime.sequence and not runtime.actions and not runtime.pending
+                    and not any(block.get(key) for key in ('closing', 'fillers', 'general', 'explicit_request'))
+                    and not self.relay_live and not getattr(self, '_publicidad_manual_relay_break', False))
+
+    def _publicidad_try_playlist_return(self, runtime, deck, token):
+        if (not self._publicidad_natural_return(runtime) or not runtime.current
+                or runtime.current[1] not in runtime.cross_kinds
+                or not self._local_hourly_next_file(deck.current_track)):
+            return False
+        self._ordinary_event_return = (deck, token)
+        return self._return_from_ordinary_event(deck.deck_num, token)
+
     def _publicidad_try_cross(self, runtime, deck, token):
         candidate = runtime.cross_candidate(token)
         prep = getattr(self, '_publicidad_cross_prep', None)
@@ -17928,9 +17958,13 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         fades = {} if generated_tone else e.playback_fade_options(path)
         runtime = getattr(self, '_publicidad_runtime', None)
         next_audio = runtime.sequence[0] if runtime is not None and runtime.sequence else None
+        stage_return = bool(fades and self._publicidad_natural_return(runtime)
+                            and self._local_hourly_next_file(path))
         if fades:
             fades['trim_silence'] = False
             configured = e.fades_for(path)
+            if stage_return and configured.get('enabled'):
+                fades['overlap'] = configured['overlap']
             if (next_audio is not None and next_audio[0] in runtime.cross_kinds
                     and safe_local_audio(path, allow_mp3=True) and safe_local_audio(next_audio[1], allow_mp3=True)
                     and configured.get('enabled') and configured.get('overlap', 0) > 0):
@@ -17947,10 +17981,11 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         deck.play_track(path, -2, audio_config.principal_volume, engine=e,
                         use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config,
                         duration_cap=duration_cap, cut_fade=not generated_tone,
-                        drain_on_natural_end=customized or stage_cross,
+                        drain_on_natural_end=customized or stage_cross or stage_return,
+                        transition_on_tail=stage_return and not fades.get('overlap'),
                         on_first_pcm=lambda token, at, deck=deck: self.publicidad_first_pcm.emit(deck, token, at),
                         **fades)
-        self._publicidad_pcm_tail_deck = (deck, deck._play_token) if customized or stage_cross else None
+        self._publicidad_pcm_tail_deck = (deck, deck._play_token) if customized or stage_cross or stage_return else None
         self._mark_hidden_event()
         return deck._play_token
 

@@ -18,7 +18,8 @@ SOURCE = Path(__file__).resolve().parents[1] / 'main_app.py'
 TREE = ast.parse(SOURCE.read_text(encoding='utf-8'))
 METHODS = {'_run_first_pending', '_take_explicit_publicidad', '_execute_publicidad_event',
            '_finish_publicidad_manual_relay_break', '_publicidad_tick', '_poll_tone_actions', '_dtmf_break',
-           '_publicidad_queue_due', '_publicidad_drop_replaced_playback', '_publicidad_started', '_publicidad_pips_conflict'}
+           '_publicidad_queue_due', '_publicidad_drop_replaced_playback', '_publicidad_started', '_publicidad_pips_conflict',
+           '_publicidad_natural_return'}
 
 
 class ExplicitPublicidad(unittest.TestCase):
@@ -57,6 +58,28 @@ class ExplicitPublicidad(unittest.TestCase):
                 setattr(self.app, node.name, partial(ns[node.name], self.app))
         self.app._execute_immediate_event = lambda ev: (self.calls.append('same local handoff'), self.app._execute_publicidad_event(ev))
         self.app._execute_scheduled_event = lambda ev: (self.calls.append('same relay handoff'), self.app._execute_publicidad_event(ev))
+
+    def test_only_a_simple_last_clip_can_cross_back_to_playlist(self):
+        self.runtime.state = {'actual_start': 1, 'close_at': None}
+        self.runtime.block = self.block.copy()
+        self.assertTrue(self.app._publicidad_natural_return(self.runtime))
+        for key, value in (('closed', True), ('close_at', '00:10'), ('presenter_turn', 'turno'),
+                           ('hour_after_closing', True)):
+            with self.subTest(key=key):
+                self.runtime.state[key] = value
+                self.assertFalse(self.app._publicidad_natural_return(self.runtime))
+                del self.runtime.state[key]
+        for key in ('closing', 'fillers', 'general', 'explicit_request'):
+            with self.subTest(key=key):
+                self.runtime.block[key] = ['pendiente']
+                self.assertFalse(self.app._publicidad_natural_return(self.runtime))
+                del self.runtime.block[key]
+        for queue_ in (self.runtime.sequence, self.runtime.actions, self.runtime.pending):
+            queue_.append('pendiente')
+            self.assertFalse(self.app._publicidad_natural_return(self.runtime))
+            queue_.clear()
+        self.app.relay_live = True
+        self.assertFalse(self.app._publicidad_natural_return(self.runtime))
 
     def test_date_minutes_skip_only_matching_scheduled_passes_in_late_clock_and_lookup(self):
         from programme_exclusions import PUBLICIDAD_MINUTE_DATES
