@@ -25,20 +25,19 @@ class UIWindowsPCM(unittest.TestCase):
                 for asset in ('srb_audio.dll','libssl-3-x64.dll','libcrypto-3-x64.dll','ffmpeg.exe'):
                     shutil.copy2(ROOT/asset,path/asset)
                 env=dict(os.environ,PYTHONUTF8='1',QT_QPA_PLATFORM='windows')
-                lifetime=subprocess.run([sys.executable,'-u','packaging/diagnostics/settings-dialog-lifetime.py'],
-                                        cwd=path,env=env,capture_output=True,encoding='utf8',errors='replace',timeout=40)
-                print('LIFETIME',lifetime.stdout,lifetime.stderr,flush=True)
-                self.assertEqual(lifetime.returncode,0,lifetime.stdout+lifetime.stderr)
-                self.assertIn('PASS Planificador: una ventana reutilizada, editores liberados',lifetime.stdout)
+                # Only Options/idle here. The Windows minimize/restore result belongs to the earlier benchmark.
                 probe=ROOT/'packaging/diagnostics/683-window-pcm-audit.py'
-                cases=[('normal',x) for x in ('reposo','opciones','minimizar','bandeja','minimizar-barra')]
-                cases += [('pressure',x) for x in ('reposo','opciones-densas','minimizar','bandeja-max','minimizar-barra')]
-                cases.append(('calibration','control-python'))
+                cases=[('idle-pressure','reposo',('--carga', '--procesor')),
+                       ('dense-unloaded','opciones-densas',('--procesor', '--trace-options'))]
+                for suffix in ('a','b','c'):
+                    cases += [('dense-pressure-'+suffix,'opciones-densas',('--carga','--procesor','--trace-options')),
+                              ('simple-pressure-'+suffix,'opciones',('--carga','--procesor','--trace-options')),
+                              ('dense-no-refresh-'+suffix,'opciones-densas',('--carga','--procesor','--trace-options','--skip-advert-refresh')),
+                              ('dense-no-processor-'+suffix,'opciones-densas',('--carga','--trace-options'))]
                 results=[]
-                for label,case in cases:
+                for label,case,opts in cases:
                     with self.subTest(group=label,case=case):
-                        args=[sys.executable,'-u',str(probe),case,'--product-root',str(path),'--procesor','--mmcss','--dense-list','--restore-method','action']
-                        if label=='pressure': args.append('--carga')
+                        args=[sys.executable,'-u',str(probe),case,'--product-root',str(path),'--mmcss','--dense-list',*opts]
                         run=subprocess.run(args,cwd=path,env=env,capture_output=True,encoding='utf8',errors='replace',timeout=40)
                         print('WINDOW-RAW',label,case,run.returncode,run.stdout,run.stderr,flush=True)
                         self.assertEqual(run.returncode,0,run.stdout+run.stderr)

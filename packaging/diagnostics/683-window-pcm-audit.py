@@ -20,6 +20,8 @@ p=argparse.ArgumentParser()
 p.add_argument('case',choices=('reposo','opciones','minimizar','minimizar-barra','bandeja','bandeja-max','opciones-densas','carga-cpu','control-qt','control-python'))
 p.add_argument('--procesor',action='store_true')
 p.add_argument('--carga',action='store_true')
+p.add_argument('--trace-options',action='store_true')
+p.add_argument('--skip-advert-refresh',action='store_true')
 p.add_argument('--mmcss',action='store_true')
 p.add_argument('--consumer-mmcss',action='store_true')
 p.add_argument('--dense-list',action='store_true')
@@ -109,7 +111,7 @@ with tempfile.TemporaryDirectory(prefix='srb-ui-audio-',ignore_cleanup_errors=Tr
         until=time.perf_counter()+seconds
         while time.perf_counter()<until:
             app.processEvents();time.sleep(.003)
-    phases={};first=[];focus_events=[]; measured_focus=[]
+    phases={};first=[];options_steps=[];focus_events=[]; measured_focus=[]
     lived_focus=w._focus_principal_list
     def measured_principal_focus():
         t0=time.perf_counter()
@@ -205,10 +207,38 @@ while time.monotonic()<end:
                     self.installEventFilter(filter)
                     QTimer.singleShot(85,self.reject)
             m.AudioSettingsDialog=TimedOptions
-            begin=time.perf_counter();w._open_settings();ended=time.perf_counter()
+            def measure(label, fn, *, skip=False):
+                def wrapped(*args, **kwargs):
+                    start = time.perf_counter()
+                    try:
+                        if not skip:
+                            return fn(*args, **kwargs)
+                    finally:
+                        options_steps.append((label, start, time.perf_counter(), skip))
+                return wrapped
+            if a.trace_options:
+                import publicidad_ui
+                from enlatados_ui import ProgramasEnlatadosPanel
+                from promos_ui import PromosPanel
+                cls = publicidad_ui.PublicidadPanel
+                refresh = cls.refresh
+                def measured_refresh(panel, *args, **kwargs):
+                    return measure('Publicidad.refresh.' + panel.mode, refresh,
+                                   skip=a.skip_advert_refresh)(panel, *args, **kwargs)
+                with patch.object(cls, 'refresh', measured_refresh), \
+                        patch.object(cls, '__init__', measure('Publicidad.__init__', cls.__init__)), \
+                        patch.object(ProgramasEnlatadosPanel, '__init__', measure('Enlatados.__init__', ProgramasEnlatadosPanel.__init__)), \
+                        patch.object(PromosPanel, '__init__', measure('Promos.__init__', PromosPanel.__init__)), \
+                        patch.object(w, '_publicidad_config_data', measure('Publicidad.config', w._publicidad_config_data)):
+                    begin=time.perf_counter();w._open_settings();ended=time.perf_counter()
+            else:
+                begin=time.perf_counter();w._open_settings();ended=time.perf_counter()
             assert phases.get('construction_finished') and first
             phases['dialog_ready_ms']=round((first[0]-begin)*1000,3)
             phases['construct_ms']=round((phases.pop('construction_finished')-begin)*1000,3)
+            phases['traced_options_steps']=[(label,round((start-begin)*1000,3),
+                                             round((end-begin)*1000,3),skipped)
+                                            for label,start,end,skipped in options_steps]
         elif a.case in ('minimizar','minimizar-barra'):
             assert sys.platform=='win32' and w.isActiveWindow(), 'Real active Windows app required'
             hwnd=int(w.winId())
@@ -291,7 +321,7 @@ while time.monotonic()<end:
             silence=[float(np.max(np.abs(b)))<.015 for _,b in rows]
             silence_at_ms=[round((ts-begin)*1000,1) for (ts,_),quiet in zip(rows,silence) if quiet]
             delay_at_ms=[round((ts-begin)*1000,1) for (ts,_),delay in zip(rows[1:],gaps) if delay>1.75*1000*frames/fs]
-            phase_gaps=[]
+            phase_gaps=[]; phase_at_ms=[]
             for channel,hz in enumerate((317,701)):
                 lengths=np.array([len(b) for _,b in rows])
                 expected=2*np.pi*hz*lengths[:-1]/fs
@@ -299,10 +329,12 @@ while time.monotonic()<end:
                 valid=(abs(powers)/lengths)>.015
                 clean=valid[1:]&valid[:-1]
                 d=np.angle(np.exp(1j*(np.diff(np.angle(powers))-expected)))
-                phase_gaps.append(int(np.count_nonzero(clean & (abs(d)>.1))))
+                changed = np.flatnonzero(clean & (abs(d)>.1))
+                phase_gaps.append(len(changed))
+                phase_at_ms.append([round((rows[i+1][0]-begin)*1000,1) for i in changed])
             stats[name]=dict(blocks=len(rows),max_delivery_ms=round(float(max(gaps)),3),
                              late_intervals=int(np.count_nonzero(gaps>1.75*1000*frames/fs)),
-                             silence_at_ms=silence_at_ms,delay_at_ms=delay_at_ms,phase_discontinuities=phase_gaps)
+                             silence_at_ms=silence_at_ms,delay_at_ms=delay_at_ms,phase_discontinuities=phase_gaps,phase_discontinuities_delivered_at_ms=phase_at_ms)
         print('SRB-UI-PCM',a.case,dict(isolate_focus=a.isolate_focus,started_hidden=a.first_show,gesture_ms=round((ended-begin)*1000,3),phases=phases,outputs=stats,
               pump_continuous=bus._npumped_driver is not None,procesor=a.procesor,mmcss_state=bus._npumped_driver.pump_mmcss_state(),cpu_pressure=pressure,queue_drops={n:v-before.get(n,0) for n,v in bus._physical_queue_drops.items() if v>before.get(n,0)},ui_real=a.case.startswith(('bandeja','minimizar')),consumer_mmcss=a.consumer_mmcss,registrations=registrations,dense_list=a.dense_list,
               real_sinks=bool(real),restore_method=a.restore_method,speech_backend=speech_backend),flush=True)
