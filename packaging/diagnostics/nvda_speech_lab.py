@@ -52,7 +52,7 @@ class SpeechLab:
         return verify(self.log,start,expected,excluded)
 
 
-def verify(log,start,expected,excluded=None):
+def verify(log,start,expected,excluded=None,required=True):
     with log.open('rb') as f:
         f.seek(start)
         fragment = f.read().decode('utf-8', errors='replace')
@@ -60,5 +60,9 @@ def verify(log,start,expected,excluded=None):
     contains = lambda line, name: re.search(r"['\"]" + re.escape(name) + r"['\"]", line) is not None
     relevant = [line for line in lines if contains(line, expected) or (excluded and contains(line, excluded))]
     print('NVDA-SPEECH', expected, relevant, flush=True)
-    assert any(contains(line, expected) for line in lines), (expected, len(lines))
+    found=any(contains(line,expected) for line in lines)
+    if not found: print("NVDA-TRACE-MISSING",repr(expected),lines[-8:],"bytes",len(fragment),flush=True)
+    if required: assert found,(expected,len(lines))
     assert not excluded or not any(contains(line, excluded) for line in lines), (excluded, relevant)
+
+    return found

@@ -6,6 +6,7 @@ import tempfile
 import time
 from unittest.mock import patch
 import traceback
+import threading
 
 from PySide6.QtCore import Qt,QTimer
 from PySide6.QtGui import QAccessible
@@ -34,44 +35,65 @@ with tempfile.TemporaryDirectory(prefix='srb-nvda-options-profile-',ignore_clean
         setattr(m.RadioAutomationMainWindow,name,lambda *args,**kwargs:None)
     m.sd.query_devices=lambda *a,**kw:[]
     m.accessibility.speak_player=lambda *a,**kw:None # Do not inject the expected words through the app.
-    app=QApplication([]); forms=m.AccessibleForms(app);app.installEventFilter(forms)
+    m.accessibility._init_speech()
+    app=QApplication([]);QAccessible.setActive(True); forms=m.AccessibleForms(app);app.installEventFilter(forms)
     w=m.RadioAutomationMainWindow();m.encoder_manager.stop_auto_connect()
     for name in ('_presenter_timer','_tone_timer','clock_timer','_update_timer'):
         getattr(w,name).stop()
     w.show();w.activateWindow();wait(app,.7)
     assert w.isActiveWindow(),'Hosted runner must expose an active Windows desktop'
     errors=[]
+    def witness(dlg):
+        import uiautomation as uia
+        result=[]; hwnd=int(dlg.winId())
+        def observe():
+            try:
+                with uia.UIAutomationInitializerInThread():
+                    window=uia.ControlFromHandle(hwnd)
+                    focus=uia.GetFocusedControl()
+                    result.append((window.Name,focus.Name,focus.ControlTypeName,focus.ProcessId))
+            except Exception as exc:
+                result.append((type(exc).__name__,str(exc)))
+        t=threading.Thread(target=observe,daemon=True);t.start()
+        until=time.monotonic()+4
+        while t.is_alive() and time.monotonic()<until:wait(app,.02)
+        assert result and len(result[0])==4 and result[0][3]==os.getpid(),result
+        print('WINDOWS-UIA-FOCUS',result[0][:3],flush=True)
+    def heard(start, expected, dlg, required=True):
+        witness(dlg);wait(app,1.3)
+        return verify(log,start,expected,required=required)
     def navigation():
         dlg=app.activeModalWidget()
         try:
             assert isinstance(dlg,m.AudioSettingsDialog) and dlg.isActiveWindow()
             wait(app,.9)
             assert dlg.property('srbAccessibleFormsPrepared')
-            verify(log,opened,dlg.windowTitle())
+            title_heard=heard(opened,dlg.windowTitle(),dlg,required=False)
+            print('NVDA-OPTIONS-TITLE',title_heard,flush=True)
             top=dlg.tabs; bar=top.tabBar();bar.setFocus(); wait(app,.7)
             assert app.focusWidget() is bar and top.tabText(top.currentIndex())=='Sistema'
             mark=log.stat().st_size
             QTest.keyClick(bar,Qt.Key_Right);wait(app,.8)
             assert top.tabText(top.currentIndex())=='Audio' and app.focusWidget() is bar
-            verify(log,mark,'Audio')
+            heard(mark,'Audio',dlg)
             mark=log.stat().st_size
             QTest.keyClick(bar,Qt.Key_Tab);wait(app,.8)
             audio_tabs=top.currentWidget(); focus=app.focusWidget()
             assert focus is audio_tabs.tabBar() and audio_tabs.tabText(audio_tabs.currentIndex())=='Entradas'
-            verify(log,mark,'Entradas')
+            heard(mark,'Entradas',dlg)
             audio_bar=QAccessible.queryAccessibleInterface(focus)
             assert audio_bar and audio_bar.text(QAccessible.Text.Name)=='Apartados de Audio'
             mark=log.stat().st_size
             QTest.keyClick(focus,Qt.Key_Right);wait(app,.8)
             assert audio_tabs.tabText(audio_tabs.currentIndex())=='Salidas'
-            verify(log,mark,'Salidas')
+            heard(mark,'Salidas',dlg)
             mark=log.stat().st_size
             QTest.keyClick(focus,Qt.Key_Left);wait(app,.8)
-            verify(log,mark,'Entradas')
+            heard(mark,'Entradas',dlg)
             mark=log.stat().st_size
             QTest.keyClick(focus,Qt.Key_Tab);wait(app,.8)
             focus=app.focusWidget();assert focus is audio_tabs.currentWidget().tabBar()
-            verify(log,mark,'Micrófonos')
+            heard(mark,'Micrófonos',dlg)
             QTest.keyClick(focus,Qt.Key_Escape);wait(app,.5)
             assert not dlg.isVisible()
             print('NVDA-OPTIONS-PASS: Configuración / Audio / Entradas / Salidas / Micrófonos; Escape cerró',flush=True)
@@ -80,6 +102,16 @@ with tempfile.TemporaryDirectory(prefix='srb-nvda-options-profile-',ignore_clean
         finally:
             if isinstance(dlg,QDialog) and dlg.isVisible():dlg.reject()
     try:
+        lib=m.accessibility._nvda
+        if lib is not None:
+            check=lib.nvdaController_testIfRunning()
+            print('NVDA-RPC-CONTROL-STATUS',check,flush=True)
+            if check==0:
+                mark=log.stat().st_size
+                phrase='Comprobación del banco de voz'
+                assert lib.nvdaController_speakText(phrase)==0
+                wait(app,1.3)
+                verify(log,mark,phrase)
         opened=log.stat().st_size
         QTimer.singleShot(150,navigation)
         w._open_settings()

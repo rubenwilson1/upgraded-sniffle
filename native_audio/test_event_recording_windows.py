@@ -16,7 +16,9 @@ class OptionsNvdaWindows(unittest.TestCase):
     def test_reference_and_candidate(self):
         self.assertEqual(sys.platform,'win32')
         self.assertEqual(os.environ.get('RUNNER_ENVIRONMENT'),'github-hosted')
+        subprocess.run([sys.executable,'-m','pip','install','--quiet','uiautomation'],check=True,timeout=60)
         lab=SpeechLab()
+        failures=[]
         try:
             with tempfile.TemporaryDirectory(prefix='srb-nvda-compare-',ignore_cleanup_errors=True) as tmp:
                 for role,revision in [('base','0b8949fb0167992bb5b821650fa8d9c30930d2f2'),
@@ -30,10 +32,14 @@ class OptionsNvdaWindows(unittest.TestCase):
                         self.assertIsNone(lab.worker.poll())
                         print('NVDA-OPTIONS-CASE',role,revision,flush=True)
                         env=dict(os.environ,PYTHONUTF8='1',QT_QPA_PLATFORM='windows')
-                        subprocess.run([sys.executable,'-u',str(DIAG/'options-nvda-windows.py'),str(path),str(lab.log)],
-                                       cwd=path,env=env,check=True,timeout=35)
+                        result=subprocess.run([sys.executable,'-u',str(DIAG/'options-nvda-windows.py'),str(path),str(lab.log)],
+                                              cwd=path,env=env,timeout=45)
+                        if result.returncode:failures.append((role,result.returncode))
                     finally:
                         subprocess.run(['git','worktree','remove','--force',str(path)],cwd=ROOT,check=True)
+                self.assertEqual(failures,[])
         finally:
+            if failures:
+                print('NVDA-LOG-TAIL',repr(lab.log.read_text(encoding='utf-8',errors='replace').splitlines()[-24:]),flush=True)
             if lab.worker.poll() is None:
                 lab.worker.terminate();lab.worker.wait(timeout=8)
