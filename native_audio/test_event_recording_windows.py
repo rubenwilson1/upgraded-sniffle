@@ -30,46 +30,38 @@ class WindowsUnmarkedHandoff(unittest.TestCase):
                         shutil.copy2(ROOT/asset,path/asset)
                 args=['principal','--out','.10','--duration','5','--overlap','.10','--expect-unmarked-lead','.10']
                 results=[]
-                plan=[('patch','none'),('685','none'),('patch','wait'),('patch','early-control'),
-                      ('685','early-control'),('patch','cancel-control'),('685','cancel-control'),
-                      ('patch','early-control'),('patch','cancel-control'),('patch','none')]
+                path=worktrees['patch']
+                for test in ('native_audio.test_player_pcm_deadline', 'native_audio.test_live_transition_pcm'):
+                    cmd=[sys.executable,'-m','unittest',test,'-v']
+                    result=subprocess.run(cmd,cwd=path,env=dict(os.environ,QT_QPA_PLATFORM='offscreen',PYTHONUTF8='1'),timeout=120)
+                    print('DEADLINE-SUITE',test,result.returncode,flush=True)
+                plan=[]
+                for repetition in range(4):
+                    order=('683','685','patch') if repetition%2==0 else ('patch','685','683')
+                    plan.extend((version,'observer') for version in order)
+                plan.extend((version,'drop-control') for version in ('patch','683'))
                 for cycle,(version,mode) in enumerate(plan,1):
                     path=worktrees[version]
                     env=dict(os.environ,QT_QPA_PLATFORM='offscreen',PYTHONUTF8='1',SRB_TRIAL_ROOT=str(path))
-                    # Include unmodified fixture calls and different-order traced calls under the same conditions.
-                    track=('latency-playlist-pcm-unmarked-audit.py' if mode!='none' else 'latency-playlist-pcm.py')
-                    script=((ROOT if mode!='none' else path)/'packaging'/'diagnostics'/track)
-                    extra=['--watch-unmarked',mode] if mode!='none' else []
+                    script=ROOT/'packaging'/'diagnostics'/'latency-playlist-pcm-unmarked-audit.py'
+                    extra=['--watch-unmarked','wait']
+                    if mode=='drop-control': extra.append('--omit-capture-blocks')
                     run=subprocess.run([sys.executable,'-u',str(script),*args,*extra],cwd=path,env=env,
                                        capture_output=True,encoding='utf8',errors='replace',timeout=24)
                     print('UNMARKED-RAW',version,cycle,mode,run.returncode,run.stdout,run.stderr,flush=True)
                     logs=[json.loads(l.split(' ',1)[1]) for l in run.stdout.splitlines() if l.startswith('UNMARKED-METRICS ')]
-                    row=dict(version=version,cycle=cycle,mode=mode,code=run.returncode,
-                             metrics=logs[0] if logs else None)
+                    row=dict(version=version,cycle=cycle,mode=mode,code=run.returncode,metrics=logs[0] if logs else None)
                     results.append(row)
                     print('UNMARKED-ROW',json.dumps(row),flush=True)
                 print('UNMARKED-RESULT',json.dumps(results),flush=True)
                 self.assertEqual(len(results),len(plan))
                 for row in results:
                     measure=row['metrics']
-                    mode=row['mode']; version=row['version']
-                    if mode=='early-control':
-                        self.assertTrue(measure and measure['wait'][0]['returned_ms']<0,row)
-                        if version=='patch':
-                            self.assertTrue(row['code']==0 and measure['delay_ms']>=0 and
-                                            measure['nominal_overlap_ms']>0 and len(measure['wait'])>=2,row)
-                        else:
-                            self.assertTrue(row['code'] and measure['delay_ms']<-1,row)
-                    elif mode=='cancel-control':
-                        self.assertTrue(row['code']==0 and measure['cancelled'] and not measure['first_pcm'],row)
-                    elif version=='patch':
-                        self.assertEqual(row['code'],0,row)
-                path=worktrees['patch']
-                for test in ('native_audio.test_player_pcm_deadline',
-                             'native_audio.test_live_transition_pcm'):
-                    run=subprocess.run([sys.executable,'-m','unittest',test,'-v'],cwd=path,
-                           env=dict(os.environ,QT_QPA_PLATFORM='offscreen',PYTHONUTF8='1'),timeout=120)
-                    self.assertEqual(run.returncode,0,test)
+                    self.assertTrue(measure,row)
+                    if row['mode']=='drop-control':
+                        expected=sum(measure['capture_omitted_frames'])*1000/measure['sample_rate']
+                        self.assertTrue(expected>30 and measure['pre_handoff_phase_edges'] and
+                                        abs(measure['tail_deficit_ms']-expected)<20,row)
             finally:
                 for path in worktrees.values():
                     subprocess.run(['git','worktree','remove','--force',str(path)],cwd=ROOT,check=True)

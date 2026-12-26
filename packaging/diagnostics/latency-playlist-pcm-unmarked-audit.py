@@ -38,6 +38,7 @@ p.add_argument('--expect-eof', action='store_true', help='verified marker cannot
 p.add_argument('--expect-marked-advance', type=float, default=.35, help='audible lead relative to a verified point, independent of --overlap')
 p.add_argument('--expect-unmarked-lead', type=float, help='audible lead from EOF for unchanged unmarked files')
 p.add_argument('--expect-nominal-overlap', type=float, help='unmarked overlap in seconds produced by the single global value')
+p.add_argument('--omit-capture-blocks',action='store_true')
 p.add_argument('--watch-unmarked',choices=('none','wait','early-control','cancel-control'),default='none')
 p.add_argument('--queued', action='store_true', help='add the next Principal file to the real queue')
 p.add_argument('--folder-subdir', action='store_true', help='put fixture files in a subfolder of the matching rule')
@@ -81,12 +82,20 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
         m.preload_audio_file = lambda *_: None
         if a.long_local_mp3:
             w._hourly_pcm_release = lambda *_, **__: None  # Previous late-dispatch control.
-    lock=threading.Lock(); pcm=[]
+    lock=threading.Lock(); pcm=[]; received=[]; recorded=[]; omitted=[]
     class Sink:
         _op_lock=threading.RLock(); id='fixture'; is_connected=True; processed=True
         volume=100; auto_connect=False; send_metadata=False
         def send_audio(self,x,*_,**__):
-            with lock: pcm.append(x[:,0].copy())
+            with lock:
+                now=time.perf_counter()
+                received.append((now,len(x)))
+                # Positive control only: skip two blocks in the observation, not in the mixer or deck.
+                if a.omit_capture_blocks and 55 <= len(received) < 57:
+                    omitted.append(len(x))
+                    return
+                recorded.append((now,len(x),len(received)))
+                pcm.append(x[:,0].copy())
         def disconnect(self,*_,**__): pass
     sink=Sink(); encoder_manager.encoders=[sink]
     encoder_manager.send_audio=lambda wet,**_: sink.send_audio(wet)
@@ -267,7 +276,11 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
             until=time.monotonic()+duration+.9+a.delay
             while time.monotonic()<until:
                 app.processEvents(); time.sleep(.003)
-        with lock: x=np.concatenate(pcm)
+        with lock:
+            x=np.concatenate(pcm); timing=list(recorded); arrival=list(received); removed=list(omitted)
+            timestamps=np.array([row[0] for row in arrival])
+        stats=dict(e.master_bus._physical_queue_drops)
+        assert not a.omit_capture_blocks or len(removed)==2,removed
         assert [z[1] for z in trace if z[0]=='play'][:2]==[first.name,second.name], trace
         if a.change_queue:
             assert not any(z[0]=='play' and z[1]==spare.name for z in trace), trace
@@ -368,9 +381,34 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
             deadline, = unmarked_deadlines
             submitted_at, = incoming_submit
             submit_late_ms = round(1000 * (submitted_at - deadline))
+            # Independent tail witness before any existing assertion: quantify whether
+            # the nominal duration disagrees with the position of the audible tail.
+            offsets=np.cumsum([0]+[j[1] for j in timing]); phases=[]; edges=[]
+            for i,(stamp,count,seq) in enumerate(timing):
+                base=offsets[i]
+                if base<start_old[0]+round(.10*fs) or base+count>source_end-round(.18*fs):
+                    continue
+                wave=x[base:base+count]
+                phase=(wave@np.exp(-2j*np.pi*317*np.arange(count)/fs))/count
+                if abs(phase)>.08:
+                    phases.append((base,seq,count,phase,stamp))
+            for former,new in zip(phases,phases[1:]):
+                offset=new[0]-former[0]
+                angle=float(np.angle(np.exp(1j*(np.angle(new[3])-np.angle(former[3])-2*np.pi*317*offset/fs))))
+                if abs(angle)>.20:
+                    edges.append(dict(ms=round(1000*(new[0]-start_old[0])/fs,2),radians=round(angle,4),
+                                      arrival_gap_ms=round(1000*(new[4]-former[4]),2),
+                                      capture_seq_step=new[1]-former[1]))
+            markers=dict(old_start=list(start_old),old_end=list(end_marker),new_start=list(start_marker))
+            arrival_gaps=[round(float(x),2) for x in np.diff(timestamps)*1000 if x>40]
             metrics=dict(delay_ms=submit_late_ms,nominal_overlap_ms=nominal_overlap,wanted_ms=wanted,
                          exact_release=unmarked_release==[(None,wanted,True)],watch=a.watch_unmarked,
-                         wait=observed_wait,process=trace)
+                         wait=observed_wait,process=trace,marker_overlap_ms=pcm_overlap,markers=markers,
+                         tail_deficit_ms=round(1000*(source_end-(end_marker[0]+length))/fs),
+                         pre_handoff_phase_edges=edges,capture_omitted_frames=removed,
+                         captured_arrival_gaps_ms=arrival_gaps,encoder_queue_drops=stats.get('encoder:fixture'),
+                         native_encoder_attached='encoder:fixture' in e.master_bus._ndriver_out_attached,
+                         block_size=int(e.master_bus.block_size),sample_rate=int(fs))
             print('UNMARKED-METRICS',json.dumps(metrics),flush=True)
             if a.watch_unmarked!='none':
                 assert observed_wait, observed_wait
