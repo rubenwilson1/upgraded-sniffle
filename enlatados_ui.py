@@ -658,7 +658,7 @@ class ProgramaEnlatadoDialog(QDialog):
 
 
 class ProgramasEnlatadosPanel(QWidget):
-    def __init__(self,parent=None,config=None,consumed=None,folder_monitor=None):
+    def __init__(self,parent=None,config=None,consumed=None,folder_monitor=None,*,replay=None):
         super().__init__(parent)
         self._folder_monitor = folder_monitor or FolderMonitor()
         config = config or {}
@@ -679,6 +679,11 @@ class ProgramasEnlatadosPanel(QWidget):
         layout.addLayout(actions)
         layout.addWidget(_button('Gestionar exclusiones…',None,self._edit_exclusions,
             name='Gestionar exclusiones de programas enlatados'))
+        if replay is not None:
+            execute = _button('Ejecutar un pase enlatado por fecha…', None, lambda: replay(self))
+            execute.setAutoDefault(False)
+            execute.setAccessibleDescription('Usa los programas y pases guardados, sin aplicar los cambios de esta ventana.')
+            layout.addWidget(execute)
         self.status = QLabel()
         self.status.setWordWrap(True)
         layout.addWidget(self.status)

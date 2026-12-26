@@ -106,7 +106,10 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_erro
             audio.clear()
         if replay:
             from enlatados_ui import PassReplayDialog
-            from PySide6.QtWidgets import QDialog, QListWidget, QPushButton
+            from PySide6.QtCore import QCoreApplication, QEvent, QTimer, Qt
+            from PySide6.QtTest import QTest
+            from PySide6.QtWidgets import QComboBox, QListWidget, QPushButton
+            import shiboken6
             row = e.system_settings['enlatados']['programmes'][0]
             row['dated_schedule_groups'] = [dict(date='2026-12-14',hours=h,minutes='0',seconds='0',
                 folder=str(show_dir)+os.sep+'.',folder_file=path.name)
@@ -118,18 +121,67 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_erro
             fake_now[0] = dt.datetime(2026,12,14,13,8)
             initial = json.dumps(e.system_settings['enlatados'],sort_keys=True)
             original_list = w._get_playlist_items()
+            settings = m.AudioSettingsDialog(w)
+            settings.setWindowModality(Qt.ApplicationModal)
+            settings.tabs.setCurrentWidget(settings.locuciones_tabs)
+            settings.locuciones_tabs.setCurrentWidget(settings.enlatados_panel)
+            settings.show()
+            app.processEvents()
+            assert app.activeModalWidget() is settings
+            panel = settings.enlatados_panel
+            entry = next(b for b in panel.findChildren(QPushButton)
+                         if b.text()=='Ejecutar un pase enlatado por fecha…')
+            assert entry.isVisible() and entry.accessibleName()==entry.text() and not entry.autoDefault()
+            if target := os.environ.get('SRB_ENLATADOS_LOCATION_SCREENSHOT'):
+                assert settings.grab().save(target)
+            panel.programmes[0]['name'] = 'Borrador sin guardar'
+            panel._refresh()
+            assert panel.listing.item(0).text().startswith('Borrador sin guardar')
+            # Verify a Tab stop, rather than relying on direct focus alone.
+            previous = next(b for b in panel.findChildren(QPushButton)
+                            if b.text()=='Gestionar exclusiones…')
+            previous.setFocus()
+            QTest.keyClick(previous, Qt.Key_Tab)
+            assert app.focusWidget() is entry
+            opened, click_errors = [], []
+            exec_replay = PassReplayDialog.exec
             def select_in_real_dialog(dialog):
-                listing = dialog.findChild(QListWidget)
-                assert listing.count()==2 and '13:00:00' in listing.item(0).text()
-                assert paths[3].name in listing.item(0).text() and paths[0].name in listing.item(1).text()
-                dialog.show(); app.processEvents()
-                if os.environ.get('SRB_ENLATADOS_REPLAY_SCREENSHOT'):
-                    assert dialog.grab().save(os.environ['SRB_ENLATADOS_REPLAY_SCREENSHOT'])
-                run = next(b for b in dialog.findChildren(QPushButton) if b.text()=='Ejecutar este pase')
-                assert run.isEnabled(); run.click()
-                return dialog.result()
+                opened.append(dialog)
+                def press():
+                    try:
+                        assert dialog.parentWidget() is panel and app.activeModalWidget() is dialog
+                        assert dialog.findChild(QComboBox).currentText() == row['name']
+                        listing = dialog.findChild(QListWidget)
+                        assert listing.count()==2 and '13:00:00' in listing.item(0).text()
+                        assert paths[3].name in listing.item(0).text() and paths[0].name in listing.item(1).text()
+                        if len(opened)==1:
+                            dialog.reject()
+                        else:
+                            if os.environ.get('SRB_ENLATADOS_REPLAY_SCREENSHOT'):
+                                assert dialog.grab().save(os.environ['SRB_ENLATADOS_REPLAY_SCREENSHOT'])
+                            run = next(b for b in dialog.findChildren(QPushButton) if b.text()=='Ejecutar este pase')
+                            assert run.isEnabled(); run.click()
+                    except Exception as err:
+                        click_errors.append(err)
+                        dialog.reject()
+                QTimer.singleShot(25, press)
+                return exec_replay(dialog)
             with patch.object(PassReplayDialog,'exec',select_in_real_dialog):
-                w._choose_elapsed_enlatado()
+                with patch.object(w,'_run_elapsed_enlatado') as dispatch:
+                    entry.setFocus(); QTest.keyClick(entry,Qt.Key_Space)
+                    dispatch.assert_not_called()
+                QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
+                app.processEvents()
+                assert len(opened)==1 and not shiboken6.isValid(opened[0])
+                assert app.activeModalWidget() is settings
+                entry.setFocus(); QTest.keyClick(entry,Qt.Key_Space)
+            QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
+            assert not click_errors, click_errors
+            assert len(opened)==2 and not shiboken6.isValid(opened[1])
+            assert app.activeModalWidget() is settings
+            settings.reject()
+            settings.deleteLater()
+            QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
             pump(.95)
             assert initial==json.dumps(e.system_settings['enlatados'],sort_keys=True)
             assert w._get_playlist_items()==original_list
@@ -140,7 +192,7 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_erro
             bands=np.linalg.norm((pcm[:len(pcm)//n*n].reshape(-1,n)@np.linalg.pinv(basis).T).reshape(-1,len(freqs),2),axis=2)
             durations=[int((bands[:,i]>.07).sum())*10 for i in range(len(freqs))]
             assert 490 <= durations[3] <= 550 and max(durations[i] for i in (0,1,2,4)) <= 10, durations
-            print('PASS PCM Enlatados pase vencido: solo archivo de las 13; playlist y futuros horarios intactos',durations,flush=True)
+            print('PASS PCM Enlatados pase vencido: desde Enlatados por teclado; solo archivo de las 13; playlist y futuros horarios intactos',durations,flush=True)
             raise SystemExit(0)
         if autonomous_clocks:
             w._toggle_scheduler_pause()

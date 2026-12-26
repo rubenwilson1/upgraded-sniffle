@@ -64,6 +64,9 @@ with tempfile.TemporaryDirectory(prefix="srb-entradas-qt-", ignore_cleanup_error
         app.processEvents()
         assert window._input_bank == "mic" and window._input_bank_label.text() == "Zona de micrófonos"
         assert len(window._input_mouse_buttons) == 20 and not operations
+        tools = next(a.menu() for a in window.menuBar().actions() if a.text() == "&Herramientas")
+        labels = {a.text() for a in tools.actions()}
+        assert labels.isdisjoint({"Zona de entradas", "Lanzar programa enlatado en cola", "Ejecutar un pase enlatado por fecha…"}), labels
         for key in numbers:
             QTest.keyClick(focus, key, mods)
         assert operations == [("mic", n, True) for n in range(1, 11)], operations
@@ -71,7 +74,7 @@ with tempfile.TemporaryDirectory(prefix="srb-entradas-qt-", ignore_cleanup_error
         QTest.keyClick(focus, Qt.Key_PageDown, Qt.AltModifier)
         assert operations == before_switch and window._input_bank == "line"
         assert window._input_bank_label.isVisible() and window._input_bank_label.accessibleName() == "Zona de líneas"
-        assert speech[-1] == "Zona de líneas" and window._input_bank_actions["line"].isChecked()
+        assert speech[-1] == "Zona de líneas"
         for key in numbers:
             QTest.keyClick(focus, key, mods)
         assert operations[10:] == [("line", n, True) for n in range(1, 11)], operations
@@ -85,7 +88,7 @@ with tempfile.TemporaryDirectory(prefix="srb-entradas-qt-", ignore_cleanup_error
         assert window._input_bank == "line" and len(operations) == 20
         QTest.keyClick(focus, Qt.Key_PageUp, Qt.AltModifier)
         assert window._input_bank == "mic" and len(operations) == 20 and speech[-1] == "Zona de micrófonos"
-        window._input_bank_actions["line"].trigger()
+        QTest.keyClick(focus, Qt.Key_PageDown, Qt.AltModifier)
         assert window._input_bank == "line" and len(operations) == 20
         QTest.keyClick(focus, Qt.Key_0, mods)
         assert operations[-1] == ("line", 10, False) and engine.mic_streams[10].is_active
@@ -160,7 +163,7 @@ with tempfile.TemporaryDirectory(prefix="srb-entradas-qt-", ignore_cleanup_error
         assert saved["audio"]["mics"]["10"]["device_id"] == 23 and saved["audio"]["lines"]["10"]["preamp_db"] == 9
         assert not saved["audio"]["output_routes"]["monitor2"]["mic_10"] and saved["playlist"] == ["legacy.wav"]
         assert saved["audio"]["lines"]["4"]["device_id"] == 42
-        print("PASS entradas Qt 10+10: teclado por zona, 0=10, selector sin audio, menú, foco, botones, teclas existentes, tonos de líneas 4/10 y perfil antiguo", flush=True)
+        print("PASS entradas Qt 10+10: teclado por zona, 0=10, selector sin audio, Herramientas sin las tres entradas, foco, botones, teclas existentes, tonos de líneas 4/10 y perfil antiguo", flush=True)
     finally:
         engine.mic_streams, engine.line_streams = real_streams
         window.hide()

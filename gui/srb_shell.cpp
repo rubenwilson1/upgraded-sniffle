@@ -3362,7 +3362,6 @@ En Salidas, Enrrutado, selecciona las entradas y efectos de cada salida.
 Cada micrófono y línea dispone de volumen y preamplificación manual en dB.
 Alt+RePág selecciona la zona de micrófonos y Alt+AvPág la zona de líneas.
 Ctrl+Mayús+1 a 0 activa o desactiva la entrada de ese número en la zona elegida (0 es la entrada 10).
-El menú Herramientas > Zona de entradas también permite cambiar de zona sin abrir ni cerrar ninguna entrada.
 M alterna la atenuación manual.
 
 4.
@@ -10383,8 +10382,7 @@ public:
     }
 
     QString entradas_selftest() {
-        if (int(inputs_.size()) != kLiveInputCount || input_bank_ != 0 || !input_bank_label_ ||
-            !input_bank_actions_[0] || !input_bank_actions_[1])
+        if (int(inputs_.size()) != kLiveInputCount || input_bank_ != 0 || !input_bank_label_)
             return QStringLiteral("fallo: entradas iniciales");
         for (int bank = 0; bank < 2; ++bank) {
             for (int n = 1; n <= kInputsPerBank; ++n) {
@@ -10404,12 +10402,11 @@ public:
         select_input_bank(1, false);
         const bool kept = mic10.active.load() && line1.active.load() &&
             !inputs_[input_slot(1, 10)]->active.load() && input_bank_ == 1 &&
-            input_bank_label_->accessibleName() == input_bank_name(1) &&
-            input_bank_actions_[1]->isChecked() && !input_bank_actions_[0]->isChecked();
+            input_bank_label_->accessibleName() == input_bank_name(1);
         mic10.active.store(false);
         line1.active.store(false);
         select_input_bank(0, false);
-        if (!kept || input_bank_ != 0 || !input_bank_actions_[0]->isChecked())
+        if (!kept || input_bank_ != 0 || input_bank_label_->accessibleName() != input_bank_name(0))
             return QStringLiteral("fallo: conmutación de zona");
         // Ganancia de entrada: volumen (0-200 %) por preamplificación en dB,
         // con los límites de la app actual (-24..24 dB, 0..200 %).
@@ -10542,9 +10539,6 @@ public:
         if (input_bank_label_) {
             input_bank_label_->setText(name);
             input_bank_label_->setAccessibleName(name);
-        }
-        for (int i = 0; i < 2; ++i) {
-            if (input_bank_actions_[i]) input_bank_actions_[i]->setChecked(i == bank);
         }
         if (speak) {
             input_bank_notice_ = std::chrono::steady_clock::now();
@@ -11701,14 +11695,6 @@ private:
         menu_config->addAction(audio_action);
 
         QMenu* menu_tools = bar->addMenu(tr("&Herramientas"));
-        auto* input_bank_menu = menu_tools->addMenu(tr("Zona de entradas"));
-        for (int bank = 0; bank < 2; ++bank) {
-            auto* action = input_bank_menu->addAction(input_bank_name(bank));
-            action->setCheckable(true);
-            action->setChecked(bank == input_bank_);
-            input_bank_actions_[bank] = action;
-            connect(action, &QAction::triggered, this, [this, bank] { select_input_bank(bank); });
-        }
         menu_tools->setAccessibleName(tr("Menú Herramientas"));
         auto* record_action = new QAction(tr("Iniciar grabación (R)"), this);
         record_action->setShortcut(QKeySequence(QStringLiteral("R")));
@@ -11875,16 +11861,6 @@ private:
                     reinterpret_cast<LPCWSTR>(tr("&Configuración").utf16()));
 
         HMENU m_tools = CreatePopupMenu();
-        HMENU input_bank_menu = CreatePopupMenu();
-        for (int bank = 0; bank < 2; ++bank) {
-            auto* action = reg_menu_action(input_bank_menu, input_bank_name(bank), QString(),
-                                           [this, bank] { select_input_bank(bank); });
-            action->setCheckable(true);
-            action->setChecked(bank == input_bank_);
-            input_bank_actions_[bank] = action;
-        }
-        AppendMenuW(m_tools, MF_POPUP, (UINT_PTR)input_bank_menu,
-                    reinterpret_cast<LPCWSTR>(tr("Zona de entradas").utf16()));
         record_action_ = reg_menu_action(m_tools, tr("Iniciar grabación (R)"),
                                          QStringLiteral("R"), [this] { if (!typing_focus()) toggle_recording(); });
         reg_menu_action(m_tools, tr("Recepciones de audio remoto..."), QString(), [this] { manage_remote_receptions(); });
@@ -19863,7 +19839,6 @@ public:
     std::vector<std::unique_ptr<LiveInput>> inputs_;
     int input_bank_ = 0;
     QLabel* input_bank_label_ = nullptr;
-    QAction* input_bank_actions_[2] = {};
     QPushButton* input_buttons_[kLiveInputCount] = {};
     std::chrono::steady_clock::time_point input_bank_notice_{};
     std::thread inputs_thread_;

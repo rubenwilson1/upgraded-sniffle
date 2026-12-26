@@ -7233,7 +7233,8 @@ class AudioSettingsDialog(QDialog):
         get_folders = getattr(parent, '_enlatados_folder_monitor', None)
         self.enlatados_panel = ProgramasEnlatadosPanel(self, enlatados_settings(parent.audio_engine.system_settings.get('enlatados')),
                                                        consumed=getattr(parent, '_enlatados_next_consumed', None),
-                                                       folder_monitor=get_folders() if get_folders is not None else None)
+                                                       folder_monitor=get_folders() if get_folders is not None else None,
+                                                       replay=getattr(parent, '_choose_elapsed_enlatado', None))
         locuciones_tabs.addTab(self.enlatados_panel, "Programas enlatados")
         self.locuciones_tabs = locuciones_tabs
         self.tabs.addTab(locuciones_tabs, "Locuciones")
@@ -10109,11 +10110,12 @@ class RadioAutomationMainWindow(QMainWindow):
         label = "Lanzando programa enlatado: " if only_enlatados else "Ejecutando evento pendiente: "
         accessibility.speak_player(label + ev.get("name", ""), interrupt=True)
 
-    def _choose_elapsed_enlatado(self):
+    def _choose_elapsed_enlatado(self, parent=None):
         import enlatados
         from enlatados_ui import PassReplayDialog
         config = enlatados.settings(self.audio_engine.system_settings.get('enlatados'))
-        dialog = PassReplayDialog(self, config, native_clock.now(), self._enlatados_folder_monitor())
+        dialog = PassReplayDialog(self if parent is None else parent, config, native_clock.now(),
+                                  self._enlatados_folder_monitor())
         try:
             if dialog.exec() == QDialog.Accepted:
                 self._run_elapsed_enlatado(*dialog.selection)
@@ -10183,8 +10185,6 @@ class RadioAutomationMainWindow(QMainWindow):
         message = "Zona de micrófonos" if kind == "mic" else "Zona de líneas"
         self._input_bank_label.setText(message)
         self._input_bank_label.setAccessibleName(message)
-        for bank, action in self._input_bank_actions.items():
-            action.setChecked(bank == kind)
         self._input_bank_announced_at = time.monotonic()
         accessibility.speak_player(message, interrupt=True)
 
@@ -16550,21 +16550,13 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_config.addAction(QAction(ui_text('Ajustes de Audio, Dispositivos y Encoders...'), self, shortcut=QKeySequence("Ctrl+O"), triggered=self._open_settings))
 
         menu_tools = menu_bar.addMenu("&Herramientas")
-        bank_menu = menu_tools.addMenu("Zona de entradas")
-        self._input_bank_actions = {}
-        for kind, label in (("mic", "Zona de micrófonos"), ("line", "Zona de líneas")):
-            action = QAction(label, self, checkable=True, checked=kind == self._input_bank)
-            action.triggered.connect(lambda checked=False, bank=kind: self._select_input_bank(bank))
-            bank_menu.addAction(action)
-            self._input_bank_actions[kind] = action
         play_enlatado = QAction("Lanzar programa enlatado en cola", self)
         play_enlatado.setShortcut(QKeySequence("Alt+P"))
         play_enlatado.setShortcutContext(Qt.WindowShortcut)
         play_enlatado.setAutoRepeat(False)
         play_enlatado.triggered.connect(lambda: self._run_if_main_active_and_not_typing(
             lambda: self._run_first_pending(require_focus=False, only_enlatados=True)))
-        menu_tools.addAction(play_enlatado)
-        menu_tools.addAction(QAction("Ejecutar un pase enlatado por fecha…", self, triggered=self._choose_elapsed_enlatado))
+        self.addAction(play_enlatado)  # Alt+P sigue disponible sin aparecer en Herramientas.
         menu_tools.addAction(QAction("Recepciones de audio remoto...", self, triggered=self._manage_remote_receptions))
         menu_tools.addAction(QAction("Fuentes del servidor de audio remoto...", self, triggered=self._manage_remote_sources))
         menu_tools.addAction(QAction("Datos del servidor de audio remoto...", self, triggered=self._show_remote_server_identity))
@@ -17344,7 +17336,6 @@ En Salidas, Enrrutado, selecciona las entradas y efectos de cada salida.
 Cada micrófono y línea dispone de volumen y preamplificación manual en dB.
 Alt+RePág selecciona la zona de micrófonos y Alt+AvPág la zona de líneas.
 Ctrl+Mayús+1 a 0 activa o desactiva la entrada de ese número en la zona elegida (0 es la entrada 10).
-El menú Herramientas > Zona de entradas también permite cambiar de zona sin abrir ni cerrar ninguna entrada.
 M alterna la atenuación manual.
 En la ventana principal, Ctrl+M y Mayús+M silencian o reactivan el Monitor 1 y 2. Ctrl+U y Mayús+U hacen lo mismo con las salidas físicas Master 1 y 2, sin cortar los encoders de Broadcaster.
 
