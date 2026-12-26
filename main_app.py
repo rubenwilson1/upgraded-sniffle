@@ -12993,10 +12993,6 @@ class RadioAutomationMainWindow(QMainWindow):
         prepare_podcast = getattr(self, '_prepare_queued_hourly_podcast', None)
         if prepare_podcast is not None:
             prepare_podcast()
-        prepare = getattr(self, '_prepare_upcoming_event_audio', None)
-        if prepare is not None:
-            prepare(native_clock.now())
-        self._check_vst_peak_warnings()
         automatic_recording = getattr(self, '_tick_automatic_recording', None)
         if automatic_recording is not None:
             automatic_recording()
@@ -13035,6 +13031,12 @@ class RadioAutomationMainWindow(QMainWindow):
             promos_clock()
         if not clock_dispatched and not dispatched:
             self._dispatch_pending_clock_event()
+        # Look-ahead file checks and optional UI warnings must not hold an
+        # already-due pass. The same clock still stages later files on this tick.
+        prepare = getattr(self, '_prepare_upcoming_event_audio', None)
+        if prepare is not None:
+            prepare(native_clock.now())
+        self._check_vst_peak_warnings()
         notice = getattr(self, '_presenter_notice_before_publicidad', None)
         if notice is not None and (self._pending_scheduled_events or getattr(self, "_presenter_ad_notice_job", None)):
             notice(native_clock.now())

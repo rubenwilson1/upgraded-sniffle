@@ -21,6 +21,8 @@ parser.add_argument('--interval',type=int,default=500)
 parser.add_argument('--phase',type=int,default=173)
 parser.add_argument('--slow-open',type=int,default=0)
 parser.add_argument('--cold',action='store_true')
+parser.add_argument('--hold-preparation-ms',type=int,default=0)
+parser.add_argument('--expect-before-preparation',action='store_true')
 parser.add_argument('--handoff',type=float,help='independent immediate-event fade over playing music')
 settings=parser.parse_args()
 with tempfile.TemporaryDirectory(prefix='srb-latency-local-',ignore_cleanup_errors=True) as tmp:
@@ -80,6 +82,18 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-local-',ignore_cleanup_erro
     def mark(key):
         with lock:
             marks.setdefault(key,time.monotonic())
+    if settings.hold_preparation_ms:
+        original_lookahead = w._prepare_upcoming_event_audio
+        paused = False
+        def lookahead(now):
+            global paused
+            if not paused and now >= base + dt.timedelta(seconds=2):
+                paused = True
+                mark('lookahead_hold_start')
+                time.sleep(settings.hold_preparation_ms/1000)
+                mark('lookahead_hold_finish')
+            return original_lookahead(now)
+        w._prepare_upcoming_event_audio = lookahead
     orig_execute=w._execute_immediate_event
     def execute(ev):
         mark('despacho')
@@ -164,6 +178,8 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-local-',ignore_cleanup_erro
         time.sleep(.003)
     assert all(key in marks for key in ('despacho','archivo_abierto','primer_pcm','salida_mezclada')), marks
     assert marks['despacho']>=due and marks['primer_pcm']>=due
+    if settings.expect_before_preparation:
+        assert marks['despacho'] < marks['lookahead_hold_start'], marks
     pcm_gap_ms = None
     if mixed:
         pcm = np.concatenate(mixed)
