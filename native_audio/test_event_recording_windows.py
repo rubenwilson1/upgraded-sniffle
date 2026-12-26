@@ -33,16 +33,18 @@ class PairedWindowsPCM(unittest.TestCase):
                 subprocess.run(['git', 'diff', '--exit-code', BASE, CANDIDATE, '--',
                                 'native_audio/src', 'native_audio/CMakeLists.txt',
                                 'packaging/diagnostics/promos-lab.py', 'packaging/diagnostics/pcm_handoff_fit.py',
-                                'packaging/diagnostics/latency-playlist-pcm.py', 'promos.py',
-                                'native_audio/test_live_transition_pcm.py'], cwd=ROOT, check=True)
-                target = 'native_audio.test_live_transition_pcm.LiveTransitionPCM.test_folder_settings_and_protected_music_cue_share_the_same_path'
-                for idx in range(14):
+                                'packaging/diagnostics/latency-event-bridges.py',
+                                'packaging/diagnostics/voice_handoff_trace.py', 'native_audio/test_event_recording_windows.py'], cwd=ROOT, check=True)
+                target = 'packaging/diagnostics/latency-event-bridges.py'
+                for idx in range(16):
                     for version in (('683', '684') if idx % 2 == 0 else ('684', '683')):
-                        env = dict(os.environ, QT_QPA_PLATFORM='offscreen', PYTHONUTF8='1')
-                        result = subprocess.run([sys.executable, '-u', '-m', 'unittest', '-v', target],
+                        env = dict(os.environ, QT_QPA_PLATFORM='offscreen', PYTHONUTF8='1',
+                                   SRB_FIXTURE_LONG_RETURN='1', SRB_FIXTURE_HOUR_BLEND='.35',
+                                   SRB_HOUR_EXPECT_LEAD='.35', SRB_FIXTURE_BULLETIN='1')
+                        result = subprocess.run([sys.executable, '-u', target, 'hora', '0'],
                                                 cwd=worktrees[version], env=env, capture_output=True,
                                                 text=True, errors='replace', timeout=160)
-                        item = dict(version=version, cycle=idx+1, case='full-cue-with-unmarked-control', status=result.returncode)
+                        item = dict(version=version, cycle=idx+1, case='hourly-bulletin-350-ms', status=result.returncode)
                         summary.append(item)
                         print('TRIAL', json.dumps(item), flush=True)
                         print(result.stdout, result.stderr, flush=True)
