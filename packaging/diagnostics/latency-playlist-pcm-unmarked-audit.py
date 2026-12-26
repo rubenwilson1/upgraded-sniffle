@@ -2,6 +2,8 @@
 from argparse import ArgumentParser
 from pathlib import Path
 import hashlib
+import ctypes as ct
+import queue
 import json
 import logging
 import os
@@ -38,7 +40,9 @@ p.add_argument('--expect-eof', action='store_true', help='verified marker cannot
 p.add_argument('--expect-marked-advance', type=float, default=.35, help='audible lead relative to a verified point, independent of --overlap')
 p.add_argument('--expect-unmarked-lead', type=float, help='audible lead from EOF for unchanged unmarked files')
 p.add_argument('--expect-nominal-overlap', type=float, help='unmarked overlap in seconds produced by the single global value')
-p.add_argument('--omit-capture-blocks',action='store_true')
+p.add_argument('--omit-capture-blocks', action='store_true')
+p.add_argument('--dual-capture', action='store_true')
+p.add_argument('--stall-queue-reader', action='store_true')
 p.add_argument('--watch-unmarked',choices=('none','wait','early-control','cancel-control'),default='none')
 p.add_argument('--queued', action='store_true', help='add the next Principal file to the real queue')
 p.add_argument('--folder-subdir', action='store_true', help='put fixture files in a subfolder of the matching rule')
@@ -83,6 +87,50 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
         if a.long_local_mp3:
             w._hourly_pcm_release = lambda *_, **__: None  # Previous late-dispatch control.
     lock=threading.Lock(); pcm=[]; received=[]; recorded=[]; omitted=[]
+    received_blocks=[]; audit_queue=[]; seq_context=threading.local()
+    if a.dual_capture:
+        from native_cycle import NativeCycleDriver
+        f32=ct.POINTER(ct.c_float); u64=ct.c_ulonglong; lib=native_mixer._lib
+        arm=lib.srb_lab_bus_arm; arm.argtypes=[ct.c_void_p,ct.c_uint]; arm.restype=ct.c_int
+        take=lib.srb_lab_bus_take; take.argtypes=[ct.c_void_p,f32,ct.c_uint,ct.POINTER(u64)]; take.restype=ct.c_int
+        snap=lib.srb_lab_bus_snapshot; snap.argtypes=[ct.c_void_p,f32,ct.c_uint,ct.POINTER(u64)]; snap.restype=u64
+        original_attach=NativeCycleDriver.attach_output
+        def attach(driver,name,q):
+            if name=='encoder:fixture':
+                if not audit_queue:
+                    assert arm(q.handle,512)
+                    audit_queue.append(q)
+                elif audit_queue[0] is not q:
+                    raise AssertionError('fixture queue replaced')
+            return original_attach(driver,name,q)
+        def get(q,timeout):
+            block=np.empty((q.frames,2),dtype=np.float32); seq=u64()
+            status=take(q.handle,block.ctypes.data_as(f32),max(0,min(0xffffffff,round(timeout*1000))),ct.byref(seq))
+            if not status: raise queue.Empty
+            seq_context.seq=seq.value
+            return block if status==1 else None
+        NativeCycleDriver.attach_output=attach
+        m.NativeBusQueue.get=get
+
+    def dual_metrics():
+        assert len(audit_queue)==1 and received_blocks
+        q=audit_queue[0]; before=np.empty((512,q.frames,2),dtype=np.float32); evictions=u64()
+        total=snap(q.handle,before.ctypes.data_as(f32),512,ct.byref(evictions))
+        ids=[row[0] for row in received_blocks]
+        assert ids==sorted(set(ids)) and 0<ids[0] <= ids[-1] <= total <= len(before), (ids,total)
+        # The snapshot may include a final block still in flight. Compare only
+        # through the last drained block and exclude at most startup silence.
+        startup=ids[0]-1
+        assert startup < 8 and not np.any(before[:startup]), (startup,ids[0])
+        first,last=ids[0],ids[-1]
+        bad=[sid for sid, block, kept in received_blocks if not np.array_equal(before[sid-1],block)]
+        lost=sorted(set(range(first,last+1)).difference(ids))
+        missing_capture=[sid for sid,block,kept in received_blocks if not kept]
+        pre=before[first-1:last,:,0].reshape(-1)
+        summary=dict(pre_ids=[first,last], drained_ids=ids, missing_before_drain=lost,
+                     missing_after_drain=missing_capture, pcm_mismatch_ids=bad,
+                     native_evictions=evictions.value, trailing_not_compared=total-last)
+        return pre,summary
     class Sink:
         _op_lock=threading.RLock(); id='fixture'; is_connected=True; processed=True
         volume=100; auto_connect=False; send_metadata=False
@@ -90,12 +138,20 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
             with lock:
                 now=time.perf_counter()
                 received.append((now,len(x)))
-                # Positive control only: skip two blocks in the observation, not in the mixer or deck.
-                if a.omit_capture_blocks and 55 <= len(received) < 57:
+                position=len(received)
+                keep=not (a.omit_capture_blocks and 55 <= position < 57)
+                seq=getattr(seq_context,'seq',0) if a.dual_capture else position
+                if a.dual_capture:
+                    received_blocks.append((seq,x.copy(),keep))
+                if keep:
+                    recorded.append((now,len(x),seq))
+                    pcm.append(x[:,0].copy())
+                else:
                     omitted.append(len(x))
-                    return
-                recorded.append((now,len(x),len(received)))
-                pcm.append(x[:,0].copy())
+            # Separate positive control: block the real drain, not the audio
+            # pump, so the native queue itself must evict numbered blocks.
+            if a.stall_queue_reader and position==52:
+                time.sleep(.26)
         def disconnect(self,*_,**__): pass
     sink=Sink(); encoder_manager.encoders=[sink]
     encoder_manager.send_audio=lambda wet,**_: sink.send_audio(wet)
@@ -279,6 +335,7 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
         with lock:
             x=np.concatenate(pcm); timing=list(recorded); arrival=list(received); removed=list(omitted)
             timestamps=np.array([row[0] for row in arrival])
+            upstream,dual=dual_metrics() if a.dual_capture else (None,None)
         stats=dict(e.master_bus._physical_queue_drops)
         assert not a.omit_capture_blocks or len(removed)==2,removed
         assert [z[1] for z in trace if z[0]=='play'][:2]==[first.name,second.name], trace
@@ -347,10 +404,10 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
             sys.exit(0)
         if a.ready and not a.change_queue and a.overlap>0:
             assert not any(z[0]=='open' and '_run' in z[3] for z in trace),trace
-        def locate(marker,lo,hi):
-            lo=max(lo,0); hi=min(hi,len(x)-len(marker)+1)
+        def locate(marker,lo,hi,signal=x):
+            lo=max(lo,0); hi=min(hi,len(signal)-len(marker)+1)
             if lo>=hi: return None
-            local=x[lo:hi+len(marker)-1]
+            local=signal[lo:hi+len(marker)-1]
             corr=np.correlate(local,marker,mode='valid')
             mx=int(np.argmax(corr))
             match=local[mx:mx+len(marker)]
@@ -364,6 +421,17 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
         pcm_overlap=None
         if min(end_marker[1],start_marker[1])>=.07:
             pcm_overlap=round(1000*(end_marker[0]+length-start_marker[0])/fs)
+        if dual is not None:
+            delay_frames=(len(dual['missing_before_drain'])+len(dual['missing_after_drain']))*int(e.master_bus.block_size)
+            u0=locate(edge0,(old_on-5)*n,(old_on+5)*n,upstream)
+            u1=locate(edge1,u0[0]+round(duration*fs)-length-15*n,
+                      u0[0]+round(duration*fs)-length+15*n,upstream)
+            u2=locate(edge2,(new_on-5)*n+delay_frames,(new_on+2)*n+delay_frames,upstream)
+            assert u0[1]>=.2 and min(u1[1],u2[1])>=.07, (u0,u1,u2)
+            dual.update(pre_nominal_overlap_ms=round(1000*(u0[0]+round(duration*fs)-u2[0])/fs),
+                        pre_marker_overlap_ms=round(1000*(u1[0]+length-u2[0])/fs),
+                        pre_tail_deficit_ms=round(1000*(u0[0]+round(duration*fs)-u1[0]-length)/fs),
+                        pre_markers=[u0,u1,u2])
         level=np.median(levels[old_on+20:old_on+50,0]); stable=np.flatnonzero(levels[old_on:old_off,0]>.95*level)
         ramp=round((source_end-(old_on+stable[-1])*n)*1000/fs) if len(stable) else None
         nominal_overlap=round(1000*(source_end-start_marker[0])/fs) if min(start_old[1],start_marker[1])>=.2 and not a.manual else None
@@ -408,7 +476,7 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
                          pre_handoff_phase_edges=edges,capture_omitted_frames=removed,
                          captured_arrival_gaps_ms=arrival_gaps,encoder_queue_drops=stats.get('encoder:fixture'),
                          native_encoder_attached='encoder:fixture' in e.master_bus._ndriver_out_attached,
-                         block_size=int(e.master_bus.block_size),sample_rate=int(fs))
+                         block_size=int(e.master_bus.block_size),sample_rate=int(fs),dual=dual)
             print('UNMARKED-METRICS',json.dumps(metrics),flush=True)
             if a.watch_unmarked!='none':
                 assert observed_wait, observed_wait

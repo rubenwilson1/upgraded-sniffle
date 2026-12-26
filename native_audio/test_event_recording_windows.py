@@ -1,4 +1,4 @@
-"""Off-air PCM timing patch: original, early-return, and cancellation controls."""
+"""Off-air native PCM comparison at the queue input, drain and fixture capture."""
 import json
 import os
 from pathlib import Path
@@ -39,13 +39,15 @@ class WindowsUnmarkedHandoff(unittest.TestCase):
                 for repetition in range(4):
                     order=('683','685','patch') if repetition%2==0 else ('patch','685','683')
                     plan.extend((version,'observer') for version in order)
-                plan.extend((version,'drop-control') for version in ('patch','683'))
+                plan.extend((version,'observer') for version in ('683','patch','patch','685','patch','patch'))
+                plan.extend(('patch',mode) for mode in ('drop-control','queue-control'))
                 for cycle,(version,mode) in enumerate(plan,1):
                     path=worktrees[version]
                     env=dict(os.environ,QT_QPA_PLATFORM='offscreen',PYTHONUTF8='1',SRB_TRIAL_ROOT=str(path))
                     script=ROOT/'packaging'/'diagnostics'/'latency-playlist-pcm-unmarked-audit.py'
-                    extra=['--watch-unmarked','wait']
+                    extra=['--watch-unmarked','wait','--dual-capture']
                     if mode=='drop-control': extra.append('--omit-capture-blocks')
+                    if mode=='queue-control': extra.append('--stall-queue-reader')
                     run=subprocess.run([sys.executable,'-u',str(script),*args,*extra],cwd=path,env=env,
                                        capture_output=True,encoding='utf8',errors='replace',timeout=24)
                     print('UNMARKED-RAW',version,cycle,mode,run.returncode,run.stdout,run.stderr,flush=True)
@@ -58,10 +60,20 @@ class WindowsUnmarkedHandoff(unittest.TestCase):
                 for row in results:
                     measure=row['metrics']
                     self.assertTrue(measure,row)
+                    dual=measure['dual']
+                    self.assertFalse(dual['pcm_mismatch_ids'],row)
                     if row['mode']=='drop-control':
-                        expected=sum(measure['capture_omitted_frames'])*1000/measure['sample_rate']
-                        self.assertTrue(expected>30 and measure['pre_handoff_phase_edges'] and
-                                        abs(measure['tail_deficit_ms']-expected)<20,row)
+                        self.assertEqual(len(dual['missing_after_drain']),2,row)
+                        self.assertFalse(dual['missing_before_drain'],row)
+                        self.assertEqual(dual['native_evictions'],0,row)
+                    if row['mode']=='queue-control':
+                        self.assertFalse(dual['missing_after_drain'],row)
+                        self.assertGreaterEqual(len(dual['missing_before_drain']),2,row)
+                        self.assertEqual(len(dual['missing_before_drain']),dual['native_evictions'],row)
+                    missing=len(dual['missing_after_drain'])+len(dual['missing_before_drain'])
+                    expected=round(missing*measure['block_size']*1000/measure['sample_rate'])
+                    self.assertLessEqual(abs(measure['tail_deficit_ms']-dual['pre_tail_deficit_ms']-expected),1,row)
+                    self.assertLessEqual(abs(measure['marker_overlap_ms']-dual['pre_marker_overlap_ms']),1,row)
             finally:
                 for path in worktrees.values():
                     subprocess.run(['git','worktree','remove','--force',str(path)],cwd=ROOT,check=True)

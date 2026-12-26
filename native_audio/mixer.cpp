@@ -1117,6 +1117,10 @@ SRB_EXPORT std::size_t srb_queue_read_cycle(void* p, float* dst, std::size_t fra
 struct BusDispatchQueue {
     std::vector<float> audio;
     std::vector<unsigned char> has_audio;
+    // Off-air lab only: PCM snapshot before enqueue and IDs carried by slots.
+    std::vector<float> audit_pcm;
+    std::vector<unsigned long long> audit_ids;
+    unsigned long long audit_next = 0, audit_evictions = 0;
     std::size_t samples, capacity, head = 0, count = 0;
     bool closed = false;
     std::mutex mutex;
@@ -1150,6 +1154,13 @@ SRB_EXPORT int srb_bus_queue_push(void* p, const float* block) {
     q.has_audio[tail] = block != nullptr;
     if (block) std::memcpy(q.audio.data() + tail * q.samples, block, q.samples * sizeof(float));
     const bool dropped = q.count == q.capacity;
+    if (!q.audit_ids.empty()) {
+        const auto id = block ? ++q.audit_next : 0;
+        q.audit_ids[tail] = id;
+        if (id && id <= q.audit_pcm.size() / q.samples)
+            std::memcpy(q.audit_pcm.data() + (id - 1) * q.samples, block, q.samples * sizeof(float));
+        q.audit_evictions += dropped ? 1 : 0;
+    }
     if (dropped) q.head = (q.head + 1) % q.capacity;
     else ++q.count;
     q.ready.notify_one();
@@ -1157,7 +1168,7 @@ SRB_EXPORT int srb_bus_queue_push(void* p, const float* block) {
 }
 
 // 0 = timeout/closed, 1 = PCM, 2 = output reconfiguration marker.
-SRB_EXPORT int srb_bus_queue_take(void* p, float* dst, unsigned timeout_ms) {
+static int bus_queue_take(void* p, float* dst, unsigned timeout_ms, unsigned long long* id) {
     auto& q = *static_cast<BusDispatchQueue*>(p);
     std::unique_lock<std::mutex> lock(q.mutex);
     if (!q.ready.wait_for(lock, std::chrono::milliseconds(timeout_ms),
@@ -1165,9 +1176,37 @@ SRB_EXPORT int srb_bus_queue_take(void* p, float* dst, unsigned timeout_ms) {
     const auto index = q.head;
     q.head = (q.head + 1) % q.capacity;
     --q.count;
+    if (id) *id = q.audit_ids.empty() ? 0 : q.audit_ids[index];
     if (!q.has_audio[index]) return 2;
     std::memcpy(dst, q.audio.data() + index * q.samples, q.samples * sizeof(float));
     return 1;
+}
+SRB_EXPORT int srb_bus_queue_take(void* p, float* dst, unsigned timeout_ms) {
+    return bus_queue_take(p, dst, timeout_ms, nullptr);
+}
+SRB_EXPORT int srb_lab_bus_take(void* p, float* dst, unsigned timeout_ms, unsigned long long* id) {
+    return bus_queue_take(p, dst, timeout_ms, id);
+}
+SRB_EXPORT int srb_lab_bus_arm(void* p, unsigned blocks) {
+    auto& q = *static_cast<BusDispatchQueue*>(p);
+    const std::lock_guard<std::mutex> lock(q.mutex);
+    if (!blocks || blocks > 512) return 0;
+    if (!q.audit_ids.empty()) return 1;
+    try {
+        q.audit_pcm.resize(blocks * q.samples);
+        q.audit_ids.resize(q.capacity);
+        return 1;
+    } catch (...) { return 0; }
+}
+SRB_EXPORT unsigned long long srb_lab_bus_snapshot(void* p, float* dst, unsigned blocks,
+                                                    unsigned long long* evictions) {
+    auto& q = *static_cast<BusDispatchQueue*>(p);
+    const std::lock_guard<std::mutex> lock(q.mutex);
+    if (evictions) *evictions = q.audit_evictions;
+    if (!q.audit_next) return 0;
+    const auto count = std::min<std::size_t>(blocks, std::min<std::size_t>(q.audit_next, q.audit_pcm.size() / q.samples));
+    std::memcpy(dst, q.audit_pcm.data(), count * q.samples * sizeof(float));
+    return q.audit_next;
 }
 }
 
