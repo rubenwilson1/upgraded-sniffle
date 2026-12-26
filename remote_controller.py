@@ -1,5 +1,6 @@
 """Background controller for direct remote audio connections."""
 import logging
+from audio_thread_priority import AudioThreadPriority
 import native_clock
 import queue
 import threading
@@ -102,8 +103,9 @@ class RemoteFrameBuffer:
 
 
 class RemoteAudioController:
-    def __init__(self, bus):
+    def __init__(self, bus, audio_priority=None):
         self.bus = bus
+        self._audio_priority = audio_priority
         self.server = None
         self.server_threads = []
         self.receivers = {}
@@ -146,6 +148,9 @@ class RemoteAudioController:
                     if self.server is server:
                         self.bus.remote_audio.server_enabled = False
             def encode():
+                with AudioThreadPriority(self._audio_priority) as priority:
+                    encode_audio(priority)
+            def encode_audio(priority):
                 pending = RemoteFrameBuffer()
                 rate = self.bus.sample_rate
                 converter = StreamingResampler(rate, RATE)
@@ -154,6 +159,7 @@ class RemoteAudioController:
                 mp3_failed = set()
                 try:
                     while not server.stop_event.is_set():
+                        priority.sync()
                         try:
                             block = self.bus.remote_send_queue.get(timeout=.2)
                         except queue.Empty:

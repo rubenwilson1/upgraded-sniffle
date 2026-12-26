@@ -415,15 +415,18 @@ class PhysicalOutputMuteKeys(QObject):
 
 class AccessibleForms(QObject):
     def eventFilter(self, obj, event):
-        if event.type() == QEvent.Type.Show and isinstance(obj, (QDialog, QMainWindow)):
+        kind = event.type()
+        if kind not in (QEvent.Type.Show, QEvent.Type.FocusIn):
+            return False
+        if kind == QEvent.Type.Show and isinstance(obj, (QDialog, QMainWindow)):
             if not obj.property("srbAccessibleFormsPrepared"):
                 self.label_forms(obj)
                 if isinstance(obj, QDialog) and not isinstance(obj, AudioSettingsDialog):
                     self.order_dialog(obj)
                 obj.setProperty("srbAccessibleFormsPrepared", True)
-        if isinstance(obj, QCheckBox) and event.type() in (QEvent.Type.Show, QEvent.Type.FocusIn):
+        if isinstance(obj, QCheckBox):
             self.connect_checkbox(obj)
-        if isinstance(obj, QComboBox) and event.type() == QEvent.Type.FocusIn:
+        if isinstance(obj, QComboBox) and kind == QEvent.Type.FocusIn:
             self.connect_combo(obj)
             self.announce_combo(obj, obj.currentIndex())
         return False
@@ -634,6 +637,7 @@ from recording_schedule import (RecordingSchedule, SETTINGS_KEY as RECORDING_SCH
 from gate import NoiseGateEffect, MicGateConfigDialog
 from delay import StereoDelayEffect, MicDelayConfigDialog
 from rever import StereoReverbEffect, MicReverbConfigDialog, get_lfilter
+from audio_thread_priority import AudioThreadPriority
 from player import (
     virtual_spec, VirtualAudio,
     RANDOM_PREFIX,
@@ -2707,34 +2711,38 @@ class BroadcastMasterBus:
     def _recording_drain_loop(self, q):
         """Hilo de drenaje de la grabacion: escribe los bloques que el driver
         empuja a la cola, fuera del hilo de mezcla."""
-        while not self._stop_event.is_set():
-            try:
-                block = q.get(timeout=0.1)
-            except queue.Empty:
-                continue
-            rec = self.recorder
-            if rec is None:
-                continue
-            try:
-                rec.write_audio(block)
-            except Exception:
-                logging.getLogger(__name__).exception("Drenaje de grabación: error")
+        with AudioThreadPriority(lambda: audio_config.audio_mmcss_enabled) as priority:
+            while not self._stop_event.is_set():
+                priority.sync()
+                try:
+                    block = q.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                rec = self.recorder
+                if rec is None:
+                    continue
+                try:
+                    rec.write_audio(block)
+                except Exception:
+                    logging.getLogger(__name__).exception("Drenaje de grabación: error")
 
     def _encoder_drain_loop(self, q, name):
         """Hilo de drenaje de un codificador: envia los bloques que el driver
         empuja a su cola, fuera del hilo de mezcla."""
-        while not self._stop_event.is_set():
-            try:
-                block = q.get(timeout=0.1)
-            except queue.Empty:
-                continue
-            enc = self._ndriver_drain_encoders.get(name)
-            if enc is None:
-                continue
-            try:
-                enc.send_audio(block)
-            except Exception:
-                logging.getLogger(__name__).exception("Drenaje de codificador: error")
+        with AudioThreadPriority(lambda: audio_config.audio_mmcss_enabled) as priority:
+            while not self._stop_event.is_set():
+                priority.sync()
+                try:
+                    block = q.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                enc = self._ndriver_drain_encoders.get(name)
+                if enc is None:
+                    continue
+                try:
+                    enc.send_audio(block)
+                except Exception:
+                    logging.getLogger(__name__).exception("Drenaje de codificador: error")
 
     def _native_duck_config(self):
         """Manda la config del duck al driver (H11d): el C++ calcula la envolvente
@@ -3962,7 +3970,8 @@ class MultiDeckAudioEngine:
         self.dsp = ChannelEffectsBank()
         self.dtmf = DTMFGenerator()
         self.master_bus = BroadcastMasterBus(self.recorder, sample_rate=44100, block_size=1024)
-        self.remote_controller = RemoteAudioController(self.master_bus)
+        self.remote_controller = RemoteAudioController(
+            self.master_bus, audio_priority=lambda: audio_config.audio_mmcss_enabled)
         self.signal_bridge = DeckSignalBridge()
 
         self.player_principal = AudioPlayerDeck("Principal", deck_num=1, signal_bridge=self.signal_bridge)

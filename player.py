@@ -23,23 +23,7 @@ def _wait_for_pcm_entry(cancel, deadline, clock=time.monotonic):
             return True
 
 
-def _enter_audio_mmcss():
-    if sys.platform != 'win32':
-        return None
-    try:
-        import ctypes as c
-        from ctypes import wintypes as w
-        avrt = c.WinDLL('avrt', use_last_error=True)
-        avrt.AvSetMmThreadCharacteristicsW.argtypes = [w.LPCWSTR, c.POINTER(w.DWORD)]
-        avrt.AvSetMmThreadCharacteristicsW.restype = w.HANDLE
-        avrt.AvRevertMmThreadCharacteristics.argtypes = [w.HANDLE]
-        avrt.AvRevertMmThreadCharacteristics.restype = w.BOOL
-        index = w.DWORD()
-        handle = avrt.AvSetMmThreadCharacteristicsW('Audio', c.byref(index))
-        return (avrt, handle) if handle else None
-    except Exception:
-        logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
-        return None
+from audio_thread_priority import _enter_audio_mmcss
 
 import numpy as np
 from silence_margin import silence_margin_ms, silence_margin_frames, silence_threshold_for
