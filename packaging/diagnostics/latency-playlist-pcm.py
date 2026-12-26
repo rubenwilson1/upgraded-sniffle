@@ -48,7 +48,8 @@ p.add_argument('--change-queue', action='store_true')
 p.add_argument('--warm-change', action='store_true')
 p.add_argument('--change-after-ms', type=int, default=650)
 p.add_argument('--manual', action='store_true')
-p.add_argument('--folder-type', choices=('Indicativo','Publicidad'))
+p.add_argument('--control-clock-only', action='store_true', help='recreate the old unmarked Indicativo path only')
+p.add_argument('--folder-type', choices=('Música','Indicativo','Publicidad'))
 p.add_argument('--nonmusic', action='store_true')
 a=p.parse_args()
 if a.duration <= .5:
@@ -118,6 +119,9 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
             row.update(gate_ms=round((actual-entered)/1e6,3),submit_ms=round((time.perf_counter_ns()-actual)/1e6,3))
             return result
         e.master_bus.submit_audio=measure_and_hold
+    if a.control_clock_only:
+        assert a.folder_type == 'Indicativo'
+        w._direct_local_playlist_cross_track = w._direct_local_music
     try:
         fs=e.master_bus.sample_rate
         folder=root/'regla-personalizada' if a.folder_type else root

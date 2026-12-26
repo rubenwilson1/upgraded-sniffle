@@ -10281,8 +10281,8 @@ class RadioAutomationMainWindow(QMainWindow):
         bus = self.audio_engine.master_bus
         if (incoming is None or incoming.is_playing or getattr(bus, "_npumped_driver", None) is None
                 or outgoing.cue_anchor_from_eof(token) is not None
-                or not self._direct_local_music(outgoing.current_track)
-                or not self._direct_local_music(path)):
+                or not self._direct_local_playlist_cross_track(outgoing.current_track)
+                or not self._direct_local_playlist_cross_track(path)):
             return
         expected_token = incoming._play_token + 1
         expected_path = os.path.normcase(os.path.abspath(path))
@@ -11592,6 +11592,12 @@ class RadioAutomationMainWindow(QMainWindow):
         from scheduled_audio_prep import safe_local_audio
         return (safe_local_audio(path, allow_mp3=True) and not os.path.basename(path).startswith('SILENCIO_ZERO_')
                 and self.audio_engine.track_type(path) == 'Música')
+
+    def _direct_local_playlist_cross_track(self, path):
+        from scheduled_audio_prep import safe_local_audio
+        return (safe_local_audio(path, allow_mp3=True)
+                and not os.path.basename(path).startswith('SILENCIO_ZERO_')
+                and self._ordinary_overlap_track(path))
 
     def _offer_principal_playlist_audio(self, path):
         # Ordinary songs usually exceed the decoded PCM budget. For a local MP3,

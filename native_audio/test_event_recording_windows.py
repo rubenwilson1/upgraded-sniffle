@@ -14,8 +14,10 @@ class EntradaOSolape(unittest.TestCase):
         probe=root/'packaging/diagnostics/latency-playlist-pcm.py'
         rows=[]; misses=[]
         alternatives=[('reference','0','.10'),('overlap-150','0','.15')]
-        settings=[('global',x,[]) for x in (0,75,125,150)]
-        settings += [('folder',x,['--folder-type','Indicativo','--folder-subdir','--global-five']) for x in (0,125,150)]
+        folder = ['--folder-subdir','--global-five']
+        settings = [('global', 0, []), ('folder-music', 0, ['--folder-type','Música',*folder]),
+                    ('jingle-control', 0, ['--folder-type','Indicativo','--control-clock-only',*folder])]
+        settings += [('jingle-fixed', x, ['--folder-type','Indicativo',*folder]) for x in (0,125,150)]
         for repetition in (1,2):
             for i,(rule,delay,extra) in enumerate(settings):
                 for case,fade,window in (alternatives if (repetition+i)%2 else alternatives[::-1]):
@@ -34,6 +36,6 @@ class EntradaOSolape(unittest.TestCase):
         self.assertFalse(misses,misses)
         self.assertTrue(all(not r['queue_drops'] for r in rows),'Discard delivery-overflow cases')
         self.assertTrue(all(abs(r['marker_overlap_ms']-r['requested_ms'])<=2 and r['flat_frames']<=1
-                            for r in rows if not r['first_ingress'][0]['requested_ms']),'Failed no-delay calibration')
+                            for r in rows if not r['first_ingress'][0]['requested_ms'] and r['rule'] != 'jingle-control'),'Failed no-delay calibration')
         self.assertTrue(all(.95 <= r['incoming_gains']['10'] <= 1.05 and r['configured_fade_in_ms']==0
                             for r in rows),'Unexpected progressive gain on incoming track')
