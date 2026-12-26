@@ -1114,6 +1114,16 @@ SRB_EXPORT std::size_t srb_queue_read_cycle(void* p, float* dst, std::size_t fra
 }
 }
 
+// Lab-only bounded trace. PCM and queue policy are unchanged.
+struct LabDispatchEvent {
+    double ts;
+    unsigned long long seq, evicted;
+    unsigned kind, depth, audio;
+    float sample0, sample1;
+};
+static double lab_dispatch_now() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 struct BusDispatchQueue {
     std::vector<float> audio;
     std::vector<unsigned char> has_audio;
@@ -1121,9 +1131,21 @@ struct BusDispatchQueue {
     bool closed = false;
     std::mutex mutex;
     std::condition_variable ready;
+    std::vector<unsigned long long> lab_seq;
+    std::vector<LabDispatchEvent> lab_trace;
+    unsigned long long lab_next = 0;
+    std::size_t lab_count = 0, lab_lost = 0;
+    void lab_mark(unsigned kind, unsigned long long seq, unsigned long long evicted,
+                  const float* block) {
+        if (lab_trace.empty()) return;
+        if (lab_count == lab_trace.size()) { ++lab_lost; return; }
+        lab_trace[lab_count++] = {lab_dispatch_now(), seq, evicted, kind,
+            static_cast<unsigned>(count), static_cast<unsigned>(block != nullptr),
+            block ? block[0] : 0.f, block ? block[samples / 2] : 0.f};
+    }
 
     BusDispatchQueue(std::size_t frames, std::size_t slots)
-        : audio(frames * 2 * slots), has_audio(slots), samples(frames * 2), capacity(slots) {}
+        : audio(frames * 2 * slots), has_audio(slots), samples(frames * 2), capacity(slots), lab_seq(slots) {}
 };
 
 extern "C" {
@@ -1134,6 +1156,27 @@ SRB_EXPORT void* srb_bus_queue_create(std::size_t frames, std::size_t capacity) 
 }
 
 SRB_EXPORT void srb_bus_queue_destroy(void* p) { delete static_cast<BusDispatchQueue*>(p); }
+SRB_EXPORT double srb_lab_dispatch_now() { return lab_dispatch_now(); }
+SRB_EXPORT int srb_lab_dispatch_arm(void* p, std::size_t capacity) {
+    try {
+        std::vector<LabDispatchEvent> storage(capacity);
+        auto& q = *static_cast<BusDispatchQueue*>(p);
+        const std::lock_guard<std::mutex> lock(q.mutex);
+        q.lab_trace.swap(storage);
+        q.lab_count = q.lab_lost = 0;
+        return 1;
+    } catch (...) { return 0; }
+}
+SRB_EXPORT std::size_t srb_lab_dispatch_copy(void* p, LabDispatchEvent* out,
+        std::size_t capacity, std::size_t* lost) {
+    auto& q = *static_cast<BusDispatchQueue*>(p);
+    const std::lock_guard<std::mutex> lock(q.mutex);
+    const auto n = std::min(capacity, q.lab_count);
+    *lost = q.lab_lost + q.lab_count - n;
+    std::copy_n(q.lab_trace.data(), n, out);
+    return n;
+}
+
 
 SRB_EXPORT void srb_bus_queue_close(void* p) {
     auto& q = *static_cast<BusDispatchQueue*>(p);
@@ -1150,8 +1193,12 @@ SRB_EXPORT int srb_bus_queue_push(void* p, const float* block) {
     q.has_audio[tail] = block != nullptr;
     if (block) std::memcpy(q.audio.data() + tail * q.samples, block, q.samples * sizeof(float));
     const bool dropped = q.count == q.capacity;
+    const auto evicted = dropped ? q.lab_seq[q.head] : 0;
+    const auto seq = ++q.lab_next;
+    q.lab_seq[tail] = seq;
     if (dropped) q.head = (q.head + 1) % q.capacity;
     else ++q.count;
+    q.lab_mark(1, seq, evicted, block);
     q.ready.notify_one();
     return dropped;
 }
@@ -1165,8 +1212,9 @@ SRB_EXPORT int srb_bus_queue_take(void* p, float* dst, unsigned timeout_ms) {
     const auto index = q.head;
     q.head = (q.head + 1) % q.capacity;
     --q.count;
-    if (!q.has_audio[index]) return 2;
+    if (!q.has_audio[index]) { q.lab_mark(2, q.lab_seq[index], 0, nullptr); return 2; }
     std::memcpy(dst, q.audio.data() + index * q.samples, q.samples * sizeof(float));
+    q.lab_mark(2, q.lab_seq[index], 0, dst);
     return 1;
 }
 }

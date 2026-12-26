@@ -32,6 +32,7 @@ p.add_argument('--mmcss',action='store_true')
 p.add_argument('--consumer-mmcss',action='store_true')
 p.add_argument('--dense-list',action='store_true')
 p.add_argument('--real-sinks',action='store_true')
+p.add_argument('--queue-trace',action='store_true')
 p.add_argument('--native-monitor',action='store_true')
 p.add_argument('--reference-monitor-clock',action='store_true')
 p.add_argument('--os-speech',action='store_true')
@@ -255,6 +256,28 @@ while time.monotonic()<end:
             assert bus._output_pipes.get('monitor') is not None
             expected_priority=int(a.consumer_mmcss and a.mmcss and sys.platform=='win32')
             assert bus._output_pipes['monitor'].mmcss_state()==expected_priority
+        traces={}
+        if a.queue_trace:
+            assert not real and not a.native_monitor
+            class TraceEvent(ctypes.Structure):
+                _fields_=[('ts',ctypes.c_double),('seq',ctypes.c_ulonglong),('evicted',ctypes.c_ulonglong),
+                          ('kind',ctypes.c_uint),('depth',ctypes.c_uint),('audio',ctypes.c_uint),
+                          ('sample0',ctypes.c_float),('sample1',ctypes.c_float)]
+            native=native_mixer._lib
+            pointer,size=ctypes.c_void_p,ctypes.c_size_t
+            native.srb_lab_dispatch_now.argtypes=[]
+            native.srb_lab_dispatch_now.restype=ctypes.c_double
+            native.srb_lab_dispatch_arm.argtypes=[pointer,size]
+            native.srb_lab_dispatch_arm.restype=ctypes.c_int
+            native.srb_lab_dispatch_copy.argtypes=[pointer,ctypes.POINTER(TraceEvent),size,ctypes.POINTER(size)]
+            native.srb_lab_dispatch_copy.restype=size
+            a0=time.perf_counter(); wall=native.srb_lab_dispatch_now(); a1=time.perf_counter()
+            assert a1-a0 < .005, a1-a0
+            clock_shift=(a1+a0)/2-wall
+            traces={'encoder':bus._ndriver_drain_queues['encoder:fixture'],
+                    'grabador':bus._ndriver_drain_queues['recording'],
+                    'server':bus.remote_send_queue}
+            for q in traces.values(): assert native.srb_lab_dispatch_arm(q.handle,1024)
         baseline=time.perf_counter()
         pump(.30)
         if pressure:take_pressure()
@@ -452,6 +475,25 @@ while time.monotonic()<end:
             stats[name]=dict(blocks=len(rows),max_delivery_ms=round(float(max(gaps)),3),
                              late_intervals=int(np.count_nonzero(gaps>1.75*1000*frames/fs)),
                              silence_at_ms=silence_at_ms,delay_at_ms=delay_at_ms,phase_discontinuities=phase_gaps,phase_discontinuities_delivered_at_ms=phase_at_ms)
+        if traces:
+            def at(ts):return round(1000*(ts-begin),3)
+            for name,q in traces.items():
+                raw=(TraceEvent*1024)();lost=size()
+                n=native.srb_lab_dispatch_copy(q.handle,raw,1024,ctypes.byref(lost))
+                assert n>60 and not lost.value,(name,n,lost.value)
+                events=[(at(x.ts+clock_shift),x.kind,int(x.seq),int(x.evicted),x.depth,x.audio,x.sample0,x.sample1)
+                        for x in raw[:n]]
+                assert all(events[i][0] <= events[i+1][0] for i in range(n-1)),name
+                pushes={row[2]:row for row in events if row[1]==1}
+                taken={row[2]:row for row in events if row[1]==2}
+                common=pushes.keys()&taken.keys()
+                assert len(common)>30 and all(pushes[i][5:]==taken[i][5:] for i in common),name
+                overlapping=[(seq,taken[seq][0]-pushes[seq][0]) for seq in common if -.12*1000<=taken[seq][0]<=at(ended)+450]
+                assert overlapping
+                print('SRB-QUEUE-TRACE',a.case,name,json.dumps(dict(gesture_end_ms=at(ended),block_ms=1000*frames/fs,
+                    clock_error_bound_ms=(a1-a0)*500, events=events, max_residency_ms=round(max(v for _,v in overlapping),3),
+                    delivered=[(at(ts),float(b.flat[0]),float(b.flat[b.size//2])) for ts,b in capture[name] if begin-.2<=ts<=ended+.45]),
+                    separators=(',',':'),allow_nan=False),flush=True)
         print('SRB-UI-PCM',a.case,json.dumps(dict(isolate_focus=a.isolate_focus,started_hidden=a.first_show,gesture_ms=round((ended-begin)*1000,3),phases=phases,outputs=stats,
               pump_continuous=bus._npumped_driver is not None,procesor=a.procesor,mmcss_state=bus._npumped_driver.pump_mmcss_state(),cpu_pressure=pressure,queue_drops={n:v-before.get(n,0) for n,v in bus._physical_queue_drops.items() if v>before.get(n,0)},ui_real=a.case.startswith(('bandeja','minimizar')),consumer_mmcss=a.consumer_mmcss,registrations=registrations,dense_list=a.dense_list,
               real_sinks=bool(real),native_monitor=a.native_monitor,reference_monitor_clock=a.reference_monitor_clock,restore_method=a.restore_method,speech_backend=speech_backend),allow_nan=False),flush=True)
