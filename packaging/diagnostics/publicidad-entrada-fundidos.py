@@ -59,15 +59,38 @@ with tempfile.TemporaryDirectory(prefix='srb-programme-local-',ignore_cleanup_er
     # is a distinguishable full-duration stand-in, with no silent tail to mask.
     rng=np.random.default_rng(94128); marker_n=round(.045*fs)
     markers=[rng.uniform(-1,1,marker_n)*.14 for _ in range(3)]
+    tail_markers=[rng.uniform(-1,1,marker_n)*.14 for _ in range(2)]
+    tail_offset=round(1.81*fs)
     for i,(path,freq) in enumerate(zip(paths,frequency)):
         duration=3. if i==2 else 2.2
         axis=np.arange(round(duration*fs))/fs
         y=.24*np.sin(2*np.pi*freq*axis)
         y[:marker_n]+=markers[i]
+        if i<2: y[tail_offset:tail_offset+marker_n]+=tail_markers[i]
         sf.write(path,np.column_stack((y,y)),fs)
     w._playlist_replace([str(paths[0])],None,w.deck_principal_list,announce=False)
     w.list_tracks.setCurrentRow(0)
     events=[]; measured=[]; parameters=[]; capture=[]; lock=threading.Lock()
+    gates=[]
+    clock_arm=bus.arm_local_ingress
+    def observe_gate(old,new,offset):
+        old_frames=bus.source_buffer_frames(old)
+        new_frames=bus.source_buffer_frames(new)
+        result=clock_arm(old,new,offset)
+        gates.append((old,new,round(offset*fs),old_frames,new_frames,result))
+        return result
+    bus.arm_local_ingress=observe_gate
+    trimmed=[]
+    original_trim=m.NativeAudioQueue.trim
+    def track_trim(q,limit):
+        before=q.frames
+        old_cursor=q.write_cursor()
+        result=original_trim(q,limit)
+        if before>limit:
+            trimmed.append((next((key for key,entry in bus._sources.items() if entry is q),'dry/other'),
+                before,q.frames,old_cursor))
+        return result
+    m.NativeAudioQueue.trim=track_trim
     reserve=w._hourly_pcm_release
     def seam(old, token, new, overlap, **kwargs):
         release=reserve(old,token,new,overlap,**kwargs)
@@ -113,6 +136,10 @@ with tempfile.TemporaryDirectory(prefix='srb-programme-local-',ignore_cleanup_er
         from scipy.signal import correlate
         chunks=[int(np.argmax(correlate(pcm,marker,mode='valid',method='fft'))) for marker in markers]
         assert chunks[0]<chunks[1]<chunks[2], chunks
+        tails=[int(np.argmax(correlate(pcm,marker,mode='valid',method='fft'))) for marker in tail_markers]
+        measured_media_ms=[round((tail-head)*1000/fs,2) for head,tail in zip(chunks,tails)]
+        print('PROGRAMME-CLOCK',json.dumps(dict(gates=gates,tail_offsets_ms=measured_media_ms,
+            target_tail_ms=round(tail_offset*1000/fs,2),trimmed=trimmed,master_stats=bus._output_stats)),flush=True)
         crosses=[round(1000*(2.2-(stop-start)/fs),2) for start,stop in zip(chunks,chunks[1:])]
         print('ADVERTISING-PCM',json.dumps(dict(overlap_requests=measured,parameters=parameters,
             events=events,starts=chunks,cross_ms=crosses,native_pumped=bus._npumped_driver is not None)),flush=True)
