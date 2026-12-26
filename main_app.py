@@ -10267,6 +10267,28 @@ class RadioAutomationMainWindow(QMainWindow):
         self.audio_engine.master_bus.reserve_local_source(incoming.source_id)
         return self._hourly_pcm_release(outgoing, token, incoming, overlap) or fallback
 
+    def _align_unmarked_playlist_ingress(self, outgoing, incoming, token, path, overlap):
+        """Keep the clock deadline, but never mix in before the outgoing sample."""
+        bus = self.audio_engine.master_bus
+        if (incoming is None or incoming.is_playing or getattr(bus, "_npumped_driver", None) is None
+                or outgoing.cue_anchor_from_eof(token) is not None
+                or not self._direct_local_music(outgoing.current_track)
+                or not self._direct_local_music(path)):
+            return
+        expected_token = incoming._play_token + 1
+        expected_path = os.path.normcase(os.path.abspath(path))
+        bus.reserve_local_source(incoming.source_id)
+
+        def at_outgoing_sample(_clock_time, offset):
+            # The clock wait remains in the player. Only arm a still-empty
+            # ingress for this exact play, and only while the target sample
+            # is actually about to be submitted by the outgoing deck.
+            if (offset >= 0 and incoming._play_token == expected_token and incoming.is_playing
+                    and os.path.normcase(os.path.abspath(incoming.current_track)) == expected_path):
+                bus.arm_local_ingress(outgoing.source_id, incoming.source_id, offset)
+
+        outgoing.schedule_tail_anchor(token, overlap, at_outgoing_sample)
+
     def _return_from_ordinary_event(self, deck_num, token):
         """Crossfade a scheduled music/jingle back to the playlist, not a voice bulletin."""
         e = self.audio_engine
@@ -10514,6 +10536,8 @@ class RadioAutomationMainWindow(QMainWindow):
         if ready_at is not None:
             spare = next((d for d in e.principal_decks if d is not outgoing), None)
             release = self._file_transition_release(outgoing, spare, play_token, overlap, ready_at)
+            if release is ready_at and (not queue or queue[0][0] == 1):
+                self._align_unmarked_playlist_ingress(outgoing, spare, play_token, raw, overlap)
             handoff = (raw, release)
         self._principal_song_handoff_at = handoff
         self._crossfading = True
