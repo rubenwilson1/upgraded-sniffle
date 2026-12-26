@@ -33,6 +33,7 @@ p.add_argument('--pop-control', action='store_true', help='prove that the known 
 p.add_argument('--protect-boundary', action='store_true', help='a planner event within the guard blocks early staging')
 p.add_argument('--music-cue', type=float, help='verified cue in the disposable source file')
 p.add_argument('--cue-floor', type=float, default=0., help='protected boundary before which no overlap is allowed')
+p.add_argument('--first-ingress-hold-ms', type=int)
 p.add_argument('--short-fade-study', choices=('tonal','music-like','matched','opposed'))
 p.add_argument('--emit-json', action='store_true', help='print a final JSON summary for Windows native tests')
 p.add_argument('--expect-eof', action='store_true', help='verified marker cannot be used without crossing the protected boundary')
@@ -90,6 +91,29 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
         def disconnect(self,*_,**__): pass
     sink=Sink(); encoder_manager.encoders=[sink]
     encoder_manager.send_audio=lambda wet,**_: sink.send_audio(wet)
+    ingress=[]
+    if a.first_ingress_hold_ms is not None:
+        assert a.short_fade_study=='music-like' and a.first_ingress_hold_ms>=0
+        assert sys.platform=='win32' and os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted'
+        incoming=e.principal_decks[1].source_id
+        original_submit=e.master_bus.submit_audio
+        def measure_and_hold(source_id, audio_chunk, *args, **kwargs):
+            if source_id!=incoming or ingress or audio_chunk is None or not len(audio_chunk):
+                return original_submit(source_id,audio_chunk,*args,**kwargs)
+            entered=time.perf_counter_ns()
+            row=dict(thread=threading.current_thread().name,requested_ms=a.first_ingress_hold_ms,
+                     frames=len(audio_chunk)); ingress.append(row)
+            if a.first_ingress_hold_ms:
+                wall=entered+a.first_ingress_hold_ms*1000000
+                while True:
+                    remaining=wall-time.perf_counter_ns()
+                    if remaining<=0: break
+                    time.sleep(remaining/1e9)
+            actual=time.perf_counter_ns()
+            result=original_submit(source_id,audio_chunk,*args,**kwargs)
+            row.update(gate_ms=round((actual-entered)/1e6,3),submit_ms=round((time.perf_counter_ns()-actual)/1e6,3))
+            return result
+        e.master_bus.submit_audio=measure_and_hold
     try:
         fs=e.master_bus.sample_rate
         folder=root/'regla-personalizada' if a.folder_type else root
@@ -315,7 +339,14 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
             if lo>=hi: return None
             local=x[lo:hi+len(marker)-1]
             corr=np.correlate(local,marker,mode='valid')
-            mx=int(np.argmax(corr))
+            if a.first_ingress_hold_ms is not None:
+                energy=np.r_[0.,np.cumsum(np.square(local,dtype=np.float64))]
+                denominator=np.sqrt(np.maximum(0.,energy[len(marker):]-energy[:-len(marker)]))*np.linalg.norm(marker)
+                valid=denominator>1.e-5
+                scores=np.divide(corr,denominator,out=np.zeros_like(corr),where=valid)
+                mx=int(np.argmax(scores))
+            else:
+                mx=int(np.argmax(corr))
             match=local[mx:mx+len(marker)]
             norm=np.linalg.norm(match)*np.linalg.norm(marker)
             quality=float(corr[mx]/norm) if norm else 0
@@ -324,6 +355,18 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
         source_end=start_old[0]+round(duration*fs)
         end_marker=locate(edge1,source_end-length-15*n,source_end-length+15*n)
         start_marker=locate(edge2,(new_on-5)*n,(new_on+2)*n)
+        if a.first_ingress_hold_ms is not None:
+            # The end marker measures the outgoing end, and its independently
+            # known duration predicts the start. Recheck the beginning there,
+            # rather than trusting a weak broadband match elsewhere.
+            xp=end_marker[0]+length-round(duration*fs)
+            calibrated=locate(edge0,xp-3,xp+4)
+            assert (calibrated and calibrated[1]>=.35 and end_marker[1]>=.13 and
+                    start_marker[1]>=.20 and abs(calibrated[0]-xp)<=1),(calibrated,end_marker,start_marker,xp)
+            start_old=calibrated
+            source_end=start_old[0]+round(duration*fs)
+            assert len(ingress)==1 and '_run' in ingress[0]['thread'],ingress
+            assert ingress[0]['gate_ms']>=a.first_ingress_hold_ms,ingress
         pcm_overlap=None
         if min(end_marker[1],start_marker[1])>=.07:
             pcm_overlap=round(1000*(end_marker[0]+length-start_marker[0])/fs)
@@ -355,7 +398,7 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
                 minimum_5ms_db_rel=round(float(20*np.log10(max(float(rms.min())/reference,1.e-6))),2),
                 largest_one_frame_step=round(jump,5),carrier_220hz_min_db_rel=carrier_min,reference_rms=round(reference,5),
                 queue_drops=e.master_bus._physical_queue_drops.get('encoder:fixture',0),sample_rate=int(fs),
-                outgoing_duration_s=a.duration,cold=a.cold,delay_s=a.delay,queued=a.queued,changed=a.change_queue,
+                outgoing_duration_s=a.duration,cold=a.cold,delay_s=a.delay,queued=a.queued,changed=a.change_queue,first_ingress=ingress,
                 opens=[z for z in trace if z[0] in ('open','queue-change')],markers=[start_old,end_marker,start_marker])),flush=True)
         if a.music_cue is not None:
             wanted = 0 if a.expect_eof else round(1000 * (duration - a.music_cue + a.expect_marked_advance))
