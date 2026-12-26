@@ -30,6 +30,8 @@ p.add_argument('--options-checkpoint',choices=('none','observe','yield'),default
 p.add_argument('--skip-advert-refresh',action='store_true')
 p.add_argument('--mmcss',action='store_true')
 p.add_argument('--consumer-mmcss',action='store_true')
+p.add_argument('--filter-early-types',action='store_true')
+p.add_argument('--verify-access',action='store_true')
 p.add_argument('--dense-list',action='store_true')
 p.add_argument('--real-sinks',action='store_true')
 p.add_argument('--queue-trace',action='store_true')
@@ -66,6 +68,33 @@ with tempfile.TemporaryDirectory(prefix='srb-ui-audio-',ignore_cleanup_errors=Tr
     m._keep_windows_audio_timing()
     m.audio_config.audio_mmcss_enabled=a.mmcss
     registrations={}
+    def with_priority(name, work, *args):
+        guard=m._enter_audio_mmcss() if a.consumer_mmcss else None
+        if a.consumer_mmcss:registrations[name]=bool(guard)
+        try:return work(*args)
+        finally:
+            if guard:guard[0].AvRevertMmThreadCharacteristics(guard[1])
+    if a.consumer_mmcss:
+        for name in ('_recording_drain_loop','_encoder_drain_loop'):
+            owner=m.BroadcastMasterBus
+            original=getattr(owner,name)
+            def guarded(self,*args, _name=name,_original=original):
+                return with_priority(_name,_original,self,*args)
+            setattr(owner,name,guarded)
+    if a.filter_early_types:
+        def fast_forms(self,obj,event):
+            kind=event.type()
+            if kind not in (QEvent.Type.Show,QEvent.Type.FocusIn):return False
+            if kind==QEvent.Type.Show and isinstance(obj,(QDialog,m.QMainWindow)):
+                if not obj.property('srbAccessibleFormsPrepared'):
+                    self.label_forms(obj)
+                    if isinstance(obj,QDialog) and not isinstance(obj,m.AudioSettingsDialog):self.order_dialog(obj)
+                    obj.setProperty('srbAccessibleFormsPrepared',True)
+            if isinstance(obj,m.QCheckBox):self.connect_checkbox(obj)
+            if kind==QEvent.Type.FocusIn and isinstance(obj,m.QComboBox):
+                self.connect_combo(obj);self.announce_combo(obj,obj.currentIndex())
+            return False
+        m.AccessibleForms.eventFilter=fast_forms
     app=QApplication([])
     accessible=m.AccessibleForms(app);app.installEventFilter(accessible)
     w=m.RadioAutomationMainWindow();e=w.audio_engine;bus=e.master_bus
@@ -164,7 +193,7 @@ with tempfile.TemporaryDirectory(prefix='srb-ui-audio-',ignore_cleanup_errors=Tr
                 try:pcm=bus.remote_send_queue.get(timeout=.04)
                 except queue.Empty:continue
                 if pcm is not None:store('server',pcm)
-        server_reader=threading.Thread(target=drain_server,daemon=True);server_reader.start()
+        server_reader=threading.Thread(target=with_priority,args=('server',drain_server),daemon=True);server_reader.start()
     source=Path(tmp,'tono.wav')
     t=np.arange(12*fs)/fs
     waveform=np.column_stack((.24*np.sin(2*np.pi*317*t),.23*np.sin(2*np.pi*701*t)))
@@ -436,7 +465,7 @@ while time.monotonic()<end:
             begin=time.perf_counter();pump(.6);ended=time.perf_counter()
         pump(.65)
         if a.consumer_mmcss:
-            assert len(registrations)>=4 and all(registrations.values()),registrations
+            assert len(registrations)==3 and all(registrations.values()),registrations
         if sys.platform=='win32':
             assert bus._npumped_driver.pump_mmcss_state()==int(a.mmcss)
         QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
@@ -494,6 +523,28 @@ while time.monotonic()<end:
                     clock_error_bound_ms=(a1-a0)*500, events=events, max_residency_ms=round(max(v for _,v in overlapping),3),
                     delivered=[(at(ts),float(b.flat[0]),float(b.flat[b.size//2])) for ts,b in capture[name] if begin-.2<=ts<=ended+.45]),
                     separators=(',',':'),allow_nan=False),flush=True)
+        if a.verify_access:
+            from PySide6.QtTest import QTest
+            from PySide6.QtCore import Qt
+            dlg=original(w)
+            dlg.show();dlg.activateWindow();pump(.15)
+            try:
+                assert dlg.property('srbAccessibleFormsPrepared')
+                tabs=dlg.tabs; bar=tabs.tabBar(); bar.setFocus(); pump(.04)
+                before=(tabs.currentIndex(),tabs.tabText(tabs.currentIndex()),bar.accessibleName())
+                QTest.keyClick(bar,Qt.Key_Right);pump(.04)
+                after=(tabs.currentIndex(),tabs.tabText(tabs.currentIndex()),bar.accessibleName())
+                assert before[0] != after[0] and app.focusWidget() is bar and before[2] and after[2]
+                QTest.keyClick(bar,Qt.Key_Tab);pump(.04)
+                focus=app.focusWidget(); assert focus is not None and focus is not bar and dlg.isAncestorOf(focus),focus
+                nav=[(before[1],after[1]),bar.accessibleName(),type(focus).__name__,focus.accessibleName()]
+                widgets=[(type(o).__name__,o.accessibleName(),o.accessibleDescription()) for o in dlg.findChildren(QWidget) if o.accessibleName()]
+                combo=dlg.system_seek_seconds
+                assert combo.property('srbAccessibleCombo') and combo.accessibleName()
+                assert dlg.system_development.property('srbAccessibleCheckbox') and dlg.system_development.accessibleName()
+                print('SRB-OPTIONS-ACCESS',json.dumps(dict(nav=nav,widgets=widgets),ensure_ascii=True),flush=True)
+            finally:
+                dlg.reject();dlg.deleteLater();pump(.05)
         print('SRB-UI-PCM',a.case,json.dumps(dict(isolate_focus=a.isolate_focus,started_hidden=a.first_show,gesture_ms=round((ended-begin)*1000,3),phases=phases,outputs=stats,
               pump_continuous=bus._npumped_driver is not None,procesor=a.procesor,mmcss_state=bus._npumped_driver.pump_mmcss_state(),cpu_pressure=pressure,queue_drops={n:v-before.get(n,0) for n,v in bus._physical_queue_drops.items() if v>before.get(n,0)},ui_real=a.case.startswith(('bandeja','minimizar')),consumer_mmcss=a.consumer_mmcss,registrations=registrations,dense_list=a.dense_list,
               real_sinks=bool(real),native_monitor=a.native_monitor,reference_monitor_clock=a.reference_monitor_clock,restore_method=a.restore_method,speech_backend=speech_backend),allow_nan=False),flush=True)
