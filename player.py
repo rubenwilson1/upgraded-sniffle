@@ -11,6 +11,18 @@ import subprocess
 import shutil
 
 
+def _wait_for_pcm_entry(cancel, deadline, clock=time.monotonic):
+    """Return True on cancellation, never release an active deck early."""
+    while True:
+        remaining = deadline - clock()
+        if remaining <= 0:
+            return cancel.is_set()
+        # Windows can finish a timed wait before the monotonic deadline.
+        # Recheck it without a busy loop, even for sub-millisecond remainders.
+        if cancel.wait(max(.001, remaining)):
+            return True
+
+
 def _enter_audio_mmcss():
     if sys.platform != 'win32':
         return None
@@ -1311,7 +1323,7 @@ class AudioPlayerDeck:
                 # The new deck can open/decode early; do not offer its PCM to
                 # the mixer before the outgoing deck's requested handoff.
                 entry_at = earliest_pcm_at() if callable(earliest_pcm_at) else earliest_pcm_at
-                if entry_at is not None and stop_requested.wait(max(0., entry_at - time.monotonic())):
+                if entry_at is not None and _wait_for_pcm_entry(stop_requested, entry_at):
                     return
                 reserve = 0.14 if local_stream is None and send_to_broadcast and engine and engine.master_bus else 0.0
                 base = min(total_frames,max(0,round((resume_at or 0.)*samplerate)))
