@@ -1,4 +1,4 @@
-"""Isolated CI branch: compare unchanged audio tests on two exact product commits."""
+"""Isolated CI branch: calibrate audio dispatch timings on two exact product commits."""
 import json
 import os
 from pathlib import Path
@@ -35,21 +35,49 @@ class PairedWindowsPCM(unittest.TestCase):
                                 'packaging/diagnostics/promos-lab.py', 'packaging/diagnostics/pcm_handoff_fit.py',
                                 'packaging/diagnostics/latency-event-bridges.py',
                                 'packaging/diagnostics/voice_handoff_trace.py', 'native_audio/test_event_recording_windows.py'], cwd=ROOT, check=True)
-                target = 'packaging/diagnostics/latency-event-bridges.py'
-                for idx in range(16):
+                probe = ROOT / 'packaging/diagnostics/hourly-dispatch-phase-probe.py'
+                modes = ('observe', 'log-request', 'observe', 'remote-cancel', 'observe', 'observe')
+                for idx, mode in enumerate(modes):
                     for version in (('683', '684') if idx % 2 == 0 else ('684', '683')):
-                        env = dict(os.environ, QT_QPA_PLATFORM='offscreen', PYTHONUTF8='1',
-                                   SRB_FIXTURE_LONG_RETURN='1', SRB_FIXTURE_HOUR_BLEND='.35',
-                                   SRB_HOUR_EXPECT_LEAD='.35', SRB_FIXTURE_BULLETIN='1')
-                        result = subprocess.run([sys.executable, '-u', target, 'hora', '0'],
+                        env = dict(os.environ, PYTHONUTF8='1')
+                        result = subprocess.run([sys.executable, '-u', str(probe), mode],
                                                 cwd=worktrees[version], env=env, capture_output=True,
-                                                text=True, errors='replace', timeout=160)
-                        item = dict(version=version, cycle=idx+1, case='hourly-bulletin-350-ms', status=result.returncode)
-                        summary.append(item)
-                        print('TRIAL', json.dumps(item), flush=True)
-                        print(result.stdout, result.stderr, flush=True)
-                print('PAIRED RESULT', json.dumps(summary), flush=True)
-                self.assertTrue(all(item['status'] == 0 for item in summary), summary)
+                                                text=True, errors='replace', timeout=55)
+                        log = result.stdout+'\n'+result.stderr
+                        print(log, flush=True)
+                        phases = [json.loads(row.split('PHASE-EVIDENCE ', 1)[1]) for row in log.splitlines()
+                                  if row.startswith('PHASE-EVIDENCE ')]
+                        traces = [json.loads(row.split('HANDOFF-DIAG ', 1)[1]) for row in log.splitlines()
+                                  if row.startswith('HANDOFF-DIAG ')]
+                        with self.subTest(version=version, mode=mode, trial=idx + 1):
+                            self.assertEqual(len(phases), 1, log)
+                            self.assertEqual(len(traces), 1, log)
+                            details, trace = phases[0], traces[0]
+                            times = {x[1]: x[0] for x in trace['events'] if x[1] in ('queue.execute', 'action.execute')}
+                            self.assertEqual(set(times), {'queue.execute', 'action.execute'}, times)
+                            interval = round(times['action.execute'] - times['queue.execute'], 2)
+                            witness = [x for x in details['phases'] if x['label'] == mode]
+                            item = dict(version=version, trial=idx+1, mode=mode, exit=result.returncode,
+                                        dispatch_to_action_ms=interval, gap_ms=trace['gap_pcm_ms'],
+                                        witness=witness)
+                            summary.append(item)
+                            print('PHASE-TRIAL', json.dumps(item), flush=True)
+                            self.assertTrue({'log-request','remote-cancel','log-execute','action-total'} <=
+                                            {x['label'] for x in details['phases']}, details)
+                            if mode == 'observe':
+                                self.assertFalse(details['injected'], details)
+                            else:
+                                self.assertTrue(details['injected'], details)
+                                self.assertEqual(len(witness), 1, details)
+                                self.assertGreaterEqual(witness[0]['wall_ms'], 800, witness)
+                                self.assertLess(witness[0]['thread_cpu_ms'], 200, witness)
+                                self.assertGreaterEqual(interval, 800, item)
+                                self.assertGreater(trace['gap_pcm_ms'], 0, item)
+                                self.assertNotEqual(result.returncode, 0, item)
+                                self.assertIn('assert abs(nominal[0]+expected_ms)<=20', log)
+                print('PHASE-RESULT', json.dumps(summary), flush=True)
+                self.assertEqual(len(summary), len(modes)*2, summary)
+                self.assertTrue(all(item['exit'] == 0 for item in summary if item['mode'] == 'observe'), summary)
             finally:
                 for path in worktrees.values():
                     subprocess.run(['git', 'worktree', 'remove', '--force', str(path)], cwd=ROOT, check=True)
