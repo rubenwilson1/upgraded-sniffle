@@ -33,7 +33,7 @@ class OptionsNvdaWindows(unittest.TestCase):
                         print('NVDA-OPTIONS-CASE',role,revision,flush=True)
                         env=dict(os.environ,PYTHONUTF8='1',QT_QPA_PLATFORM='windows')
                         result=subprocess.run([sys.executable,'-u',str(DIAG/'options-nvda-windows.py'),str(path),str(lab.log)],
-                                              cwd=path,env=env,timeout=45)
+                                              cwd=path,env=env,timeout=95)
                         if result.returncode:failures.append((role,result.returncode))
                     finally:
                         subprocess.run(['git','worktree','remove','--force',str(path)],cwd=ROOT,check=True)

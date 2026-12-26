@@ -12,7 +12,7 @@ from PySide6.QtCore import Qt,QTimer
 from PySide6.QtGui import QAccessible
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication,QDialog
-from nvda_speech_lab import verify
+from nvda_speech_lab import contains,speech_since,verify
 
 assert sys.platform=='win32' and os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted'
 root,log=map(lambda name:Path(name).resolve(),sys.argv[1:])
@@ -59,9 +59,14 @@ with tempfile.TemporaryDirectory(prefix='srb-nvda-options-profile-',ignore_clean
         while t.is_alive() and time.monotonic()<until:wait(app,.02)
         assert result and len(result[0])==4 and result[0][3]==os.getpid(),result
         print('WINDOWS-UIA-FOCUS',result[0][:3],flush=True)
-    def heard(start, expected, dlg, required=True):
-        witness(dlg);wait(app,1.3)
+    def await_spoken(start,expected,required=True):
+        cutoff=time.monotonic()+(8 if required else 3)
+        while time.monotonic()<cutoff and not any(contains(line,expected) for line in speech_since(log,start)[0]):
+            wait(app,.08)
         return verify(log,start,expected,required=required)
+    def heard(start, expected, dlg, required=True):
+        witness(dlg)
+        return await_spoken(start,expected,required)
     def navigation():
         dlg=app.activeModalWidget()
         try:
@@ -110,8 +115,7 @@ with tempfile.TemporaryDirectory(prefix='srb-nvda-options-profile-',ignore_clean
                 mark=log.stat().st_size
                 phrase='Comprobación del banco de voz'
                 assert lib.nvdaController_speakText(phrase)==0
-                wait(app,1.3)
-                verify(log,mark,phrase)
+                await_spoken(mark,phrase)
         opened=log.stat().st_size
         QTimer.singleShot(150,navigation)
         w._open_settings()
