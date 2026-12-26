@@ -16,7 +16,10 @@ class SharedProgrammeFadeWindows(unittest.TestCase):
                  ('programme-local-shared-fade.py', ['planificador']),
                  ('programme-local-shared-fade.py', ['informativo', '--folder']),
                  ('programme-local-shared-fade.py', ['enlatado', '--folder']),
-                 ('publicidad-entrada-fundidos.py', ['publicidad', '--return-to-playlist'])]
+                 ('publicidad-entrada-fundidos.py', ['publicidad', '--return-to-playlist']),
+                 ('publicidad-entrada-fundidos.py', ['publicidad', '--immediate']),
+                 ('publicidad-entrada-fundidos.py', ['publicidad', '--fixed-close']),
+                 ('publicidad-entrada-fundidos.py', ['publicidad', '--immediate', '--fixed-close'])]
         for probe, extra in cases:
             with self.subTest(probe=probe, extra=extra):
                 result = subprocess.run([sys.executable, '-u', str(folder / probe), *extra], cwd=root,

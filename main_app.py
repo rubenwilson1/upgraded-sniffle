@@ -10419,8 +10419,9 @@ class RadioAutomationMainWindow(QMainWindow):
                 or not self._ordinary_overlap_track(outgoing.current_track)):
             return False
         event = pending[0]
-        advertising = bool(event.get('_publicidad') and not event.get('immediate')
-                           and not event.get('_manual_dispatch') and not event.get('disabled'))
+        advertising = bool(event.get('_publicidad') and event.get('kind', 'Normal') == 'Normal'
+                           and event.get('_publicidad_explicit_block') is None
+                           and not any(event.get(key) for key in ('immediate', 'block', 'disabled', '_manual_dispatch')))
         if not advertising and self._queued_programme_file(event) is None:
             return False
         overlap = min(outgoing.fade_parameters[2], outgoing.duration_seconds / 2)
@@ -13906,13 +13907,15 @@ class RadioAutomationMainWindow(QMainWindow):
         from scheduled_audio_prep import ScheduledAudioPrep, safe_local_audio
         e = self.audio_engine
         prep = getattr(self, '_scheduled_audio_prep', None)
-        path = ev.get('_prepared_m3u_first') or ev.get('param')
+        ad_path = ev.get('_publicidad_auto_first_file') if ev.get('_publicidad') else None
+        path = ad_path or ev.get('_prepared_m3u_first') or ev.get('param')
         if (seconds <= 0 or (blend is not None and blend <= 0) or len(decks) != 1 or decks[0][0] is not e.player_principal
                 or ev.get('kind', 'Normal') != 'Normal' or ev.get('action') != 'Reproducir Archivo de Audio...'
-                or any(ev.get(key) for key in ('_publicidad', '_publicidad_explicit_block', '_informativo_due', '_promo_quantity', '_enlatado_show', 'block'))
+                or (ev.get('_publicidad') and ad_path is None)
+                or any(ev.get(key) for key in ('_publicidad_explicit_block', '_informativo_due', '_promo_quantity', '_enlatado_show', 'block'))
                 or self._protected_hourly_in_progress() or self._automatic_remote_busy()
                 or not self._ordinary_overlap_track(e.player_principal.current_track)
-                or not self._ordinary_overlap_track(path)):
+                or not (safe_local_audio(path, allow_mp3=True) if ad_path else self._ordinary_overlap_track(path))):
             return False
         old, token, _ = decks[0]
         spare = next((d for d in e.principal_decks if d is not old and not d.is_playing),None)
@@ -13928,12 +13931,12 @@ class RadioAutomationMainWindow(QMainWindow):
                     or getattr(old, 'first_submit_at', None) is None):
                 return False
             # Disk readiness is independent of the chosen overlap duration.
-            budget = .32
+            budget = .16 if ad_path else .32
             if (old.first_submit_at + old.duration_seconds - time.monotonic() < seconds + budget + .20
                     or self._hourly_due_soon(seconds + budget)):
                 return False
             probe = ScheduledAudioPrep()
-            if not probe.offer(path, allow_mp3=True, streaming=True):
+            if not probe.offer(path, allow_mp3=True, streaming=not ad_path):
                 return False
             check_until = time.monotonic() + budget
             self._immediate_fade_active = True
@@ -13950,9 +13953,28 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._execute_immediate_event(dict(ev, _music_handoff_checked=True, _music_handoff_decoded=payload))
             QTimer.singleShot(10, retry_ready)
             return True
-        bus = e.master_bus
-        reserve = min(.5, bus.source_buffer_frames(old.source_id) / max(1, bus.sample_rate))
         wanted = seconds if blend is None else min(seconds,blend)
+        if ad_path:
+            if not isinstance(ready, tuple):
+                return False
+            self._execute_scheduled_event(dict(ev, _immediate_faded=True, _crossfade_dispatch=True,
+                _publicidad_immediate_pcm=(ad_path, old, token, spare, seconds, wanted, ready)))
+            return True
+        entry_at = self._arm_immediate_music_cross(old, token, spare, seconds, wanted)
+        if entry_at is None:
+            return False
+        self._crossfading = True
+        try:
+            self._execute_scheduled_event(dict(ev, _immediate_faded=True, _crossfade_dispatch=True,
+                                               _earliest_event_pcm_at=entry_at, _decoded_immediate=(path, ready),
+                                               _prepared_music_handoff=True))
+        finally:
+            self._crossfading = False
+        return True
+
+    def _arm_immediate_music_cross(self, old, token, spare, seconds, wanted):
+        bus = self.audio_engine.master_bus
+        reserve = min(.5, bus.source_buffer_frames(old.source_id) / max(1, bus.sample_rate))
         period = bus.block_size / bus.sample_rate
         estimates = []
         fade_submitted = threading.Event()
@@ -13967,17 +13989,10 @@ class RadioAutomationMainWindow(QMainWindow):
                 estimates.append(at + max(0., queued + seconds - wanted - period))
             fade_submitted.set()
         if not old.begin_handoff_fade(token, seconds, anchor):
-            return False
+            return None
         def entry_at():
             fade_submitted.wait(.10)
             return estimates[0] if estimates else fallback_at
-        self._crossfading = True
-        try:
-            self._execute_scheduled_event(dict(ev, _immediate_faded=True, _crossfade_dispatch=True,
-                                               _earliest_event_pcm_at=entry_at, _decoded_immediate=(path, ready),
-                                               _prepared_music_handoff=True))
-        finally:
-            self._crossfading = False
         def retire_old():
             if old._play_token == token:
                 old.stop()
@@ -13996,7 +14011,7 @@ class RadioAutomationMainWindow(QMainWindow):
             queued = min(.5,bus.source_buffer_frames(old.source_id) / max(1,bus.sample_rate))
             QTimer.singleShot(max(1,math.ceil((queued + period)*1000)),retire_old)
         QTimer.singleShot(max(1,math.ceil(seconds*1000)),retire_after_ramp)
-        return True
+        return entry_at
 
     def _execute_immediate_event(self, ev):
         planner_paused = getattr(self,'_hold_paused_planner_event',None)
@@ -14109,6 +14124,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 if music_handoff:
                     try_prepared = getattr(self, '_try_prepared_immediate_music_handoff', None)
                     blend = float(fades.get('overlap', 0)) if fades.get('enabled') else 0.
+                    if ev.get('_publicidad') and len(decks) == 1 and seconds > 0 and blend > 0:
+                        self._prepare_publicidad_immediate_handoff(ev)
                     if try_prepared is not None and try_prepared(ev, seconds, decks, blend=blend):
                         return
                 if seconds > 0 and decks:
@@ -18026,6 +18043,16 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             e.player_intro.stop()
             if at_ad_limit:
                 e.master_bus.clear_source(e.player_intro.source_id)
+        instant = getattr(self, '_publicidad_immediate_first', None)
+        if instant is not None and instant[0] == path:
+            _, outgoing, token, spare, seconds, wanted, decoded = instant
+            if (e.player_principal is outgoing and outgoing._play_token == token and outgoing.is_playing
+                    and not spare.is_playing and not self._protected_hourly_in_progress()
+                    and not self._automatic_remote_busy() and not self.relay_live):
+                anchor = self._arm_immediate_music_cross(outgoing, token, spare, seconds, wanted)
+                if anchor is not None:
+                    prepared, earliest = decoded, anchor
+                    e.player_principal = spare
         take = getattr(self, '_publicidad_first_handoff', None)
         if take is not None and take[0] == path:
             _, spare, earliest = take
@@ -18282,6 +18309,32 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             accessibility.speak_player("Retransmisión recuperada", interrupt=False)
         return True
 
+    def _prepare_publicidad_immediate_handoff(self, ev):
+        """Resolve the first local clip once, without starting the block or its clock."""
+        import publicidad
+        from scheduled_audio_prep import safe_local_audio
+        ev.pop('_publicidad_auto_first_file', None)
+        if ev.get('_publicidad_explicit_block') is not None or self._event_wait_expired(ev):
+            return
+        runtime = self._publicidad_runtime_get()
+        if runtime.state is not None or runtime.pending:
+            return
+        now = native_clock.now()
+        config = self._publicidad_config_data()
+        if publicidad.publicidad_minute_excluded(ev.get('_publicidad_scheduled_at'),
+                                                  config.get('block', {}).get('exclusions', {})):
+            return
+        block = ev.get('_publicidad_prebuilt')
+        if block is None:
+            block = self._publicidad_build_block(config, ev, now)
+        if block is None:
+            return
+        ev['_publicidad_prebuilt'] = block
+        first = next(iter(block.get('sequence', ())), None)
+        if (first is not None and first[0] in runtime.cross_kinds
+                and safe_local_audio(first[1], allow_mp3=True) and os.path.isfile(first[1])):
+            ev['_publicidad_auto_first_file'] = first[1]
+
     def _execute_publicidad_event(self, ev):
         import publicidad
         explicit = ev.get("_publicidad_explicit_block")
@@ -18305,6 +18358,9 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         runtime = self._publicidad_runtime_get()
         if explicit is not None and not self.relay_live:
             self._cancel_remote_event_playback()
+        immediate_pcm = ev.get('_publicidad_immediate_pcm')
+        if immediate_pcm is not None and runtime.state is None and not runtime.pending:
+            self._publicidad_immediate_first = immediate_pcm
         seam = ev.get('_publicidad_programme_seam')
         if seam is not None:
             outgoing, token, spare, overlap = seam
@@ -18326,7 +18382,8 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 self._queue_pending_events([retry], front=True)
                 return
         descriptor = {key: value for key, value in ev.items() if key not in (
-            '_publicidad_explicit_block', '_publicidad_programme_seam', '_publicidad_prebuilt')}
+            '_publicidad_explicit_block', '_publicidad_programme_seam', '_publicidad_prebuilt',
+            '_publicidad_immediate_pcm', '_publicidad_auto_first_file', '_music_handoff_decoded')}
         runtime.offer(descriptor, dict(block, explicit_request=True) if explicit is not None else block,
                       front=explicit is not None)
         try:
@@ -18335,6 +18392,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 exclusions=block.get("exclusions", {}), expired=self._event_wait_expired)
         finally:
             self._publicidad_first_handoff = None
+            self._publicidad_immediate_first = None
         if started:
             logging.getLogger("programme").warning("Publicidad: bloque admitido, preparando audio: %s", ev.get("name"))
             self._publicidad_timer.start()

@@ -57,7 +57,7 @@ class DelayedMusicHandoffTests(unittest.TestCase):
         obj._hourly_pcm_release.assert_called_once_with(deck, 7, spare, 0.)
 
     def test_waits_when_no_spare_or_no_clock_anchor_and_respects_special_modes(self):
-        for case in ('no spare', 'no anchor', 'protected', 'overlay', 'remote', 'advertising', 'explicit lock'):
+        for case in ('no spare', 'no anchor', 'protected', 'overlay', 'remote', 'explicit advertising', 'explicit lock'):
             with self.subTest(case=case):
                 obj, _, spare, event = self.setup_case()
                 if case == 'no spare': spare.is_playing = True
@@ -65,11 +65,19 @@ class DelayedMusicHandoffTests(unittest.TestCase):
                 if case == 'protected': obj._pending_event_dispatch_blocker = lambda **_: 'locución protegida'
                 if case == 'overlay': event['kind'] = 'Superpuesto'
                 if case == 'remote': obj._automatic_remote_busy = lambda: True
-                if case == 'advertising': event['_publicidad'] = True
+                if case == 'explicit advertising': event.update(_publicidad=True, _publicidad_explicit_block={'sequence': ()})
                 if case == 'explicit lock': event['block'] = True
                 self.stage(obj)
                 obj._execute_scheduled_event.assert_not_called()
                 self.assertEqual(list(obj._pending_scheduled_events), [event])
+
+    def test_delayed_ad_dispatch_carries_the_music_fade_until_first_clip_is_selected(self):
+        obj, deck, spare, event = self.setup_case(_publicidad=True)
+        self.assertTrue(self.stage(obj))
+        obj._hourly_pcm_release.assert_not_called()
+        sent, = obj._execute_scheduled_event.call_args.args
+        self.assertEqual(sent['_publicidad_programme_seam'], (deck, 7, spare, .15))
+        self.assertTrue(sent['_crossfade_dispatch'])
 
     def test_informativo_folder_keeps_one_selection_for_the_actual_dispatch(self):
         with tempfile.TemporaryDirectory() as root:

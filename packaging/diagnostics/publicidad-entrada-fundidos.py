@@ -18,6 +18,8 @@ from PySide6.QtWidgets import QApplication
 p=argparse.ArgumentParser()
 p.add_argument('kind',choices=('publicidad',))
 p.add_argument('--observe',action='store_true')
+p.add_argument('--immediate',action='store_true')
+p.add_argument('--fixed-close',action='store_true')
 p.add_argument('--return-to-playlist',action='store_true')
 p.add_argument('--window',type=float,default=.15)
 p.add_argument('--folder',action='store_true')
@@ -113,18 +115,30 @@ with tempfile.TemporaryDirectory(prefix='srb-programme-local-',ignore_cleanup_er
             with lock: capture.append(np.asarray(pcm)[:,0].copy())
         def disconnect(self,*_,**__): pass
     sink=Sink(); encoder_manager.encoders=[sink];encoder_manager.send_audio=lambda wet,**kw:sink.send_audio(wet)
+    timings=[]; durations_ad=[]
     import player
     original=player.AudioPlayerDeck.play_track
     def observe(deck,path,*args,**kw):
         if Path(path).parent==ads:
+            durations_ad.append((Path(path).name,kw.get('duration_cap')))
             parameters.append((Path(path).name,round(1000*kw['fade_in']),round(1000*kw['fade_out']),callable(kw.get('earliest_pcm_at'))))
         return original(deck,path,*args,**kw)
     player.AudioPlayerDeck.play_track=observe
+    if a.fixed_close:
+        adruntime=w._publicidad_runtime_get()
+        completed=adruntime.completed
+        def note_complete(state,block,now):
+            timings.append((state['actual_start'],time.monotonic(),state.get('close_at'),bool(state.get('closed'))))
+            return completed(state,block,now)
+        adruntime.completed=note_complete
     base=dt.datetime(2026,12,26,14,0,0)
     first_at=base+dt.timedelta(seconds=1)
+    block=dict(actions=[])
+    if a.fixed_close:
+        block['duration_seconds']=3
     config=dict(spots=[dict(name=path.stem,path=str(path),enabled=True,
         scheduled_slots=dict(days=[base.weekday()],hours=[14],minutes=[0])) for path in paths[1:3]],
-        block=dict(actions=[]),times=[dict(name='Pauta sintética',days=str(base.weekday()+1),time='14:00:01',immediate=False)])
+        block=block,times=[dict(name='Pauta sintética',days=str(base.weekday()+1),time='14:00:01',immediate=a.immediate)])
     w._publicidad_config=lambda:config
     w._publicidad_config_data=lambda:config
     start=time.monotonic()
@@ -150,9 +164,34 @@ with tempfile.TemporaryDirectory(prefix='srb-programme-local-',ignore_cleanup_er
             target_tail_ms=round(tail_offset*1000/fs,2),head_marker_scores=matched,trimmed=trimmed,master_stats=bus._output_stats)),flush=True)
         crosses=[round(1000*(duration-(stop-start)/fs),2) for duration,start,stop in zip(durations,chunks,chunks[1:])]
         print('ADVERTISING-PCM',json.dumps(dict(overlap_requests=measured,parameters=parameters,
-            events=events,starts=chunks,cross_ms=crosses,native_pumped=bus._npumped_driver is not None)),flush=True)
+            events=events,starts=chunks,cross_ms=crosses,duration_caps=durations_ad,close_timing=timings,native_pumped=bus._npumped_driver is not None)),flush=True)
         assert all(prev<next_ for prev,next_ in zip(chunks,chunks[1:])), chunks
-        if not a.observe:
+        if a.immediate:
+            step=round(.005*fs)
+            axis=np.arange(step)/fs
+            basis=np.array([fn(2*np.pi*freq*axis) for freq in frequency[:2]
+                            for fn in (np.sin,np.cos)]).T
+            ln=len(pcm)//step
+            levels=np.linalg.norm((pcm[:ln*step].reshape(ln,step)@np.linalg.pinv(basis).T).reshape(ln,2,2),axis=2)
+            end_of_handoff=min(ln,chunks[1]//step+round(.40*fs/step))
+            window_lo=max(0,chunks[1]//step-30)
+            old_audible=np.flatnonzero(levels[window_lo:end_of_handoff,0]>.010)+window_lo
+            old_fading_until_ms=round((old_audible[-1]*step-chunks[1])*1000/fs,2) if len(old_audible) else None
+            shared_ms=float(np.count_nonzero((levels[window_lo:end_of_handoff,0]>.025)
+                            & (levels[window_lo:end_of_handoff,1]>.025))*step*1000/fs)
+            print('ADVERTISING-IMMEDIATE',json.dumps(dict(old_audible_until_ms=old_fading_until_ms,
+                  shared_pcm_ms=shared_ms,first_marker=int(chunks[1]),first_gate=gates[0] if gates else None)),flush=True)
+            if not a.observe:
+                assert parameters[0]==('primera.wav',60,300,True),parameters
+                assert gates[0][2]==0 and gates[0][5] and not trimmed,(gates,trimmed)
+                assert 130.<old_fading_until_ms<155. and 90.<shared_ms<145.,(old_fading_until_ms,shared_ms)
+        if a.fixed_close:
+            assert timings and timings[0][2:] == ('00:03',True), timings
+            assert 2.87 <= timings[0][1] - timings[0][0] <= 3.16, timings
+            assert durations_ad and durations_ad[0][1] == 3., durations_ad
+            assert len(durations_ad)>1 and 0. < durations_ad[1][1] < 2., durations_ad
+            assert not any(path == 'segunda.wav' for path,_,_ in measured), measured
+        elif not a.observe and not a.immediate:
             assert not trimmed, trimmed
             assert parameters==[('primera.wav',60,300,True),('segunda.wav',60,300,True)],parameters
             assert all(abs(value-target)<=3 for value,target in zip(crosses,(150.,300.,300.) if a.return_to_playlist else (150.,300.))),crosses
