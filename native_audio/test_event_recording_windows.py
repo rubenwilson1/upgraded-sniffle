@@ -1,5 +1,4 @@
 """Windows-only UI benchmark on exact 683, with no installed profile or destinations."""
-import ast
 import json
 import os
 from pathlib import Path
@@ -33,24 +32,39 @@ class UIWindowsPCM(unittest.TestCase):
                 env=dict(os.environ,PYTHONUTF8='1',QT_QPA_PLATFORM='windows',SRB_NATIVE_MONITOR_LAB=str(lab_dll))
                 # Only Options/idle here. The Windows minimize/restore result belongs to the earlier benchmark.
                 probe=ROOT/'packaging/diagnostics/683-window-pcm-audit.py'
-                cases=[('idle-pressure-native','reposo',('--carga','--procesor','--native-monitor')),
-                       ('dense-unloaded-native','opciones-densas',('--procesor','--trace-options','--native-monitor'))]
-                for index in range(3):
-                    choices=('yield-python','none-native','yield-native')
-                    for mode in choices[index:]+choices[:index]:
-                        kind,route=mode.split('-')
-                        extra=('--native-monitor',) if route=='native' else ()
-                        cases.append((f'dense-pressure-{mode}-{index+1}','opciones-densas',
-                                      ('--carga','--procesor','--trace-options','--options-checkpoint',kind,*extra)))
+                standard=('--carga','--procesor','--native-monitor')
+                reference=standard+('--reference-monitor-clock',)
+                cases=[('cal-standard-idle','reposo',standard),
+                       *[(f'cal-reference-idle-{index}','reposo',reference) for index in range(1,4)],
+                       ('cal-reference-unloaded','opciones-densas',
+                        ('--procesor','--trace-options','--native-monitor','--reference-monitor-clock'))]
+                for index in range(1,4):
+                    for mode in (('none','yield') if index % 2 else ('yield','none')):
+                        cases.append((f'dense-pressure-reference-{mode}-{index}','opciones-densas',
+                                      (*reference,'--trace-options','--options-checkpoint',mode)))
+                def idle_valid(row):
+                    out=row['outputs']['monitor']
+                    delta=row['phases']['monitor_output_delta']
+                    return (not out['silence_at_ms'] and not any(out['phase_discontinuities'])
+                            and not out['late_intervals'] and not any(delta.values())
+                            and not row['queue_drops'].get('monitor'))
                 results=[]
                 for label,case,opts in cases:
+                    if label=='cal-reference-unloaded':
+                        controls=[row for row in results if row['group'].startswith('cal-reference-idle-')]
+                        passed=len(controls)==3 and all(idle_valid(row) for row in controls)
+                        print('MONITOR-REFERENCE-GATE',json.dumps(dict(passed=passed,
+                              valid=sum(idle_valid(row) for row in controls),expected=3)),flush=True)
+                        if not passed:
+                            self.assertEqual(len(results),4,'Missing calibration records')
+                            return  # No opening comparison without a valid reference clock.
                     with self.subTest(group=label,case=case):
                         args=[sys.executable,'-u',str(probe),case,'--product-root',str(path),'--mmcss','--dense-list',*opts]
                         run=subprocess.run(args,cwd=path,env=env,capture_output=True,encoding='utf8',errors='replace',timeout=40)
                         print('WINDOW-RAW',label,case,run.returncode,run.stdout,run.stderr,flush=True)
                         self.assertEqual(run.returncode,0,run.stdout+run.stderr)
                         val=next(x for x in run.stdout.splitlines() if x.startswith('SRB-UI-PCM '))
-                        row=dict(group=label,case=case,**ast.literal_eval(val.split(' ',2)[2]))
+                        row=dict(group=label,case=case,**json.loads(val.split(' ',2)[2]))
                         results.append(row)
                         print('WINDOW-CASE',json.dumps(row),flush=True)
                 print('WINDOW-RESULT',json.dumps(results),flush=True)

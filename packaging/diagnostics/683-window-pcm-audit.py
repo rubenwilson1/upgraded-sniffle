@@ -2,6 +2,7 @@
 import argparse
 import ast
 import inspect
+import json
 import textwrap
 import ctypes
 import os
@@ -32,6 +33,7 @@ p.add_argument('--consumer-mmcss',action='store_true')
 p.add_argument('--dense-list',action='store_true')
 p.add_argument('--real-sinks',action='store_true')
 p.add_argument('--native-monitor',action='store_true')
+p.add_argument('--reference-monitor-clock',action='store_true')
 p.add_argument('--os-speech',action='store_true')
 p.add_argument('--isolate-focus',choices=('unchanged','suppress','focus-only'),default='unchanged')
 p.add_argument('--first-show',action='store_true')
@@ -110,7 +112,8 @@ with tempfile.TemporaryDirectory(prefix='srb-ui-audio-',ignore_cleanup_errors=Tr
             lib=ctypes.CDLL(os.environ['SRB_NATIVE_MONITOR_LAB'])
             ptr,size,flt,dbl=ctypes.c_void_p,ctypes.c_size_t,ctypes.POINTER(ctypes.c_float),ctypes.POINTER(ctypes.c_double)
             lib.lab_now.argtypes=[]; lib.lab_now.restype=ctypes.c_double
-            lib.lab_start.argtypes=[size,ctypes.c_uint,ptr,ptr]; lib.lab_start.restype=ptr
+            lib.lab_start.argtypes=[size,ctypes.c_uint,ptr,ptr,ctypes.c_int]; lib.lab_start.restype=ptr
+            lib.lab_state.argtypes=[ptr]; lib.lab_state.restype=ctypes.c_int
             lib.lab_copy.argtypes=[ptr,dbl,flt,size]; lib.lab_copy.restype=size
             lib.lab_close.argtypes=[ptr]; lib.lab_close.restype=None
             p0=time.perf_counter(); t0=lib.lab_now(); p1=time.perf_counter()
@@ -122,14 +125,15 @@ with tempfile.TemporaryDirectory(prefix='srb-ui-audio-',ignore_cleanup_errors=Tr
                     self.pb=pb
                 def start(self):
                     render=ctypes.cast(self.pb.lib.srb_portaudio_output_render,ptr)
-                    self._handle=lib.lab_start(frames,fs,self.pb.handle,render)
+                    self._handle=lib.lab_start(frames,fs,self.pb.handle,render,int(a.reference_monitor_clock))
                     assert self._handle
                 def collect(self):
+                    assert lib.lab_state(self._handle)==1+int(a.reference_monitor_clock),lib.lab_state(self._handle)
                     stamps=np.empty(512,dtype=np.float64)
                     blocks=np.empty((512,frames,2),dtype=np.float32)
                     n=lib.lab_copy(self._handle,stamps.ctypes.data_as(dbl),blocks.ctypes.data_as(flt),512)
                     assert 30<n<512,n
-                    return [(s+clock_offset,b) for s,b in zip(stamps[:n],blocks[:n])]
+                    return [(float(s)+clock_offset,b) for s,b in zip(stamps[:n],blocks[:n])]
                 def close(self):
                     if self._handle:
                         lib.lab_close(self._handle)
@@ -448,9 +452,9 @@ while time.monotonic()<end:
             stats[name]=dict(blocks=len(rows),max_delivery_ms=round(float(max(gaps)),3),
                              late_intervals=int(np.count_nonzero(gaps>1.75*1000*frames/fs)),
                              silence_at_ms=silence_at_ms,delay_at_ms=delay_at_ms,phase_discontinuities=phase_gaps,phase_discontinuities_delivered_at_ms=phase_at_ms)
-        print('SRB-UI-PCM',a.case,dict(isolate_focus=a.isolate_focus,started_hidden=a.first_show,gesture_ms=round((ended-begin)*1000,3),phases=phases,outputs=stats,
+        print('SRB-UI-PCM',a.case,json.dumps(dict(isolate_focus=a.isolate_focus,started_hidden=a.first_show,gesture_ms=round((ended-begin)*1000,3),phases=phases,outputs=stats,
               pump_continuous=bus._npumped_driver is not None,procesor=a.procesor,mmcss_state=bus._npumped_driver.pump_mmcss_state(),cpu_pressure=pressure,queue_drops={n:v-before.get(n,0) for n,v in bus._physical_queue_drops.items() if v>before.get(n,0)},ui_real=a.case.startswith(('bandeja','minimizar')),consumer_mmcss=a.consumer_mmcss,registrations=registrations,dense_list=a.dense_list,
-              real_sinks=bool(real),native_monitor=a.native_monitor,restore_method=a.restore_method,speech_backend=speech_backend),flush=True)
+              real_sinks=bool(real),native_monitor=a.native_monitor,reference_monitor_clock=a.reference_monitor_clock,restore_method=a.restore_method,speech_backend=speech_backend),allow_nan=False),flush=True)
         if real:
             pump(1.5)  # enough encoded tail to decode without conflating end-of-stream with restoration
             for format,audio in real.files_and_wire().items():
