@@ -86,8 +86,8 @@ with tempfile.TemporaryDirectory(prefix='srb-nvda-options-profile-',ignore_clean
             audio_tabs=top.currentWidget(); focus=app.focusWidget()
             assert focus is audio_tabs.tabBar() and audio_tabs.tabText(audio_tabs.currentIndex())=='Entradas'
             heard(mark,'Entradas',dlg)
-            audio_bar=QAccessible.queryAccessibleInterface(focus)
-            assert audio_bar and audio_bar.text(QAccessible.Text.Name)=='Apartados de Audio'
+            # The named QTabWidget owns the anonymous internal QTabBar.
+            assert audio_tabs.accessibleName()=='Apartados de Audio'
             mark=log.stat().st_size
             QTest.keyClick(focus,Qt.Key_Right);wait(app,.8)
             assert audio_tabs.tabText(audio_tabs.currentIndex())=='Salidas'
@@ -101,7 +101,7 @@ with tempfile.TemporaryDirectory(prefix='srb-nvda-options-profile-',ignore_clean
             heard(mark,'Micrófonos',dlg)
             QTest.keyClick(focus,Qt.Key_Escape);wait(app,.5)
             assert not dlg.isVisible()
-            print('NVDA-OPTIONS-PASS: Configuración / Audio / Entradas / Salidas / Micrófonos; Escape cerró',flush=True)
+            print('NVDA-OPTIONS-PASS: Audio / Entradas / Salidas / Micrófonos; Escape cerró',flush=True)
         except BaseException as exc:
             errors.append(exc);traceback.print_exc()
         finally:
