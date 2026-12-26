@@ -9,9 +9,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-REVISIONS = {'683':'bc60e0f58fe59de3349e273c5ae5ca2080a9f172',
-             '685':'4027a0a66cafa810e14d47d985ff806b1ec2a04a',
-             'patch':'fd3d5bcba99ffee8fe194207f2b4c6a64298cd1d'}
+REVISIONS = {'deadline':'fd3d5bcba99ffee8fe194207f2b4c6a64298cd1d',
+             'candidate':'0b8949fb0167992bb5b821650fa8d9c30930d2f2'}
 
 
 class WindowsUnmarkedHandoff(unittest.TestCase):
@@ -30,21 +29,24 @@ class WindowsUnmarkedHandoff(unittest.TestCase):
                         shutil.copy2(ROOT/asset,path/asset)
                 args=['principal','--out','.10','--duration','5','--overlap','.10','--expect-unmarked-lead','.10']
                 results=[]
-                path=worktrees['patch']
+                path=worktrees['candidate']
                 for test in ('native_audio.test_player_pcm_deadline', 'native_audio.test_live_transition_pcm'):
                     cmd=[sys.executable,'-m','unittest',test,'-v']
                     result=subprocess.run(cmd,cwd=path,env=dict(os.environ,QT_QPA_PLATFORM='offscreen',PYTHONUTF8='1'),timeout=120)
                     print('DEADLINE-SUITE',test,result.returncode,flush=True)
-                plan=[(v,'observer') for v in ('683','patch','685','patch','patch','683',
-                                                'patch','685','patch','patch','patch','patch')]
-                plan.extend(('patch',m) for m in ('warm-reference','late-old-ingress',
-                                                   'warm-reference','late-old-ingress'))
+                    self.assertEqual(result.returncode,0,test)
+                plan=[]
+                for repeat in range(3):
+                    order=('deadline','candidate') if repeat%2==0 else ('candidate','deadline')
+                    plan.extend((version,'late-old-ingress') for version in order)
+                plan.extend(('candidate','observer') for _ in range(4))
+                plan.extend(('candidate','cancel') for _ in range(2))
                 for cycle,(version,mode) in enumerate(plan,1):
                     path=worktrees[version]
                     env=dict(os.environ,QT_QPA_PLATFORM='offscreen',PYTHONUTF8='1',SRB_TRIAL_ROOT=str(path))
                     script=ROOT/'packaging'/'diagnostics'/'latency-playlist-pcm-unmarked-audit.py'
                     extra=['--watch-unmarked','wait','--dual-capture','--deck-inputs']
-                    if mode=='warm-reference': extra.append('--warm-ingress-clock')
+                    if mode=='cancel': extra[1]='cancel-control'
                     if mode=='late-old-ingress': extra.extend(('--hold-old-ingress-blocks','2'))
                     run=subprocess.run([sys.executable,'-u',str(script),*args,*extra],cwd=path,env=env,
                                        capture_output=True,encoding='utf8',errors='replace',timeout=24)
@@ -59,14 +61,28 @@ class WindowsUnmarkedHandoff(unittest.TestCase):
                 for row in results:
                     m=row['metrics']
                     self.assertTrue(m,row)
+                    if row['mode']=='cancel':
+                        self.assertEqual(row['code'],0,row)
+                        self.assertTrue(m['cancelled'] and not m['first_pcm'],row)
+                        continue
                     d=m['dual']; q=m['ingress']
                     self.assertFalse(d['pcm_mismatch_ids'],row)
+                    self.assertFalse(d['missing_before_drain'] or d['missing_after_drain'],row)
                     self.assertEqual(q['input_overlap_ms'],d['pre_marker_overlap_ms'],row)
                     self.assertTrue(all(q['same_marker_frames']),row)
                     if row['mode']=='late-old-ingress':
                         self.assertGreaterEqual(q['old']['push_block']-q['old']['submit_block'],2,row)
-                        self.assertFalse(d['missing_before_drain'] or d['missing_after_drain'],row)
+                        self.assertGreaterEqual(q['old']['controlled_hold_ms'],59,row)
+                    if row['version']=='deadline':
                         forced.append(row)
+                    else:
+                        self.assertEqual(row['code'],0,row)
+                        self.assertEqual(len(q['gates']),1,row)
+                        self.assertTrue(q['gates'][0][3],row)
+                        # In a deliberately late outgoing start the exact cursor
+                        # must correct acoustic overlap, not only pass a wall deadline.
+                        if row['mode']=='late-old-ingress':
+                            self.assertLessEqual(abs(m['marker_overlap_ms']-100),1,row)
                 self.assertTrue(any(m['code'] and m['metrics']['marker_overlap_ms']>=140 and
                                     m['metrics']['delay_ms']>=0 for m in forced),forced)
             finally:

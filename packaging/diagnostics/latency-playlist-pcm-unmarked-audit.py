@@ -182,13 +182,19 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
     if tape:
         def cycle_count(): return read_tape(tape,None,None,None,0)
         prod=e.master_bus.submit_audio
+        arms=[]; arm_ingress=e.master_bus.arm_local_ingress
+        def track_arm(a_src,b_src,offset):
+            result=arm_ingress(a_src,b_src,offset)
+            arms.append((a_src,b_src,offset,result,cycle_count()))
+            return result
+        e.master_bus.arm_local_ingress=track_arm
         def track_submit(sid,block,*aa,**kw):
             first=sid in (old_sid,new_sid) and sid not in submit_events
             if not first: return prod(sid,block,*aa,**kw)
             at=time.perf_counter()*1000; block_n=cycle_count()
             if sid==old_sid and a.hold_old_ingress_blocks:
                 until=time.perf_counter()+.35
-                while cycle_count()<block_n+a.hold_old_ingress_blocks and time.perf_counter()<until:
+                while (cycle_count()<block_n+a.hold_old_ingress_blocks or time.perf_counter()*1000-at<60) and time.perf_counter()<until:
                     time.sleep(.001)
             pre_push_at=time.perf_counter()*1000; pre_push_n=cycle_count()
             result=prod(sid,block,*aa,**kw)
@@ -403,7 +409,8 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
             assert not incoming_submit and float(np.max(levels[:,1]))<.04,(incoming_submit,np.max(levels[:,1]))
             assert (old_off-old_on)*10 >= duration*1000-110,(old_on,old_off)
             print('UNMARKED-METRICS',json.dumps(dict(cancelled=True,watch=a.watch_unmarked,wait=observed_wait,
-                first_pcm=False,outgoing_duration_ms=(old_off-old_on)*10,exact_release=True)),flush=True)
+                first_pcm=False,outgoing_duration_ms=(old_off-old_on)*10,exact_release=True,
+                input_gate_calls=arms if tape else None)),flush=True)
             sys.exit(0)
         new_on,new_off=track_run(1)
         def quiet_run_at_handoff():
@@ -504,7 +511,7 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
                             mixer_after_push_ms=round(times[idx]-submit[2],3))
             ingress=dict(old=ingress_row(old_sid,i0[0]),new=ingress_row(new_sid,i2[0]),
                          old_tail_block=(i1[0]+length+start)//fsblock+1,
-                         input_overlap_ms=deck_overlap, input_markers=[i0,i1,i2],
+                         input_overlap_ms=deck_overlap, input_markers=[i0,i1,i2], gates=arms,
                          same_marker_frames=[i0[0]==u0[0],i1[0]==u1[0],i2[0]==u2[0]])
         level=np.median(levels[old_on+20:old_on+50,0]); stable=np.flatnonzero(levels[old_on:old_off,0]>.95*level)
         ramp=round((source_end-(old_on+stable[-1])*n)*1000/fs) if len(stable) else None
