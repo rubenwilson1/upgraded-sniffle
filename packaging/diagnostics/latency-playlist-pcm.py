@@ -91,14 +91,18 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
         def disconnect(self,*_,**__): pass
     sink=Sink(); encoder_manager.encoders=[sink]
     encoder_manager.send_audio=lambda wet,**_: sink.send_audio(wet)
-    ingress=[]
+    ingress=[]; incoming_pcm=[]
     if a.first_ingress_hold_ms is not None:
         assert a.short_fade_study=='music-like' and a.first_ingress_hold_ms>=0
         assert sys.platform=='win32' and os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted'
         incoming=e.principal_decks[1].source_id
         original_submit=e.master_bus.submit_audio
         def measure_and_hold(source_id, audio_chunk, *args, **kwargs):
-            if source_id!=incoming or ingress or audio_chunk is None or not len(audio_chunk):
+            if source_id!=incoming or audio_chunk is None or not len(audio_chunk):
+                return original_submit(source_id,audio_chunk,*args,**kwargs)
+            if len(incoming_pcm)<14:
+                incoming_pcm.append(np.asarray(audio_chunk)[:,0].copy())
+            if ingress:
                 return original_submit(source_id,audio_chunk,*args,**kwargs)
             entered=time.perf_counter_ns()
             row=dict(thread=threading.current_thread().name,requested_ms=a.first_ingress_hold_ms,
@@ -146,7 +150,9 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
                 aligned=t + duration - a.overlap
                 x1+=.27*np.sin(2*np.pi*carrier_hz*t)
                 x2+=sign*.27*np.sin(2*np.pi*carrier_hz*aligned)
-            x1[:length]+=edge0;x1[-length:]+=edge1;x2[:length]+=edge2
+            x1[:length]+=edge0;x1[-length:]+=edge1
+            marker_offset=round(.070*fs) if a.fade_in and a.first_ingress_hold_ms is not None else 0
+            x2[marker_offset:marker_offset+length]+=edge2
         if a.test_trim_edges:
             assert a.route == 'principal' and a.folder_type and a.silence_db == -20 and not a.fade_in
             # Deliberate non-window-aligned edges. Main signal peaks above
@@ -354,7 +360,9 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
         start_old=locate(edge0,(old_on-5)*n,(old_on+5)*n)
         source_end=start_old[0]+round(duration*fs)
         end_marker=locate(edge1,source_end-length-15*n,source_end-length+15*n)
-        start_marker=locate(edge2,(new_on-5)*n,(new_on+2)*n)
+        offset=marker_offset if a.first_ingress_hold_ms is not None else 0
+        entrant_mark=locate(edge2,(new_on-8)*n+offset,(new_on+4)*n+offset)
+        start_marker=(entrant_mark[0]-offset,entrant_mark[1])
         if a.first_ingress_hold_ms is not None:
             # The end marker measures the outgoing end, and its independently
             # known duration predicts the start. Recheck the beginning there,
@@ -393,7 +401,18 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
                 band=np.abs(np.convolve(window,kernel,mode='valid'))
                 ref_band=np.abs(np.convolve(ref,kernel,mode='valid'))
                 carrier_min=round(float(20*np.log10(max(float(band.min())/float(np.median(ref_band)),1.e-6))),2)
+            ingress_gains={}
+            if incoming_pcm:
+                source=np.concatenate(incoming_pcm).astype(float)
+                # Estimate the gain on the incoming deck, separately from final mixture.
+                # Fit the known stereo-equal fixture to the source PCM by time window.
+                for ms in (10,40,80,120,145,155,180):
+                    at=round(fs*ms/1000); span=round(fs*.004)
+                    if at+span<=len(source):
+                        truth=x2[at:at+span]
+                        ingress_gains[ms]=round(float(source[at:at+span]@truth/(truth@truth)),3)
             print('SHORT-WINDOWS',json.dumps(dict(fixture=a.short_fade_study,requested_ms=round(a.overlap*1000),
+                configured_fade_in_ms=round(a.fade_in*1000),configured_fade_out_ms=round(a.out*1000),incoming_gains=ingress_gains,
                 marker_overlap_ms=pcm_overlap,nominal_overlap_ms=nominal_overlap,flat_frames=flat,flat_ms=round(flat/fs*1000,3),
                 minimum_5ms_db_rel=round(float(20*np.log10(max(float(rms.min())/reference,1.e-6))),2),
                 largest_one_frame_step=round(jump,5),carrier_220hz_min_db_rel=carrier_min,reference_rms=round(reference,5),
